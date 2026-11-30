@@ -1,5 +1,6 @@
 """Quantity inventory in the application's existing database; no client-side stock."""
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -7,6 +8,8 @@ from functools import wraps
 from flask import Blueprint, jsonify, render_template, request
 from modules.task_validation import InvalidIdError, parse_id
 from modules.request_limits import asset_request_limit
+from modules.asset_specs import item_spec, normalized, specification_groups, supplier_data
+from modules.asset_supplier import fetch_lcsc_detail
 
 from common import ROLE_NAMES, current_user, get_db, login_required
 from modules.security import has_permission
@@ -28,6 +31,9 @@ def migrate_assets(db):
             category TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL,
             kind TEXT NOT NULL CHECK(kind IN ('returnable','consumable')),
             active INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS asset_supplier_products (
+            code TEXT PRIMARY KEY, metadata TEXT NOT NULL, fetched_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS asset_categories (
             id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
@@ -637,6 +643,8 @@ def items():
     balances = totals(db)
     campus = request.args.get("campus_id", "")
     query, category = request.args.get("q", "").casefold(), request.args.get("category", "")
+    view = request.args.get("view", "all")
+    products = supplier_data(db) if query or view == "specs" else {}
     grouped = {}
     for (identity, location), stock in balances.items():
         if not campus or str(location) == campus:
@@ -647,8 +655,15 @@ def items():
     campuses = [dict(r) for r in db.execute("SELECT * FROM asset_campuses WHERE active=1 ORDER BY name,id")]
     for r in db.execute("SELECT * FROM asset_items ORDER BY name,specification,id"):
         item = dict(r)
-        if query and query not in (item["name"] + " " + item["specification"]).casefold():
-            continue
+        if query:
+            local = (item["name"] + " " + item["specification"]).casefold()
+            sources = products.get(item["id"], {})
+            spec = item_spec(item, sources) if view == "specs" else None
+            extra = " ".join((*(sources.keys()), *(p.get("model", "") for p in sources.values()),
+                              spec[2] if spec else ""))
+            extra = normalized(extra).casefold().replace(" · ", " ")
+            if query not in local and normalized(query).casefold() not in extra:
+                continue
         if category and category != item["category"]:
             continue
         if request.args.get("uncategorized") == "1" and item["category"]:
@@ -680,7 +695,7 @@ def items():
         summary[group] += 1
         if needs_attention(item):
             summary["attention"] += 1
-    view = request.args.get("view", "all")
+    specs = specification_groups(values, products) if view == "specs" else None
     if view == "equipment":
         values = [item for item in values if item["kind"] == "returnable"]
     elif view == "quantity":
@@ -689,9 +704,11 @@ def items():
         values = [item for item in values if item["kind"] == "consumable" and item["tracking"] == "status"]
     elif view == "attention":
         values = [item for item in values if needs_attention(item)]
-    page_number, per_page = paginated(len(values))
-    return jsonify(ok=True, items=values[(page_number-1)*per_page:page_number*per_page], total=len(values), page=page_number, per_page=per_page,
-                   summary=summary,
+    results = specs if specs is not None else values
+    page_number, per_page = paginated(len(results))
+    visible = results[(page_number-1)*per_page:page_number*per_page]
+    return jsonify(ok=True, **({"groups": visible} if specs is not None else {"items": visible}),
+                   total=len(results), page=page_number, per_page=per_page, summary=summary,
                    categories=[r[0] for r in db.execute("SELECT DISTINCT category FROM asset_items WHERE category<>'' ORDER BY category")])
 
 
@@ -719,7 +736,60 @@ def detail(item_id):
         "SELECT code FROM asset_code_aliases WHERE namespace='lcsc-cn' AND item_id=? ORDER BY code",
         (item_id, item_id),
     )]
+    item["supplier_products"] = [json.loads(record[0]) for code in item["supplier_codes"] if (
+        record := db.execute("SELECT metadata FROM asset_supplier_products WHERE code=?", (code,)).fetchone()
+    )]
     return jsonify(ok=True, item=item, campuses=campuses, can_manage=manager())
+
+
+LCSC_BINDINGS = """
+    SELECT code FROM asset_identifiers WHERE supplier='lcsc-cn'
+    UNION
+    SELECT code FROM asset_code_aliases WHERE namespace='lcsc-cn' AND item_id IS NOT NULL
+"""
+
+
+@bp.get("/api/assets/supplier/codes")
+@login_required
+def supplier_codes():
+    try:
+        require_manager()
+        after = text(request.args, "after", required=False, maximum=19)
+        records = get_db().execute(
+            f"SELECT code FROM ({LCSC_BINDINGS}) WHERE code>? ORDER BY code LIMIT 101", (after,)
+        ).fetchall()
+        codes = [record["code"] for record in records[:100]]
+        return jsonify(ok=True, codes=codes, next_after=codes[-1] if len(records) > 100 else None)
+    except Invalid as error:
+        return jsonify(ok=False, error=error.message), error.status
+
+
+@bp.post("/api/assets/supplier/codes/<code>")
+@login_required
+def refresh_supplier_code(code):
+    try:
+        require_manager()
+        if not re.fullmatch(r"C[1-9][0-9]{0,17}", code):
+            raise Invalid("嘉立创 C 编号格式无效")
+        db = get_db()
+        if not db.execute(f"SELECT 1 FROM ({LCSC_BINDINGS}) WHERE code=?", (code,)).fetchone():
+            raise Invalid("该编号尚未关联本地物料", 404)
+        # Allow stock writes while the external service responds.
+        result = fetch_lcsc_detail(code)
+        if result["status"] == "found":
+            product = result["product"]
+            with db:
+                db.execute(f"""
+                    INSERT INTO asset_supplier_products(code,metadata,fetched_at)
+                    SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM ({LCSC_BINDINGS}) WHERE code=?)
+                    ON CONFLICT(code) DO UPDATE SET metadata=excluded.metadata,fetched_at=excluded.fetched_at
+                    WHERE excluded.fetched_at >= asset_supplier_products.fetched_at
+                """, (code, json.dumps(product, ensure_ascii=False), product["fetched_at"], code))
+        return jsonify(ok=True, **result)
+    except Invalid as error:
+        return jsonify(ok=False, error=error.message), error.status
+    except sqlite3.OperationalError:
+        return jsonify(ok=False, error="数据库暂时无法保存，请稍后重试"), 503
 
 
 @bp.get("/api/assets/loans")

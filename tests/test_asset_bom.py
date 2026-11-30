@@ -165,10 +165,96 @@ class AssetBomTest(unittest.TestCase):
         self.assertEqual(result["operations"][0]["quantity"], 10)
         self.assertEqual(self.detail(result["created"][0])[1]["available"], 10)
 
-    def test_unlinked_c_code_is_not_silently_matched_by_same_name(self):
+    def test_unlinked_c_code_only_suggests_same_specification(self):
         table = "嘉立创编号,名称,型号,数量\nC99999999,BOM测试电阻,10k 0603,2\n".encode()
-        result = self.preview("bom.csv", table)
-        self.assertEqual(result["rows"][0]["candidates"], [])
+        candidates = self.preview("bom.csv", table)["rows"][0]["candidates"]
+        self.assertEqual([(i["id"], i["match_kind"]) for i in candidates], [(self.part, "similar")])
+
+    def test_lcsc_shipment_uses_delivered_quantity_and_preserves_distinct_codes(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["订单摘要", "收件信息"])
+        sheet.append(["序号", "商品编号", "品牌", "厂家型号", "封装 ", "商品名称",
+                      "订购数量（修改后）", "发货数量", "是否不发此货"])
+        sheet.append([1, "C22222（C98765432）", "甲", "EX-10K", "0805", "10kΩ ±1% 100mW 编带",
+                      "30个", "20个"])
+        sheet.append([2, "C98765432(C98765432)", "乙", "YZ10K", "0603", "10kΩ ±1% 100mW 编带",
+                      "2个", "1,000个"])
+        sheet.append([3, "C33333", "乙", "BBB", "0603", "未发货", "10个", "0个"])
+        sheet.append([4, "C44444", "乙", "CCC", "0603", "不发货", "10个", None, "是"])
+        sheet.append(["合计"])
+        raw = io.BytesIO()
+        book.save(raw)
+        contents = raw.getvalue()
+        response = self.member.post("/api/assets/bom/import", data={"file": (io.BytesIO(contents), "shipment.xlsx")})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        parsed = response.get_json()
+        self.assertEqual((parsed["header_row"], parsed["format"], parsed["skipped"]), (2, "lcsc_shipment", 2))
+        self.assertEqual([line["row_no"] for line in parsed["lines"]], [2, 3, 4])
+        self.assertEqual(parsed["lines"][1]["material_code"], "C98765432")
+        self.assertEqual(parsed["lines"][1]["cells"], ["C22222", "10kΩ ±1% 100mW", "EX-10K · 0805", "20", "个"])
+        rows = self.preview("shipment.xlsx", contents, mode="inbound")["rows"]
+        self.assertEqual([record["quantity"] for record in rows], [20, 1000])
+        self.assertEqual(rows[0]["candidates"][0]["match_kind"], "shipment_reference")
+        self.assertEqual(rows[1]["candidates"][0]["match_kind"], "identifier")
+        self.assertEqual(self.detail()[1]["available"], 100)
+
+    def test_new_c_code_can_have_duplicate_display_fields_but_cannot_claim_an_existing_code(self):
+        draft = {"item_id": None, "name": "BOM测试电阻", "specification": "10k 0603",
+                 "unit": "颗", "code": "C98765437", "quantity": 12}
+        record = self.batch([draft], mode="inbound", client=self.admin)
+        self.assertEqual(len(record["created"]), 1)
+        self.assertEqual(self.detail(record["created"][0])[0]["supplier_codes"], ["C98765437"])
+        self.batch([draft], mode="inbound", client=self.admin, status=409)
+        self.assertEqual(self.detail(record["created"][0])[1]["available"], 12)
+
+    def test_stock_search_and_specs_distinguish_ratings(self):
+        for code, name, specification, count in (
+            ("C44401", "甲 电容 100nF ±10% 50V X7R", "MFR-A · 0603", 15),
+            ("C44402", "乙 电容 0.1µF ±10% 50V X7R", "MFR-B · 0603", 20),
+            ("C44403", "乙 电容 100nF ±10% 100V X7R", "MFR-C · 0603", 75),
+            ("C44404", "丙 电容 100nF ±10% 50V", "MFR-D · 0603", 10),
+        ):
+            item = self.batch([{"item_id": None, "code": code, "name": name, "unit": "颗",
+                                "specification": specification, "quantity": count}],
+                              mode="inbound", client=self.admin)["created"][0]
+            self.assertEqual(self.detail(item)[1]["available"], count)
+        payload = self.match({"campus_id": self.campus, "rows": [{
+            "code": "C44401", "name": "贴片电容 100nF 50V X7R ±10%", "specification": "0603",
+            "quantity": 2, "unit": "个",
+        }]})
+        self.assertEqual([(row["supplier_codes"][0], row["match_kind"]) for row in payload["matches"][0]],
+                         [("C44401", "identifier"), ("C44402", "specification"),
+                          ("C44404", "similar"), ("C44403", "different")])
+        search = self.member.get("/api/assets/bom/items", query_string={"q": "C44402", "campus_id": self.campus})
+        self.assertEqual([(row["available"], row["supplier_codes"]) for row in search.get_json()["items"]],
+                         [(20, ["C44402"])])
+        groups = self.member.get("/api/assets/items", query_string={
+            "view": "specs", "campus_id": self.campus, "q": "电容 0603 100nF",
+        }).get_json()["groups"]
+        self.assertEqual(sorted((row["available"], len(row["items"])) for row in groups), [(10, 1), (35, 2), (75, 1)])
+
+    def test_supplier_refresh_persists_details_without_changing_local_catalog_or_stock(self):
+        url = "/api/assets/supplier/codes"
+        self.assertEqual(self.member.get(url).status_code, 403)
+        self.assertIn("C98765432", self.admin.get(url).get_json()["codes"])
+        endpoint = url + "/C98765432"
+        item, stock = self.detail()
+        product = {"code": "C98765432", "model": "MPN123", "package": "0603", "manufacturer": "Test",
+                   "description": "10kΩ ±1% 100mW thick film", "fetched_at": "2026-11-30T08:00:00+00:00"}
+        with patch("modules.assets.fetch_lcsc_detail", return_value={"status": "found", "product": product}) as lookup:
+            self.assertEqual(self.member.post(endpoint).status_code, 403)
+            self.assertEqual(self.admin.post(url + "/C11111").status_code, 404)
+            lookup.assert_not_called()
+            response = self.admin.post(endpoint, json={})
+            self.assertEqual(response.status_code, 200, response.get_json())
+            lookup.assert_called_once_with("C98765432")
+        with patch("modules.assets.fetch_lcsc_detail", return_value={"status": "unavailable", "message": "模拟超时"}):
+            self.assertEqual(self.admin.post(endpoint).get_json()["status"], "unavailable")
+        saved, current_stock = self.detail()
+        self.assertEqual(saved.pop("supplier_products"), [product])
+        self.assertEqual(item.pop("supplier_products"), [])
+        self.assertEqual((saved, current_stock), (item, stock))
 
     def test_status_and_unit_material_rejected(self):
         status_id = self.post(self.admin, "/api/assets/catalog/items", {

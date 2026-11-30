@@ -13,6 +13,7 @@ from flask import Blueprint, jsonify, request
 from common import get_db, login_required
 from modules.task_validation import InvalidIdError, parse_id
 from modules.request_limits import asset_request_limit
+from modules.asset_specs import item_spec, normalized, passive_spec, supplier_data
 from modules.assets import (
     Invalid, MAX_QUANTITY, integer, manager, operate_record, require_manager,
     row, save_catalog_record, text, mutation,
@@ -25,7 +26,7 @@ ROW_LIMIT = 200
 BATCH_LIMIT = 200
 
 ALIASES = {
-    "code": {"编号", "物料编号", "物料编码", "嘉立创编号", "嘉立创料号", "c编号", "商品编号",
+    "code": {"编号", "物料编号", "物料编码", "嘉立创编号", "嘉立创料号", "c编号", "c编码", "商品编号",
              "物料代码", "库存编号", "sku", "code", "lcsc", "lcscpart", "partnumber", "partno"},
     "name": {"名称", "物料名称", "元件名称", "品名", "商品名称", "器件名称", "name", "description", "component"},
     "specification": {"规格", "规格型号", "型号", "封装", "规格参数", "spec", "specification", "model", "footprint", "package"},
@@ -150,24 +151,86 @@ def spreadsheet_rows(upload):
         raise Invalid("XLSX 解析失败，请确认文件内容与表头") from None
 
 
-def extract_table(source):
-    headers, header_index = None, None
+SHIPMENT_HEADERS = {"商品编号", "厂家型号", "商品名称", "发货数量"}
+SUPPLIER_CODE = r"C[1-9][0-9]{0,17}"
+
+
+def header_columns(record):
+    mapping = {}
+    for column, value in enumerate(record[:32]):
+        field = ALIAS_LOOKUP.get(normalize(value))
+        if field:
+            mapping.setdefault(field, column)
+    return mapping
+
+
+def read_table(source):
+    """Project vendor rows onto the normal editor columns, keeping physical row numbers."""
     for index, record in enumerate(source[:10]):
-        mapping = {}
-        for column, value in enumerate(record[:32]):
-            field = ALIAS_LOOKUP.get(normalize(value))
-            if field and field not in mapping:
-                mapping[field] = column
-        if "quantity" in mapping and ("code" in mapping or "name" in mapping):
-            headers, header_index = mapping, index
-            break
-    if headers is None:
+        columns = {normalize(v): col for col, v in enumerate(record) if v}
+        if not SHIPMENT_HEADERS.issubset(columns):
+            continue
+        lines = [{"row_no": index + 1,
+                  "cells": ["商品编号", "商品名称", "规格型号", "实收数量", "单位"]}]
+        skipped = 0
+        for row_no, cells in enumerate(source[index + 1:], start=index + 2):
+            def cell(label):
+                col = columns.get(label)
+                return clean(cells[col], 300) if col is not None and col < len(cells) else ""
+            raw_code = normalized(cell("商品编号")).upper()
+            if not raw_code and not cell("厂家型号"):
+                continue
+            code = re.fullmatch(rf"({SUPPLIER_CODE})(?:\s*\(\s*({SUPPLIER_CODE})\s*\))?", raw_code)
+            if not code:
+                raise Invalid(f"第 {row_no} 行商品编号格式无效")
+            amount = normalized(cell("发货数量"))
+            qty = re.fullmatch(r"(.*?)\s*([\u4e00-\u9fff]{1,12}|pcs?)?", amount, re.I)
+            quantity, unit = (qty[1].strip(), qty[2] or "个") if qty else (amount, "个")
+            if normalize(cell("是否不发此货")) in {"是", "不发", "不发货", "yes", "true", "1"} or (
+                re.fullmatch(r"0+(?:\.0+)?", quantity)
+            ):
+                skipped += 1
+                continue
+            model, package = cell("厂家型号"), cell("封装")
+            name = re.sub(r"\s+(?:编带|托盘|管装|袋装|盒装)$", "", cell("商品名称"))
+            specification = " · ".join(v for v in (model, package) if v and v != "-")
+            line = {"row_no": row_no, "cells": [code[1], (name or model or code[1])[:120],
+                                                 specification[:120], quantity, unit]}
+            if code[2] and code[2] != code[1]:
+                line["material_code"] = code[2]
+            lines.append(line)
+        return lines, index + 1, {"format": "lcsc_shipment", "skipped": skipped}
+
+    lines = []
+    best, score = None, -1
+    for index, cells in enumerate(source, start=1):
+        values = [clean(value) for value in cells[:32]]
+        if not any(values):
+            continue
+        lines.append({"row_no": index, "cells": values})
+        if index <= 10:
+            mapping = header_columns(values)
+            rank = 4 * ("quantity" in mapping) + 3 * bool({"name", "code"} & mapping.keys()) + len(mapping)
+            if rank > score:
+                best, score = index, rank
+    if not lines:
+        raise Invalid("表格没有可导入的数据")
+    return lines, best or lines[0]["row_no"], {}
+
+
+def extract_table(source):
+    lines, header_row, _ = read_table(source)
+    headers = header_columns(next(record["cells"] for record in lines if record["row_no"] == header_row))
+    if "quantity" not in headers or not ({"code", "name"} & headers.keys()):
         raise Invalid("无法识别表头：需要 数量 与 名称／物料编号 两列")
     result = []
-    for row_no, cells in enumerate(source[header_index + 1:], start=header_index + 2):
+    for record in lines:
+        row_no, cells = record["row_no"], record["cells"]
+        if row_no <= header_row:
+            continue
         def cell(key):
-            pos = headers.get(key)
-            return clean(cells[pos]) if pos is not None and pos < len(cells) else ""
+            pos = headers.get(key, len(cells))
+            return cells[pos] if pos < len(cells) else ""
         code, name = cell("code"), cell("name")
         quantity = cell("quantity")
         if not any((code, name, quantity, cell("specification"))):
@@ -184,71 +247,87 @@ def extract_table(source):
             raise Invalid(f"每次最多导入 {ROW_LIMIT} 行，请拆分文件")
         result.append({"row_no": row_no, "code": code, "name": name,
                        "specification": cell("specification"), "unit": cell("unit") or "个",
-                       "quantity": amount})
+                       "quantity": amount, **({"material_code": record["material_code"]}
+                                               if "material_code" in record else {})})
     if not result:
         raise Invalid("表格没有可导入的物料行")
     return result
 
 
-def match_candidates(db, entry, campus_id):
-    code, name, spec = entry["code"].upper(), entry["name"].casefold(), entry["specification"].casefold()
-    ids = set()
+MATCH_LABELS = {"identifier": "编号一致", "catalog": "本地资料一致", "model": "厂家型号一致",
+                "specification": "规格一致", "similar": "主参数一致，部分规格待核对",
+                "different": "主参数一致，部分规格有差异",
+                "shipment_reference": "发货单物料编码一致，请核对品牌和型号"}
+
+
+def inventory_candidates(db, campus_id, products):
+    for record in db.execute("""
+        SELECT i.id,i.name,i.specification,i.category,i.unit,i.kind,i.tracking,i.active,i.version,
+               coalesce(s.available,0) AS available,coalesce(s.version,0) AS stock_version
+        FROM asset_items i LEFT JOIN asset_stock s ON s.item_id=i.id AND s.campus_id=?
+        ORDER BY i.name,i.id
+    """, (campus_id,)):
+        item = dict(record)
+        sources = products.get(item["id"], {})
+        item["supplier_codes"] = list(sources)
+        models = {p["model"] for p in sources.values() if p.get("model")}
+        manufacturers = {p["manufacturer"] for p in sources.values() if p.get("manufacturer")}
+        item["supplier_models"] = sorted(models)
+        item["supplier_manufacturers"] = sorted(manufacturers)
+        keywords = " ".join([*models, *manufacturers, *(p.get("package", "") for p in sources.values())])
+        specs = item_spec(item, sources)
+        if specs:
+            item["specification_label"] = specs[2]
+        yield item, specs, {model.casefold() for model in models}, keywords
+
+
+def match_candidates(catalog, entry, products):
+    code = normalized(entry["code"]).upper()
+    name, spec = (entry[key].casefold() for key in ("name", "specification"))
+    is_supplier = bool(re.fullmatch(SUPPLIER_CODE, code))
+    material_code = entry.get("material_code") or ""
+    identity = None
     if re.fullmatch(r"M:[1-9][0-9]*", code):
         try:
-            ids.add(parse_id(code[2:], "物料 ID", False))
+            identity = parse_id(code[2:], "物料 ID", False)
         except InvalidIdError as exc:
             raise Invalid(str(exc)) from None
-    if re.fullmatch(r"C[1-9][0-9]{0,17}", code):
-        ids.update(r[0] for r in db.execute(
-            "SELECT item_id FROM asset_identifiers WHERE code=? "
-            "UNION SELECT item_id FROM asset_code_aliases WHERE namespace='lcsc-cn' AND code=?",
-            (code, code)))
-    # A supplied recognized vendor identifier must not silently fall back to a
-    # same-name item when its C number has not been linked.
-    if not ids and name and not re.fullmatch(r"C[1-9][0-9]{0,17}", code):
-        catalog = db.execute("SELECT id,name,specification FROM asset_items WHERE active=1").fetchall()
-        same_name = [r for r in catalog if r["name"].casefold() == name]
-        ids.update(r["id"] for r in same_name if not spec or r["specification"].casefold() == spec)
-    elif not ids and code and not re.fullmatch(r"C[1-9][0-9]{0,17}", code):
-        ids.update(r["id"] for r in db.execute(
-            "SELECT id FROM asset_items WHERE upper(specification)=? AND active=1 LIMIT 20", (code,)))
-    result = []
-    for item_id in sorted(ids)[:20]:
-        found = db.execute("SELECT id,name,specification,unit,kind,tracking,active,version "
-                           "FROM asset_items WHERE id=?", (item_id,)).fetchone()
-        if found is None:
+    wanted = passive_spec(entry, products.get(code))
+    model = spec.split(" · ", 1)[0]
+    looks_like_mpn = re.fullmatch(r"[a-z0-9][a-z0-9_.+/-]*", model) and (
+        re.search(r"[a-z].*\d|\d.*[a-z]", model) or re.fullmatch(r"[0-9]{6,}", model)
+    )
+    ranked = []
+    for item, item_specs, models, _ in catalog:
+        local = item["specification"].casefold()
+        can_pick = item["active"] and item["tracking"] not in ("unit", "migrating", "status")
+        if item["id"] == identity or code and code in item["supplier_codes"]:
+            rank, match = 0, "identifier"
+        elif not can_pick or identity is not None:
             continue
-        item = dict(found)
-        stock = db.execute("SELECT available,version FROM asset_stock WHERE item_id=? AND campus_id=?",
-                           (item_id, campus_id)).fetchone()
-        item.update(available=stock["available"] if stock else 0,
-                    stock_version=stock["version"] if stock else 0)
-        result.append(item)
-    return result
-
-
-
-def raw_table(upload):
-    """Expose bounded cells for a human-selected header and column mapping."""
-    source = spreadsheet_rows(upload)
-    lines = []
-    for row_no, cells in enumerate(source, start=1):
-        values = [clean(value) for value in cells[:32]]
-        if any(values):
-            lines.append({"row_no": row_no, "cells": values})
-    if not lines:
-        raise Invalid("表格没有可导入的数据")
-    best, score = lines[0]["row_no"], -1
-    for record in lines:
-        if record["row_no"] > 10:
-            break
-        found = {ALIAS_LOOKUP.get(normalize(v)) for v in record["cells"]}
-        rank = (4 if "quantity" in found else 0) + (3 if "name" in found or "code" in found else 0) + len(found - {None})
-        if rank > score:
-            best, score = record["row_no"], rank
-    if len([v for v in lines if v["row_no"] > best]) > ROW_LIMIT:
-        raise Invalid(f"每次最多导入 {ROW_LIMIT} 行，请拆分文件")
-    return lines, best
+        elif not is_supplier and ((name and item["name"].casefold() == name and (not spec or spec == local))
+                                  or (not name and code and local.upper() == code)):
+            rank, match = 1, "catalog"
+        elif model in models or (is_supplier and looks_like_mpn and model == local.split(" · ", 1)[0]):
+            rank, match = 2, "model"
+        elif wanted and item_specs and wanted[0] == item_specs[0]:
+            pairs = list(zip(wanted[1], item_specs[1]))
+            if any(a not in (None, "") and b not in (None, "") and a != b for a, b in pairs):
+                rank, match = 5, "different"
+            elif all(a not in (None, "") and a == b for a, b in pairs[:3]) and wanted[1] == item_specs[1]:
+                rank, match = 3, "specification"
+            else:
+                rank, match = 4, "similar"
+        elif material_code in item["supplier_codes"]:
+            rank, match = 6, "shipment_reference"
+        else:
+            continue
+        label = MATCH_LABELS[match]
+        if material_code in item["supplier_codes"] and rank not in (0, 6):
+            label += " · 发货单物料编码一致"
+        ranked.append((rank, -item["available"], item["id"],
+                       {**item, "match_kind": match, "match_label": label}))
+    return [record[-1] for record in sorted(ranked)[:20]]
 
 
 @bp.post("/api/assets/bom/import")
@@ -260,8 +339,10 @@ def import_sheet():
         upload = request.files.get("file")
         if upload is None:
             raise Invalid("请选择文件")
-        lines, header_row = raw_table(upload)
-        return jsonify(ok=True, lines=lines, header_row=header_row,
+        lines, header_row, info = read_table(spreadsheet_rows(upload))
+        if sum(line["row_no"] > header_row for line in lines) > ROW_LIMIT:
+            raise Invalid(f"每次最多导入 {ROW_LIMIT} 行，请拆分文件")
+        return jsonify(ok=True, lines=lines, header_row=header_row, **info,
                        file_name=clean(upload.filename or "", 120))
     except Invalid as exc:
         return jsonify(ok=False, error=exc.message), exc.status
@@ -286,16 +367,47 @@ def match_rows():
         entries = data.get("rows")
         if not isinstance(entries, list) or not 1 <= len(entries) <= ROW_LIMIT:
             raise Invalid(f"每次必须匹配 1 至 {ROW_LIMIT} 行")
+        products = supplier_data(db)
+        candidates = list(inventory_candidates(db, campus_id, products))
+        by_code = {code: product for bound in products.values() for code, product in bound.items()}
         result = []
         for i, supplied in enumerate(entries, start=1):
-            if not isinstance(supplied, dict) or set(supplied) - {"code", "name", "specification", "unit", "quantity"}:
+            if not isinstance(supplied, dict) or set(supplied) - {
+                "code", "name", "specification", "unit", "quantity", "material_code"
+            }:
                 raise Invalid(f"第 {i} 行字段无效")
             entry = {key: clean(supplied.get(key)) for key in ("code", "name", "specification", "unit")}
+            entry["material_code"] = clean(supplied.get("material_code"), 19).upper()
+            if entry["material_code"] and not re.fullmatch(SUPPLIER_CODE, entry["material_code"]):
+                raise Invalid(f"第 {i} 行物料编码无效")
             if not entry["code"] and not entry["name"]:
                 raise Invalid(f"第 {i} 行缺少物料编号或名称")
             entry["quantity"] = parse_quantity(supplied.get("quantity"))
-            result.append(match_candidates(db, entry, campus_id))
+            result.append(match_candidates(candidates, entry, by_code))
         return jsonify(ok=True, matches=result, can_manage=manager())
+    except Invalid as exc:
+        return jsonify(ok=False, error=exc.message), exc.status
+
+
+@bp.get("/api/assets/bom/items")
+@login_required
+def search_inventory():
+    try:
+        campus_id = request.args.get("campus_id", type=int)
+        query = text(request.args, "q").casefold()
+        db = get_db()
+        if not row(db, "asset_campuses", campus_id)["active"]:
+            raise Invalid("校区已停用", 409)
+        results = []
+        for item, spec, _, keywords in inventory_candidates(db, campus_id, supplier_data(db)):
+            if not item["active"] or item["tracking"] in ("unit", "migrating", "status"):
+                continue
+            searchable = normalized(" ".join((f"M:{item['id']}", item["name"], item["specification"],
+                                              *item["supplier_codes"], keywords, spec[2] if spec else ""))).casefold()
+            if all(token in searchable for token in normalized(query).casefold().split()):
+                results.append(item)
+        results.sort(key=lambda item: -item["available"])
+        return jsonify(ok=True, items=results[:30], total=len(results))
     except Invalid as exc:
         return jsonify(ok=False, error=exc.message), exc.status
 
@@ -318,8 +430,11 @@ def preview():
             raise Invalid("请选择入库或出库")
         rows = extract_table(spreadsheet_rows(upload))
         db = get_db()
+        products = supplier_data(db)
+        candidates = list(inventory_candidates(db, campus_id, products))
+        by_code = {code: product for bound in products.values() for code, product in bound.items()}
         for entry in rows:
-            entry["candidates"] = match_candidates(db, entry, campus_id)
+            entry["candidates"] = match_candidates(candidates, entry, by_code)
         return jsonify(ok=True, rows=rows, can_manage=manager(), file_name=clean(upload.filename or "", 120))
     except (Invalid, ValueError, TypeError) as exc:
         if isinstance(exc, Invalid):
@@ -372,6 +487,7 @@ def commit(db, data):
                 if not re.fullmatch(r"C[1-9][0-9]{0,17}", code):
                     raise Invalid("新建物料的外部编号仅支持嘉立创 C 编号")
                 candidate["supplier_code"] = code
+                candidate.update(force_new=True, reason=reason)
             draft_key = code or ("name", candidate["name"].casefold(),
                                  candidate["specification"].casefold())
             if draft_key in new_drafts:

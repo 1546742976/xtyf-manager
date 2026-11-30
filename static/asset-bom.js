@@ -11,10 +11,16 @@
   const sets=$('asset-bom-sets'), setsLabel=$('asset-bom-sets-label');
   const save=$('asset-bom-save'), match=$('asset-bom-match');
   const reason=$('asset-bom-reason'), status=$('asset-bom-message'), summary=$('asset-bom-summary');
+  const picker=$('asset-bom-picker'), results=$('asset-bom-picker-results'), search=$('asset-bom-picker-form');
+  const pickerStatus=$('asset-bom-picker-status'), newRows=$('asset-bom-new-rows');
+  const codePattern=/^C[1-9][0-9]{0,17}$/i;
+  const usable=item=>item.active&&!['unit','migrating','status'].includes(item.tracking);
+  const isExact=item=>['identifier','catalog'].includes(item.match_kind);
+  let picking=null, searchGeneration=0;
   const fields=['code','name','specification','quantity','unit'];
   const labels={code:'物料编号 / C 编号',name:'物料名称',specification:'规格 / 型号',quantity:'每套或实收数量',unit:'计量单位'};
   const aliases={
-    code:['编号','物料编号','物料编码','嘉立创编号','嘉立创料号','c编号','商品编号','物料代码','库存编号','sku','code','lcsc','lcscpart','partnumber','partno'],
+    code:['编号','物料编号','物料编码','嘉立创编号','嘉立创料号','c编号','c编码','商品编号','物料代码','库存编号','sku','code','lcsc','lcscpart','partnumber','partno'],
     name:['名称','物料名称','元件名称','品名','商品名称','器件名称','name','description','component'],
     specification:['规格','规格型号','型号','封装','规格参数','spec','specification','model','footprint','package'],
     quantity:['数量','用量','每套数量','每套用量','单套用量','需求数量','实收数量','qty','quantity','count','designatorcount'],
@@ -73,10 +79,10 @@
   function header(){return raw.find(r=>r.row_no===headerAt)?.cells||[];}
   function mapCacheKey(){return 'xtyf.assets.bom.mapping.v1:'+header().map(normalize).join('|');}
   function readMapping(){
-    const heads=header(),used=new Set(),guessed={};
+    const heads=header(),guessed={};
     heads.forEach((h,i)=>{
       const field=aliasLookup[normalize(h)];
-      if(field&&guessed[field]===undefined&&!used.has(i)){guessed[field]=i;used.add(i);}
+      if(field&&guessed[field]===undefined)guessed[field]=i;
     });
     try{
       const saved=JSON.parse(localStorage.getItem(mapCacheKey())||'null');
@@ -107,6 +113,11 @@
   function clearMatch(){
     matched=false;
     for(const r of rows){r.candidates=[];r.selected='';}
+    for(const button of rowHost.querySelectorAll('[data-bom-picker]')){
+      button.textContent='先匹配库存';button.disabled=true;
+    }
+    for(const cell of rowHost.querySelectorAll('[data-bom-stock]'))cell.textContent='待匹配';
+    newRows.hidden=true;
     save.disabled=true;
   }
   function applyMapping(){
@@ -118,7 +129,7 @@
         return index===undefined?'':String(record.cells[index]||'').trim();
       };
       return {row_no:record.row_no,code:get('code'),name:get('name'),specification:get('specification'),
-        quantity:get('quantity'),unit:get('unit')||'个',candidates:[],selected:''};
+        material_code:record.material_code||'',quantity:get('quantity'),unit:get('unit')||'个',candidates:[],selected:''};
     });
     clearMatch();renderRows();show('已按列映射生成 '+rows.length+' 行。可直接编辑，完成后选择操作并匹配库存。');
   }
@@ -135,18 +146,22 @@
     const input=file.files[0];
     if(!input){show('请先选择 CSV、TSV 或 XLSX 文件。',true);return;}
     if(input.size>2*1024*1024){show('文件超过 2 MiB，请拆分。',true);return;}
-    setBusy(true);show('正在读取表格列与内容…');
+    freeze(true);setBusy(true);show('正在读取表格列与内容…');
     const data=new FormData();data.append('file',input);
     try{
       const response=await fetch('/api/assets/bom/import',{method:'POST',body:data});
       const result=await response.json();
       if(!response.ok||!result.ok)throw Error(result.error||'表格导入失败');
       raw=result.lines;headerAt=result.header_row;importedFile=result.file_name;
+      const shipment=result.format==='lcsc_shipment';
+      if(shipment){mode.value='inbound';setsLabel.hidden=true;}
       editor.hidden=false;operation.hidden=false;
-      $('asset-bom-import-name').textContent=importedFile+' · '+raw.length+' 行（含表头）';
+      $('asset-bom-import-name').textContent=importedFile+(shipment?
+        ' · 嘉立创发货单 · '+(raw.length-1)+' 条实发明细'+(result.skipped?' · 跳过 '+result.skipped+' 条未发货':''):
+        ' · '+raw.length+' 行（含表头）');
       renderHeaders();
     }catch(error){show(error.message,true);}
-    finally{setBusy(false);updateSummary();}
+    finally{freeze(false);setBusy(false);renderRows();}
   }
   const cellInput=(r,field,kind='text')=>{
     const input=document.createElement('input');input.type=kind;input.value=r[field]??'';
@@ -175,36 +190,29 @@
       const tr=document.createElement('tr');
       tr.dataset.row=String(r.row_no);
       const no=td();no.textContent=String(r.row_no);tr.append(no);
-      for(const field of fields)tr.append(attach(td(),cellInput(r,field,'text')));
-      const choose=td(),picker=document.createElement('select');
-      picker.setAttribute('aria-label','第 '+r.row_no+' 行库存匹配');
-      picker.add(new Option('请选择库存物料',''));
-      for(const item of (r.candidates||[])){
-        picker.add(new Option('M:'+item.id+' · '+item.name+(item.specification?' / '+item.specification:''),String(item.id)));
+      for(const field of fields){
+        const cell=attach(td(),cellInput(r,field));
+        if(field==='code'&&r.material_code){
+          const reference=document.createElement('small');
+          reference.textContent='物料编码 '+r.material_code;
+          cell.append(reference);
+        }
+        tr.append(cell);
       }
-      if(managing&&mode.value==='inbound'&&r.name.trim())picker.add(new Option('＋ 新建数量耗材','new'));
-      picker.value=r.selected||'';
-      picker.addEventListener('change',()=>{r.selected=picker.value;renderRows();});
-      choose.append(picker);
-      const manual=document.createElement('div');manual.className='asset-bom-manual';
-      const idInput=document.createElement('input');idInput.type='number';idInput.min='1';idInput.placeholder='已有物料 ID';
-      idInput.setAttribute('aria-label','第 '+r.row_no+' 行指定物料 ID');
-      const lookup=document.createElement('button');lookup.type='button';lookup.className='btn';lookup.textContent='指定';
-      lookup.disabled=!matched;
-      lookup.addEventListener('click',async()=>{
-        const id=Number(idInput.value);
-        if(!Number.isSafeInteger(id)||id<1){show('请输入 M: 后的数字 ID。',true);return;}
-        lookup.disabled=true;
-        try{
-          const data=await core.api('items/'+id);
-          const found=data.campuses.find(c=>c.id===Number(campus.value));
-          const candidate={...data.item,available:found?.available||0,stock_version:found?.stock_version||0};
-          if(!r.candidates.some(c=>c.id===id))r.candidates.push(candidate);
-          r.selected=String(id);renderRows();
-        }catch(error){show(error.message,true);lookup.disabled=false;}
-      });
-      manual.append(idInput,lookup);choose.append(manual);tr.append(choose);
-      const stock=td(),item=selectedRow(r),amount=qty(r);
+      const choose=td(),pick=document.createElement('button');
+      const selected=selectedRow(r);
+      pick.type='button';pick.className='btn';pick.dataset.bomPicker=String(r.row_no);
+      pick.textContent=!matched?'先匹配库存':selected||r.selected==='new'?'更换':r.candidates.length?'核对候选':'搜索 / 新建';
+      pick.disabled=!matched||busy;
+      pick.setAttribute('aria-label','第 '+r.row_no+' 行 · '+pick.textContent);
+      if(selected||r.selected==='new'){
+        const selection=document.createElement('p');selection.className='asset-bom-selection';
+        selection.textContent=selected?selected.name+(selected.match_label?' · '+selected.match_label:''):'将新建物料';
+        choose.append(selection);
+      }
+      pick.addEventListener('click',()=>openPicker(r));
+      choose.append(pick);tr.append(choose);
+      const stock=td(),item=selectedRow(r),amount=qty(r);stock.dataset.bomStock='';
       stock.textContent=r.selected==='new'?'新建后入库 '+r.quantity:
         item&&Number.isSafeInteger(amount)?'现有 '+item.available+' → '+(item.available+(mode.value==='inbound'?amount:-amount)):
         matched?'未指定库存物料':'待匹配';
@@ -219,6 +227,69 @@
     }
     table.append(tbody);rowHost.append(table);updateSummary();
   }
+  const canCreate=r=>managing&&mode.value==='inbound'&&r.name.trim()&&
+    (!r.code.trim()||codePattern.test(r.code.trim()))&&!r.candidates.some(i=>i.match_kind==='identifier');
+  function chooseItem(value){
+    if(!picking)return;
+    const r=picking;
+    if(value!=='new'&&typeof value==='object'&&!r.candidates.some(i=>i.id===value.id))r.candidates.push(value);
+    r.selected=value==='new'?'new':String(value.id);
+    picker.close();renderRows();
+    rowHost.querySelector('[data-bom-picker="'+r.row_no+'"]')?.focus();
+  }
+  function drawOptions(items){
+    results.replaceChildren();
+    for(const item of items){
+      const card=document.createElement('li');
+      const info=document.createElement('div'),title=document.createElement('strong'),details=document.createElement('p');
+      title.textContent=item.name;
+      details.textContent=[item.specification,item.specification_label,...(item.supplier_models||[]),
+        ...(item.supplier_manufacturers||[]),...(item.supplier_codes||[]),'M:'+item.id,
+        '本校区在库 '+item.available+' '+item.unit,item.match_label].filter(Boolean).join(' · ');
+      info.append(title,details);
+      const select=document.createElement('button');select.type='button';select.className='btn';
+      select.disabled=!usable(item);
+      select.textContent=select.disabled?'无法按数量操作':String(item.id)===picking.selected?'已选':'选用';
+      select.addEventListener('click',()=>chooseItem(item));
+      card.append(info,select);results.append(card);
+    }
+  }
+  function openPicker(r){
+    if(!matched||busy||pendingBatch)return;
+    picking=r;searchGeneration++;
+    $('asset-bom-picker-title').textContent='选择库存物料 · 第 '+r.row_no+' 行';
+    $('asset-bom-picker-context').textContent=[r.code,r.material_code?'物料编码 '+r.material_code:'',
+      r.name,r.specification].filter(Boolean).join(' · ');
+    search.elements.q.value='';
+    $('asset-bom-picker-new').hidden=!canCreate(r);
+    pickerStatus.textContent=r.candidates.length?'请核对型号、规格及在库数量。':'暂无推荐，试试按名称、型号、规格或 C 编号搜索。';
+    drawOptions(r.candidates);
+    core.showDialog(picker);
+  }
+  $('asset-bom-picker-close').addEventListener('click',()=>picker.close());
+  $('asset-bom-picker-new').addEventListener('click',()=>{if(picking&&canCreate(picking))chooseItem('new');});
+  picker.addEventListener('close',()=>{
+    if(!picker.open){picking=null;searchGeneration++;}
+  });
+  search.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(!picking)return;
+    const own=++searchGeneration, q=search.elements.q.value.trim();
+    if(!q){drawOptions(picking.candidates);pickerStatus.textContent='已恢复推荐候选。';return;}
+    pickerStatus.textContent='正在搜索库存…';
+    try{
+      const data=await core.api('bom/items?'+new URLSearchParams({q,campus_id:campus.value}));
+      if(own!==searchGeneration||!picker.open)return;
+      drawOptions(data.items.map(item=>picking.candidates.find(value=>value.id===item.id)||item));
+      pickerStatus.textContent=data.total===0?'没有找到物料，请换个关键词。':
+        data.total>data.items.length?'显示前 '+data.items.length+' 项，请用更具体的关键词。':'找到 '+data.total+' 项库存物料。';
+    }catch(error){if(own===searchGeneration&&picker.open)pickerStatus.textContent=error.message;}
+  });
+  newRows.addEventListener('click',()=>{
+    if(!matched||busy||pendingBatch)return;
+    for(const r of rows)if(!r.selected&&codePattern.test(r.code.trim())&&!r.candidates.length&&canCreate(r))r.selected='new';
+    renderRows();
+  });
   function validate(){
     const errors=[],totals=new Map();let total=0;
     if(!rows.length)errors.push('没有可操作的物料行');
@@ -234,7 +305,7 @@
       if(matched){
         const item=selectedRow(r);
         if(r.selected==='new'){
-          if(!managing||mode.value!=='inbound'||!r.name.trim()||r.code&&!/^C[1-9][0-9]{0,17}$/i.test(r.code.trim()))
+          if(!managing||mode.value!=='inbound'||!r.name.trim()||r.code&&!codePattern.test(r.code.trim()))
             errors.push('第 '+r.row_no+' 行不能创建该物料');
         }else if(!item)errors.push('第 '+r.row_no+' 行未匹配物料');
         else if(!item.active||['unit','migrating','status'].includes(item.tracking))
@@ -257,6 +328,7 @@
     const data=validate();
     summary.textContent=rows.length?'当前 '+rows.length+' 行 · '+(mode.value==='outbound'?'按 '+sets.value+' 套共 ':'入库共 ')+data.total+
       ' 件'+(matched?' · 关联 '+data.totals.size+' 种库存物料':' · 尚未匹配库存'):'尚未导入有效物料行';
+    newRows.hidden=!matched||!rows.some(r=>!r.selected&&codePattern.test(r.code.trim())&&!r.candidates.length&&canCreate(r));
     save.disabled=busy||core.writing||(pendingBatch?!(pendingBatch.actor_id===core.catalog?.member_id&&core.saved?.request_id===pendingBatch.request_id):(!matched||!!data.errors.length||core.blocked));
     if(matched&&data.errors.length)show('提交受阻：'+data.errors.slice(0,3).join('；'),true);
   }
@@ -269,10 +341,11 @@
       show('请检查：'+matchingErrors.slice(0,4).join('；')+'。',true);
       matched=false;updateSummary();return;
     }
-    setBusy(true);show('正在查询库存物料及当前库存版本…');
+    freeze(true);setBusy(true);show('正在查询库存物料及当前库存版本…');
     try{
       const body={campus_id:Number(campus.value),rows:rows.map(r=>({
-        code:r.code,name:r.name,specification:r.specification,quantity:r.quantity,unit:r.unit
+        code:r.code,name:r.name,specification:r.specification,quantity:r.quantity,unit:r.unit,
+        ...(r.material_code?{material_code:r.material_code}:{})
       }))};
       const response=await fetch('/api/assets/bom/match',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       const result=await response.json();
@@ -281,11 +354,12 @@
       managing=!!result.can_manage;
       rows.forEach((r,i)=>{
         r.candidates=result.matches[i];
-        r.selected=r.candidates.length===1?String(r.candidates[0].id):'';
+        const exact=r.candidates.filter(isExact);
+        r.selected=exact.length===1&&usable(exact[0])?String(exact[0].id):'';
       });
-      matched=true;renderRows();show('已匹配库存。请逐行选择正确物料，再填写用途并确认提交。');
-    }catch(error){show(error.message,true);}
-    finally{busy=false;updateSummary();}
+      matched=true;show('已匹配库存。请核对推荐或搜索已有物料，再填写用途并提交。');
+    }catch(error){clearMatch();show(error.message,true);}
+    finally{freeze(false);setBusy(false);renderRows();}
   }
   function writeRows(){
     return rows.map(r=>{

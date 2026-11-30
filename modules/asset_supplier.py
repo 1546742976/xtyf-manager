@@ -136,3 +136,66 @@ def lookup_lcsc(code):
         while len(_cache) > CACHE_LIMIT:
             _cache.popitem(last=False)
     return result
+
+
+def _detail_product(payload, code):
+    if not isinstance(payload, dict) or str(payload.get("code")) != "200":
+        return None
+    item = payload.get("result")
+    if not isinstance(item, dict) or _string(item.get("productCode")).upper() != code:
+        return None
+    model = _string(item.get("productModel"), 120)
+    if not model:
+        return None
+    parameters = {}
+    entries = item.get("paramVOList")
+    if isinstance(entries, list):
+        for entry in entries[:60]:
+            if isinstance(entry, dict):
+                name = _string(entry.get("paramNameEn"), 80) or _string(entry.get("paramName"), 80)
+                value = _string(entry.get("paramValueEn"), 120) or _string(entry.get("paramValue"), 120)
+                if name and value:
+                    parameters[name] = value
+    return {
+        "code": code, "model": model, "parameters": parameters,
+        "name": _string(item.get("productNameEn")) or _string(item.get("productName")) or model,
+        "manufacturer": _string(item.get("brandNameEn")) or _string(item.get("brandName")),
+        "package": _string(item.get("encapStandard"), 120),
+        "category": " ".join(filter(None, [_string(item.get("parentCatalogName")),
+                                          _string(item.get("wmCatalogNameEn")) or _string(item.get("catalogName"))])),
+        "description": _string(item.get("productIntroEn"), 500) or _string(item.get("productDescEn"), 500)
+                       or _string(item.get("productIntro"), 500),
+        "source": "LCSC 商品详情 API",
+    }
+
+
+def fetch_lcsc_detail(code):
+    """Refresh one C number through LCSC's storefront JSON endpoint."""
+    if not isinstance(code, str) or not re.fullmatch(r"C[1-9][0-9]{0,17}", code):
+        raise ValueError("Invalid LCSC product code")
+    fetched_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    url = f"https://wmsc.lcsc.com/ftps/wm/product/detail?productCode={code}"
+    request = Request(url, headers={"User-Agent": "xtyf-manager/1.0 (public product lookup)",
+                                   "Accept": "application/json", "Accept-Encoding": "identity"})
+    try:
+        with build_opener(_NoRedirect()).open(request, timeout=LOOKUP_TIMEOUT) as response:
+            data = response.read(MAX_PAGE_BYTES + 1)
+        if len(data) > MAX_PAGE_BYTES:
+            raise ValueError("Oversize product data")
+        payload = json.loads(data)
+        product = _detail_product(payload, code)
+        if product:
+            return {"status": "found", "product": {**product, "fetched_at": fetched_at}}
+        if isinstance(payload, dict) and str(payload.get("code")) in ("404", "410"):
+            return {"status": "not_found", "message": "商城未找到该商品"}
+        return {"status": "unavailable", "message": "商城未返回可核对的商品资料"}
+    except HTTPError as error:
+        if error.code in (404, 410):
+            return {"status": "not_found", "message": "商城未找到该商品"}
+        if error.code in (403, 429):
+            return {"status": "limited", "message": "商城暂时限制查询，请稍后重试"}
+        return {"status": "unavailable", "message": "商城接口暂时无法响应"}
+    except (ValueError, RecursionError):
+        return {"status": "unavailable", "message": "商城资料格式暂时无法读取"}
+    except OSError:
+        return {"status": "unavailable", "message": "无法连接商城接口或查询超时"}

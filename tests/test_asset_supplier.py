@@ -89,6 +89,20 @@ class SupplierLookupTest(unittest.TestCase):
                 self.assertEqual(result["status"], expected)
                 self.assertIsNone(result["product"])
 
+    def test_storefront_json_requires_matching_code_and_preserves_params(self):
+        result = {"productCode": "C12345", "productModel": "ABC", "brandNameEn": "Supplier",
+                  "encapStandard": "0603", "paramVOList": [{"paramNameEn": "Tolerance", "paramValueEn": "±1%"}]}
+        opener = Mock()
+        opener.open.return_value = FakeResponse(json.dumps({"code": 200, "result": result}))
+        with patch.object(supplier, "build_opener", return_value=opener):
+            response = supplier.fetch_lcsc_detail("C12345")
+            self.assertEqual(response["status"], "found")
+            self.assertEqual(response["product"]["parameters"], {"Tolerance": "±1%"})
+            self.assertEqual(opener.open.call_args.args[0].full_url,
+                             "https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=C12345")
+            opener.open.return_value = FakeResponse(json.dumps({"code": 200, "result": result}))
+            self.assertEqual(supplier.fetch_lcsc_detail("C45678")["status"], "unavailable")
+
     def test_page_size_is_bounded_even_without_valid_content_length(self):
         limit = supplier.MAX_PAGE_BYTES + 1
         for response in (FakeResponse(b"", length=limit), FakeResponse(b"x" * limit, length=0)):

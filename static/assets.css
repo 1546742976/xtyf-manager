@@ -6,8 +6,6 @@
 .asset-bom-table th { position:sticky; top:0; background:var(--ux-surface); z-index:1; }
 .asset-bom-table td small { display:block; color:var(--ux-muted); margin-top:4px; }
 .asset-bom-table select { min-width:200px; }
-.asset-bom-manual { display:flex; gap:6px; margin-top:6px; align-items:center; }
-.asset-bom-manual input { min-width:90px; max-width:120px; }
 #asset-bom-message[data-state="error"] { color:var(--ux-danger,#b3261e); }
 .asset-heading { display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap; }
 .asset-heading h1,.asset-heading h2 { margin:8px 0; }
@@ -440,8 +438,7 @@
 .asset-bom-editor-table td:nth-child(7) { min-width:230px; }
 .asset-bom-editor-table td:nth-child(8) { min-width:130px; }
 .asset-bom-editor-table input,.asset-bom-editor-table select { min-width:0; width:100%; min-height:38px; padding:7px 8px; font-size:13px; }
-.asset-bom-editor-table .asset-bom-manual input { width:106px; min-width:0; flex:1; }
-.asset-bom-editor-table .asset-bom-manual .btn,.asset-bom-editor-table td:last-child .btn { min-height:38px; padding:6px 10px; white-space:nowrap; }
+.asset-bom-editor-table td:last-child .btn { min-height:38px; padding:6px 10px; white-space:nowrap; }
 .asset-bom-step .asset-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
 .asset-bom-submit { display:flex; justify-content:flex-end; }
 .asset-bom-submit .btn { max-width:100%; }
@@ -451,3 +448,15 @@
   .asset-bom-step .asset-form-grid { grid-template-columns:1fr; }
   .asset-bom-submit .btn { width:100%; }
 }
+
+.asset-bom-selection { margin: 0 0 .35rem; overflow-wrap: anywhere; }
+.asset-bom-options { list-style: none; padding: 0; display: grid; gap: .5rem; }
+.asset-bom-options li, .asset-spec-group {
+  padding: .75rem; border: 1px solid var(--control-border); border-radius: .5rem;
+}
+.asset-bom-options li { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+.asset-bom-options p { margin: .25rem 0 0; overflow-wrap: anywhere; }
+.asset-bom-options button { flex-shrink: 0; }
+.asset-spec-list { display: grid; gap: .5rem; }
+.asset-spec-group summary { cursor: pointer; overflow-wrap: anywhere; }
+.asset-spec-group ul { padding-inline-start: 1.25rem; margin-bottom: 0; }

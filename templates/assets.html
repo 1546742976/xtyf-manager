@@ -27,6 +27,7 @@
     <button class="btn" id="asset-takes" type="button" hidden>单件盘点</button>
     <button class="btn" id="asset-campuses" type="button" hidden>校区管理</button>
     <button class="btn" id="asset-categories" type="button" hidden>类别管理</button>
+    <button class="btn" id="asset-refresh-lcsc" type="button" hidden>刷新嘉立创商品资料</button>
   </div>
   </div>
   <nav id="asset-view-filters" class="asset-view-filters" aria-label="按物料使用方式筛选" aria-describedby="asset-summary-scope">
@@ -55,8 +56,8 @@
     </form>
   </div>
   <div id="asset-results-heading" class="asset-results-heading">
-    <div><h2>库存清单</h2><p id="asset-result-summary" class="asset-result-summary" aria-live="polite"></p></div>
-    <div class="asset-results-actions"><span class="asset-list-hint">点击名称查看库存与流转记录</span><button class="btn" id="asset-bulk-toggle" type="button" data-action="bulk-toggle" aria-pressed="false" hidden>批量操作</button></div>
+    <div><h2 id="asset-results-title">库存清单</h2><p id="asset-result-summary" class="asset-result-summary" aria-live="polite"></p></div>
+    <div class="asset-results-actions"><label>显示方式<select id="asset-list-display"><option value="items">物料明细</option><option value="specs">按规格汇总</option></select></label><button class="btn" id="asset-bulk-toggle" type="button" data-action="bulk-toggle" aria-pressed="false" hidden>批量操作</button></div>
   </div>
   <section id="asset-category-organizer" class="asset-category-organizer" aria-label="批量操作" hidden>
     <div class="asset-heading"><div><h3>批量操作</h3><p id="asset-category-selection" class="asset-muted" aria-live="polite"></p></div><button class="btn" type="button" data-action="category-organize-close">退出多选</button></div>
@@ -77,7 +78,7 @@
   <section class="asset-bom-step" aria-labelledby="asset-bom-upload-title">
     <h3 id="asset-bom-upload-title"><span class="asset-bom-step-number">1</span> 导入表格</h3>
     <div class="asset-bom-import-bar">
-      <label>CSV / TSV / XLSX（最大 2 MiB，最多 200 行）
+      <label>嘉立创发货单 / BOM（CSV、TSV 或 XLSX，最多 200 行）
         <input id="asset-bom-file" type="file" accept=".csv,.tsv,.xlsx"></label>
       <button class="btn primary" id="asset-bom-import" type="button">导入并读取表格</button>
     </div>
@@ -102,7 +103,7 @@
         <label>物料所在校区<select id="asset-bom-campus" required><option value="">请选择校区</option></select></label>
       </div>
       <label id="asset-bom-sets-label" hidden>出库套数<input id="asset-bom-sets" type="number" min="1" max="1000000" step="1" value="1" required></label>
-      <div class="asset-actions"><button class="btn" id="asset-bom-match" type="button">匹配 / 重新匹配库存</button><span class="asset-muted">自动匹配编号或名称规格；多个候选需人工选择，也可指定物料 ID。</span></div>
+      <div class="asset-actions"><button class="btn" id="asset-bom-match" type="button">匹配 / 重新匹配库存</button><button class="btn" id="asset-bom-new-rows" type="button" hidden>为无候选的 C 编号批量建档</button><span class="asset-muted">相似规格需要逐行确认。已有物料可按名称、型号、规格或 C 编号搜索。</span></div>
       <p id="asset-bom-summary" class="asset-operation-summary" aria-live="polite"></p>
       <label>用途或入库原因<textarea id="asset-bom-reason" rows="2" maxlength="500" required placeholder="例如：制作 3 套步兵电控板；本次采购补货"></textarea></label>
       <div class="asset-bom-submit"><button class="btn primary" id="asset-bom-save" type="submit" disabled>核对无误，确认批量提交 / 重试</button></div>
@@ -111,6 +112,14 @@
   <p id="asset-bom-message-placeholder" class="asset-muted">表格仅在内存中解析；不会保存原始文件。已有库存及操作记录只有在最后确认提交时才会改变。</p>
 </section>
 </section>
+<dialog id="asset-bom-picker" class="asset-dialog asset-dialog-wide" aria-labelledby="asset-bom-picker-title">
+  <header class="asset-heading"><h2 id="asset-bom-picker-title">选择库存物料</h2><button id="asset-bom-picker-close" class="btn" type="button">关闭</button></header>
+  <p id="asset-bom-picker-context" class="asset-form-context"></p>
+  <form id="asset-bom-picker-form" class="asset-actions"><label>搜索库存<input type="search" name="q" maxlength="120" placeholder="名称、规格、型号或 C 编号"></label><button class="btn" type="submit">搜索</button></form>
+  <p id="asset-bom-picker-status" role="status"></p>
+  <ul id="asset-bom-picker-results" class="asset-bom-options"></ul>
+  <button id="asset-bom-picker-new" class="btn" type="button">另建物料档案并入库</button>
+</dialog>
 <dialog id="asset-add-dialog" class="asset-dialog" aria-labelledby="asset-add-title">
   <header class="asset-heading"><h2 id="asset-add-title">新增 / 扫码入库</h2><button class="btn" id="asset-add-close" type="button">关闭</button></header>
   <p class="asset-muted">选择手头的物料情况，进入对应流程。</p>

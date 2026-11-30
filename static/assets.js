@@ -6,6 +6,7 @@
   const mine=params.get('view')==='mine',tableView=params.get('view')==='table'&&!itemId;
   const validAssetViews=['all','equipment','quantity','supply','attention'];
   let assetView=validAssetViews.includes(params.get('type'))?params.get('type'):'all';
+  let listDisplay=params.get('type')==='specs'?'specs':'items', refreshingSupplier=false;
   const names={receive:'入库',borrow:'借用',return:'归还',consume:'领用',adjust:'盘点调整',transfer:'校区调拨',correct:'纠错',catalog:'目录维护',supply_status:'耗材状态'};
   let catalog, detail, listing=[], loans=[], events=[], generation=0, listPage=1, loanPage=1, eventPage=1, eventCampus='',detailView='stock',mineView='units';
   let operation=null, pending=false, opener=null, serverReceivedAt=0;
@@ -277,13 +278,65 @@
     assetView='all';listPage=1;load();
     filter.elements.q.focus();
   }
+  function renderSpecGroups(groups){
+    if(!groups.length)return '<p class="asset-empty">没有符合筛选条件的数量耗材。</p>';
+    return '<div class="asset-spec-list">'+groups.map(group=>
+      `<details class="asset-spec-group"><summary><strong>${esc(group.label)}</strong> · 在库 ${group.available} ${esc(group.unit)} · ${group.items.length} 种物料</summary>
+      <ul>${group.items.map(item=>`<li><a href="/assets/detail?id=${item.id}">${esc(item.name)}</a> · ${esc(item.specification||'未填写规格')} · 在库 ${item.available}</li>`).join('')}</ul></details>`).join('')+'</div>';
+  }
+  function renderSupplierDetails(item){
+    if(!item.supplier_codes?.length)return '';
+    const products=item.supplier_products||[];
+    return `<details class="asset-section"><summary>嘉立创商品资料 · ${item.supplier_codes.map(esc).join('、')}</summary>
+      ${products.length?products.map(p=>`<div class="asset-spec-group"><p><strong>${esc(p.code)} · ${esc(p.name)}</strong></p>
+      <p>${[p.model,p.manufacturer,p.package].filter(Boolean).map(esc).join(' · ')}</p>
+      ${p.description?`<p>${esc(p.description)}</p>`:''}
+      ${Object.keys(p.parameters||{}).length?`<ul>${Object.entries(p.parameters).map(([key,value])=>`<li>${esc(key)} · ${esc(value)}</li>`).join('')}</ul>`:''}
+      <p class="asset-muted">更新于 ${esc(new Date(p.fetched_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</p></div>`).join(''):'<p class="asset-muted">暂无已同步资料。</p>'}
+      </details>`;
+  }
+  async function refreshSupplier(button, codes){
+    if(refreshingSupplier)return;
+    refreshingSupplier=true;button.disabled=true;
+    let updated=0, failed=0, consecutiveUnavailable=0, after='', interrupted='';
+    const errors=[];
+    status('正在读取待刷新的嘉立创 C 编号…');
+    try{
+      do{
+        const batch=codes?{codes}:await api('supplier/codes?'+new URLSearchParams({after}));
+        for(const code of batch.codes){
+          if(pageInactive)return;
+          status(`正在刷新 ${code} · 已更新 ${updated}，失败 ${failed}`);
+          const result=await api('supplier/codes/'+encodeURIComponent(code),{});
+          if(result.status==='found')updated++;
+          else{
+            failed++;
+            if(errors.length<3)errors.push(code+' '+result.message);
+          }
+          consecutiveUnavailable=result.status==='unavailable'?consecutiveUnavailable+1:0;
+          if(result.status==='limited'||consecutiveUnavailable>=3){interrupted=result.message;break;}
+          await new Promise(resolve=>setTimeout(resolve,400));
+        }
+        after=batch.next_after;
+      }while(after&&!interrupted&&!pageInactive);
+    }catch(error){interrupted=error.message;}
+    finally{
+      refreshingSupplier=false;button.disabled=false;
+    }
+    if(pageInactive)return;
+    if(updated)await load();
+    if(!updated&&!failed&&!interrupted){status('当前没有已关联的嘉立创 C 编号。');return;}
+    status(`嘉立创资料已更新 ${updated} 条，失败 ${failed} 条。`+
+      (interrupted?'刷新中止：'+interrupted:errors.length?errors.join('；'):''),failed||interrupted?'error':'info');
+  }
   function renderItemDetail(d,l,e){
     const unit=['unit','migrating'].includes(d.item.tracking),supply=d.item.tracking==='status';
     const scanButton=(task,label)=>`<button type="button" class="btn" data-asset-scan-task="${task}" data-item-id="${itemId}">${label}</button>`;
     const scanActions=d.item.active&&!supply&&d.item.tracking!=='migrating'?scanButton('receive','扫码入库')+
       (d.item.kind==='returnable'?scanButton('borrow','扫码借用'):'')+
       (!unit||catalog.can_manage?scanButton('count','扫码盘点'):'')+(catalog.can_manage?scanButton('move','扫码调拨'):''):'';
-    return `<div class="asset-detail-overview"><div><span class="asset-tag">${supply?'自由取用':d.item.kind==='returnable'?'设备 / 工具':'数量耗材'}${d.item.active?'':' · 已停用'}</span><p>${esc(d.item.specification)||'未填写规格'} · ${esc(d.item.category)||'未分类'} · 单位：${esc(d.item.unit)}${d.item.kind==='returnable'?' · '+(d.item.tracking==='unit'?'逐件管理':d.item.tracking==='migrating'?'实物核对中':'按数量借还'):''}</p></div><div class="asset-actions">${catalog.can_manage?button('edit-item','编辑资料',itemId):''}${window.AssetLabels?button('print-item','打印标签',itemId):''}${window.AssetUnits&&d.item.kind==='returnable'&&(unit||catalog.can_manage)?button('units',d.item.tracking==='unit'?'管理单件':d.item.tracking==='migrating'?'继续核对实物':'切换为逐件管理',itemId):''}${scanActions}</div></div>
+    return `<div class="asset-detail-overview"><div><span class="asset-tag">${supply?'自由取用':d.item.kind==='returnable'?'设备 / 工具':'数量耗材'}${d.item.active?'':' · 已停用'}</span><p>${esc(d.item.specification)||'未填写规格'} · ${esc(d.item.category)||'未分类'} · 单位：${esc(d.item.unit)}${d.item.kind==='returnable'?' · '+(d.item.tracking==='unit'?'逐件管理':d.item.tracking==='migrating'?'实物核对中':'按数量借还'):''}</p></div><div class="asset-actions">${catalog.can_manage?button('edit-item','编辑资料',itemId):''}${catalog.can_manage&&d.item.supplier_codes?.length?button('refresh-supplier','刷新嘉立创资料',itemId):''}${window.AssetLabels?button('print-item','打印标签',itemId):''}${window.AssetUnits&&d.item.kind==='returnable'&&(unit||catalog.can_manage)?button('units',d.item.tracking==='unit'?'管理单件':d.item.tracking==='migrating'?'继续核对实物':'切换为逐件管理',itemId):''}${scanActions}</div></div>
+      ${renderSupplierDetails(d.item)}
       <nav class="asset-detail-tabs" aria-label="物料详情内容"><button type="button" data-asset-detail-view="stock" aria-pressed="${detailView==='stock'}">库存与借用</button><button type="button" data-asset-detail-view="history" aria-pressed="${detailView==='history'}">操作记录</button></nav>
       <section data-asset-detail-panel="stock" ${detailView==='stock'?'':'hidden'}><h2 class="asset-detail-section-title">各校区库存</h2>
       ${supply?`<div class="asset-detail-supply">${supplyCards(d.item,d.campuses)}</div>`:`<div class="asset-grid">${d.campuses.map(s=>`<article class="asset-card asset-campus-card"><h3>${esc(s.name)}${s.active?'':'（停用）'}</h3><span class="asset-count">${d.item.kind==='returnable'?s.available+s.borrowed:s.available} <small>${esc(d.item.unit)}</small></span><p class="asset-muted">${d.item.kind==='returnable'?`总量 · 在库 ${s.available} / 借出 ${s.borrowed}`:`剩余库存 · 累计领用 ${s.consumed}`}</p><div class="asset-actions">${unit?button('units','查看该校区实物',itemId,`data-campus-id="${s.id}"`):s.active&&d.item.active?button(d.item.kind==='returnable'?'borrow':'consume',d.item.kind==='returnable'?'登记借用':'登记领用',s.id)+button('receive','补货入库',s.id)+`<details class="asset-row-more"><summary>库存维护</summary><div class="asset-more-actions">${button('adjust','盘点校正',s.id)}${catalog.can_manage?button('transfer','校区调拨',s.id):''}</div></details>`:''}</div></article>`).join('')}</div>`}
@@ -300,10 +353,12 @@
       $('asset-create').hidden=(!c.can_manage&&!window.AssetScan)||!!itemId||mine||tableView;
       $('asset-add-manual').hidden=!c.can_manage;
       $('asset-admin-tools').hidden=!c.can_manage||!!itemId||mine||tableView;
-      $('asset-view-filters').hidden=!!itemId||mine||tableView;
+      $('asset-refresh-lcsc').hidden=!c.can_manage;
+      $('asset-view-filters').hidden=!!itemId||mine||tableView||listDisplay==='specs';
+      $('asset-results-title').textContent=listDisplay==='specs'?'规格库存':'库存清单';
       $('asset-result-summary').hidden=!!itemId||mine||tableView;
       $('asset-results-heading').hidden=!!itemId||mine||tableView;
-      $('asset-summary-scope').hidden=!!itemId||mine||tableView;
+      $('asset-summary-scope').hidden=!!itemId||mine||tableView||listDisplay==='specs';
       $('asset-discovery').hidden=!!itemId||mine||tableView;
       $('asset-inventory-panel').classList.toggle('asset-secondary-view',!!itemId||mine);
       $('asset-inventory-panel').hidden=tableView;
@@ -335,15 +390,16 @@
         $('asset-content').innerHTML='<p id="asset-mine-summary" role="status">正在读取全部校区借用汇总…</p>'+(window.AssetScan?'<div class="asset-mine-scan-actions asset-actions"><button type="button" class="btn" data-asset-scan-task="borrow">扫码借用</button><button type="button" class="btn" data-asset-scan-task="return">扫码归还</button></div>':'')+(window.AssetUnits?`<nav class="asset-detail-tabs" aria-label="借用记录类型"><button type="button" data-asset-mine-view="units" aria-pressed="${mineView==='units'}">单件设备与待接收</button><button type="button" data-asset-mine-view="quantity" aria-pressed="${mineView==='quantity'}">按数量借用 · ${l.total} 笔</button></nav>`:'')+`<section id="asset-quantity-loans" ${window.AssetUnits&&mineView!=='quantity'?'hidden':''}>${renderLoans(l)}</section>`;
         if(window.AssetUnits){await window.AssetUnits.loadMine();if(own!==generation)return;$('asset-mine-units').hidden=mineView!=='units';}
       }else{
-        const search=new URLSearchParams({q:filter.elements.q.value,campus_id:filter.elements.campus_id.value,category:filter.elements.category.value==='__uncategorized__'?'':filter.elements.category.value,view:assetView,page:String(listPage)});
+        const search=new URLSearchParams({q:filter.elements.q.value,campus_id:filter.elements.campus_id.value,category:filter.elements.category.value==='__uncategorized__'?'':filter.elements.category.value,view:listDisplay==='specs'?'specs':assetView,page:String(listPage)});
         if(c.intake_enabled){search.set('per_page',pageSizes.items);if(filter.elements.category.value==='__uncategorized__')search.set('uncategorized','1');}
-        const data=await api('items?'+search);if(own!==generation)return;listing=data.items;listPage=data.page;
+        const data=await api('items?'+search);if(own!==generation)return;listing=data.items||[];listPage=data.page;
         const category=filter.elements.category.value;
         filter.elements.category.innerHTML=options([...(c.intake_enabled?[{id:'__uncategorized__',name:'未分类'}]:[]),...data.categories.map(v=>({id:v,name:v}))],category,'全部类别');
         updateAssetViews(data.summary);
-        $('asset-result-summary').textContent=`共 ${data.total} 种物料${data.total?' · 第 '+data.page+' 页':''}`;
+        $('asset-result-summary').textContent=`共 ${data.total} 种${listDisplay==='specs'?'规格':'物料'}${data.total?' · 第 '+data.page+' 页':''}`;
         const filtered=assetView!=='all'||filter.elements.q.value||filter.elements.campus_id.value||filter.elements.category.value;
-        $('asset-content').innerHTML=data.items.length?
+        $('asset-content').innerHTML=listDisplay==='specs'?
+          renderSpecGroups(data.groups)+pager('items',data.page,data.total,data.per_page||pageSizes.items):data.items.length?
           `<div class="asset-list-header" aria-hidden="true"><span>物料信息</span><span>管理方式</span><span>库存概况</span><span>操作</span></div><div class="asset-list">${data.items.map(renderListItem).join('')}</div>${pager('items',data.page,data.total,data.per_page||pageSizes.items)}`:
           `<div class="asset-empty">${itemIcon({kind:'returnable'})}<h3>${filtered?'没有找到符合条件的物料':'物料仓库，准备就绪'}</h3><p>${filtered?'试试其他关键词，或清除筛选查看全部物料。':c.can_manage?'点击右上角“新增 / 扫码入库”，登记第一种物料。':'尚未登记物料，请联系管理人员建档。'}</p>${filtered?'<button class="btn asset-reset" id="asset-clear-empty" type="button">清除筛选</button>':''}</div>${pager('items',data.page,data.total,data.per_page||pageSizes.items)}`;
       }
@@ -473,12 +529,12 @@
     const host=$('asset-category-organizer'),toggle=$('asset-bulk-toggle');
     const canAssign=!!catalog?.can_manage&&!!catalog?.intake_enabled;
     if(toggle){
-      toggle.hidden=!!itemId||mine||(!window.AssetLabels&&!canAssign);
+      toggle.hidden=!!itemId||mine||listDisplay==='specs'||(!window.AssetLabels&&!canAssign);
       toggle.textContent=organizing?'退出多选':`批量操作${categorySelection.size?`（已选 ${categorySelection.size}）`:''}`;
       toggle.setAttribute('aria-pressed',String(organizing));
     }
     if(!host)return;
-    host.hidden=!organizing||!!itemId||mine;
+    host.hidden=!organizing||!!itemId||mine||listDisplay==='specs';
     const values=[...categorySelection.values()],outside=values.filter(v=>!listing.some(i=>i.id===v.id)).length;
     $('asset-category-selection').textContent=`已选 ${values.length} / 100 种物料${outside?` · ${outside} 种不在当前页`:''}。翻页、搜索、切换筛选后保留选择；打印只生成所选型号标签，不改变库存。`;
     $('asset-category-selected-list').innerHTML=values.map(v=>`<li><span>${esc(v.name)} · ${esc(v.specification)||'无规格'} · M:${v.id}</span>${button('category-remove','取消选择',v.id,`aria-label="取消选择 M:${v.id}"`)}</li>`).join('');
@@ -720,6 +776,9 @@
     if(supply){updateSupply(supply);return;}
     const b=e.target.closest('[data-action]');
     if(b){
+      if(b.dataset.action==='refresh-supplier'){
+        refreshSupplier(b,detail.item.supplier_codes);return;
+      }
       const menu=b.closest('.asset-row-more');
       // Keep a visible focus target for the dialog's existing return-focus logic.
       if(menu){menu.open=false;menu.querySelector('summary').focus();}
@@ -793,6 +852,12 @@
       assetView=viewButton.dataset.assetView;listPage=1;load();
     }else if(event.target.closest('#asset-clear-empty'))clearAssetFilters();
   });
+  const listDisplayControl=$('asset-list-display');
+  listDisplayControl.value=listDisplay;
+  listDisplayControl.addEventListener('change',()=>{
+    listDisplay=listDisplayControl.value;listPage=1;load();
+  });
+  $('asset-refresh-lcsc').addEventListener('click',event=>refreshSupplier(event.currentTarget));
   filter.addEventListener('change',e=>{
     if(e.target.name==='campus_id'||e.target.name==='category'){listPage=1;load();}
   });
