@@ -80,8 +80,23 @@ class LabelLayoutTests(unittest.TestCase):
                             self.assertTrue(a[0] + a[2] <= b[0] + 1e-6 or b[0] + b[2] <= a[0] + 1e-6
                                             or a[1] + a[3] <= b[1] + 1e-6 or b[1] + b[3] <= a[1] + 1e-6)
                         if sum(flags) == 1:
-                            self.assertAlmostEqual(min(boxes[0][2:]), min(width, height) - 2 * max(
-                                .75, min(1.6, min(width, height) * .045)))
+                            inset = max(.75, min(1.6, min(width, height) * .045)) if flags[0] else .4
+                            self.assertAlmostEqual(min(boxes[0][2:]), min(width, height) - 2 * inset)
+
+    def test_thermal_codes_use_the_available_area(self):
+        import pdfplumber
+
+        mixed = label_geometry(50, 30)
+        self.assertAlmostEqual(mixed["barcode"][2], 49.2)
+        self.assertAlmostEqual(mixed["qr"][2], mixed["barcode"][1] - .4 - 1.05)
+        large_qr = label_geometry(50, 30, show_barcode=False)
+        self.assertAlmostEqual(large_qr["qr"][2], 29.2)
+        record = ("U:42", "", "")
+        with pdfplumber.open(build_labels_pdf([record], 80, 18, show_text=False, show_qr=False)) as pdf:
+            bars = pdf.pages[0].rects
+            ink_width_mm = (max(r["x1"] for r in bars) - min(r["x0"] for r in bars)) * 25.4 / 72
+            self.assertGreater(ink_width_mm, 55)
+            self.assertLess(ink_width_mm, 80)
 
     def test_code_only_pdf_has_no_text_and_manual_fields_have_independent_sizes(self):
         import pdfplumber
@@ -159,6 +174,27 @@ class LabelApiTests(unittest.TestCase):
         wrong = self.member.post("/api/assets/scan/resolve", json={"raw": f"M:{self.item}/U:{ids[0]}"})
         self.assertEqual(wrong.status_code, 409)
         self.assertIsNone(self.member.post("/api/assets/scan/resolve", json={"raw": f"M:{item}"}).get_json()["unit"])
+
+    def test_a4_uses_measured_gaps_and_first_sheet_slot_for_copies(self):
+        from urllib.parse import urlencode
+        import pdfplumber
+
+        options = dict(kind="item", ids=self.item, paper="a4", width=90, height=80,
+                       copies=2, margin_x=12.5, margin_y=14, gap_x=5, gap_y=6,
+                       start_slot=6, show_qr="false", show_barcode="false")
+        url = "/api/assets/labels.pdf?" + urlencode(options)
+        response = self.member.get(url)
+        self.assertEqual(response.status_code, 200)
+        with pdfplumber.open(BytesIO(response.data)) as pdf:
+            self.assertEqual(len(pdf.pages), 2)
+            for page, left, top in zip(pdf.pages, (107.5, 12.5), (186, 14)):
+                self.assertIn(f"M:{self.item}", page.extract_text())
+                self.assertAlmostEqual(min(c["x0"] for c in page.chars) * 25.4 / 72, left + 1.6, delta=.15)
+                self.assertAlmostEqual(min(c["top"] for c in page.chars) * 25.4 / 72, top + 1.6, delta=1.2)
+        for invalid in (dict(start_slot=7), dict(copies=101), dict(copies="1.5"),
+                        dict(margin_x=90), dict(gap_y="NaN")):
+            response = self.member.get("/api/assets/labels.pdf?" + urlencode({**options, **invalid}))
+            self.assertEqual(response.status_code, 400, invalid)
 
     def test_pdf_api_validates_new_options_and_supports_small_code_only_labels(self):
         from urllib.parse import urlencode

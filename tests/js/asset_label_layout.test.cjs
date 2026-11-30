@@ -36,6 +36,13 @@ test('all seven content combinations reclaim space on tiny and large labels',()=
   }
   assert.throws(()=>Layout.compute(20,12,'auto',{show_text:false,show_qr:false,show_barcode:false}),/至少/);
 });
+test('QR uses available height and Code 128 spans the full label width',()=>{
+  const full=Layout.compute(50,30),qrAndText=Layout.compute(50,30,'auto',{show_barcode:false});
+  assert.equal(full.barcode.x,.4);
+  assert.equal(full.barcode.w,49.2);
+  assert.ok(Math.abs(full.qr.y+full.qr.h+full.gap-full.barcode.y)<1e-7);
+  assert.equal(qrAndText.qr.h,29.2);
+});
 test('the bounded-frame scan decoder can read a generated real QR image',()=>{
   const code='M:128',matrix=new z.QRCodeWriter().encode(code,z.BarcodeFormat.QR_CODE,192,192,new Map());
   const width=matrix.getWidth(),pixels=new Uint8ClampedArray(width*width*4);

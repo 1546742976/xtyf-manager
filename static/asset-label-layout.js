@@ -14,33 +14,31 @@
     if(!textOn&&!qrOn&&!barOn)throw Error('文字、二维码和条形码至少保留一项');
     const mode=preferred==='auto'?(w/h>=1.5&&w>=36&&h>=20?'wide':'compact'):preferred;
     const pad=clamp(Math.min(w,h)*.045,.75,1.6),gap=clamp(Math.min(w,h)*.035,.55,1.3);
-    const iw=w-2*pad,ih=h-2*pad;
-    let text=null,qr=null,barcode=null;
-    if(Number(textOn)+Number(qrOn)+Number(barOn)===1){
-      if(qrOn){const side=Math.min(iw,ih);qr={x:(w-side)/2,y:(h-side)/2,w:side,h:side};}
-      else if(textOn)text={x:pad,y:pad,w:iw,h:ih};
-      else barcode={x:pad,y:pad,w:iw,h:ih};
-    }else if(!barOn){
-      const side=Math.min(ih,iw*.52);
-      qr={x:w-pad-side,y:(h-side)/2,w:side,h:side};
-      text={x:pad,y:pad,w:iw-side-gap,h:ih};
-    }else if(!qrOn||!textOn){
-      const topH=ih*(textOn?.60:.68);
-      barcode={x:pad,y:pad+topH+gap,w:iw,h:ih-topH-gap};
-      if(textOn)text={x:pad,y:pad,w:iw,h:topH};
-      else {const side=Math.min(iw,topH);qr={x:(w-side)/2,y:pad+(topH-side)/2,w:side,h:side};}
-    }else if(mode==='wide'){
-      const side=Math.min(ih*.86,iw*.49);
-      qr={x:w-pad-side,y:(h-side)/2,w:side,h:side};
-      const leftW=qr.x-gap-pad,topH=ih*.58;
-      text={x:pad,y:pad,w:leftW,h:topH};
-      barcode={x:pad,y:pad+topH+gap,w:leftW,h:ih-topH-gap};
-    }else{
-      const topH=ih*.63,side=Math.min(topH,iw*.44);
-      qr={x:w-pad-side,y:pad,w:side,h:side};
-      text={x:pad,y:pad,w:iw-side-gap,h:topH};
-      barcode={x:pad,y:pad+topH+gap,w:iw,h:ih-topH-gap};
+    const codePad=.4,codeWidth=w-2*codePad,codeHeight=h-2*codePad,textWidth=w-2*pad;
+    let text=null,qr=null,barcode=null,contentBottom=h-codePad;
+    if(barOn){
+      if(qrOn||textOn){
+        const barHeight=codeHeight*(qrOn?.26:.38),barTop=h-codePad-barHeight;
+        barcode={x:codePad,y:barTop,w:codeWidth,h:barHeight};
+        contentBottom=barTop-gap;
+      }else barcode={x:codePad,y:codePad,w:codeWidth,h:codeHeight};
     }
+    if(qrOn&&textOn){
+      const contentHeight=contentBottom-codePad;
+      if(mode==='compact'&&contentHeight>w){
+        const textHeight=(contentBottom-pad)*.32,qrTop=pad+textHeight+gap;
+        const side=Math.min(codeWidth,contentBottom-qrTop);
+        text={x:pad,y:pad,w:textWidth,h:textHeight};
+        qr={x:(w-side)/2,y:contentBottom-side,w:side,h:side};
+      }else{
+        const side=Math.min(contentHeight,w-codePad-pad-gap-textWidth*.32);
+        qr={x:w-codePad-side,y:codePad+(contentHeight-side)/2,w:side,h:side};
+        text={x:pad,y:pad,w:qr.x-gap-pad,h:contentBottom-pad};
+      }
+    }else if(qrOn){
+      const side=Math.min(codeWidth,contentBottom-codePad);
+      qr={x:(w-side)/2,y:codePad+(contentBottom-codePad-side)/2,w:side,h:side};
+    }else if(textOn)text={x:pad,y:pad,w:textWidth,h:Math.min(h-pad,contentBottom)-pad};
     return {mode,pad,gap,text,qr,barcode};
   }
   function warnings(g){

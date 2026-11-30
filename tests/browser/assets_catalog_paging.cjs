@@ -42,7 +42,7 @@ async function main(){
     labelResponse=null;
     await ui.locator('[data-action=bulk-print-labels]').click();
     await ui.locator('#asset-label-download').waitFor({state:'visible'});
-    await ui.locator('#asset-label-summary').filter({hasText:`本次打印 ${selected.length} 张标签`}).waitFor();
+    await ui.locator('#asset-label-summary').filter({hasText:`${selected.length} 种物料`}).waitFor();
     assert(labelResponse,'PDF generated through the website or authenticated native resource channel');
     const query=new URL(labelResponse.url).searchParams;
     assert.equal(query.get('kind'),'item');

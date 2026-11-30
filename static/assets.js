@@ -67,7 +67,11 @@
     if(modal.open)return;
     const parent=[...document.querySelectorAll('dialog.asset-dialog[open]')].at(-1)||null;
     dialogOrigins.set(modal,{parent,focus:document.activeElement});
-    if(parent){suspendedDialogs.add(parent);parent.close();}
+    if(parent){
+      suspendedDialogs.add(parent);
+      parent.dispatchEvent(new CustomEvent('asset-dialog-suspended'));
+      parent.close();
+    }
     const header=modal.querySelector('header');
     let context=header.querySelector('.asset-dialog-context');
     if(!context){context=document.createElement('p');context.className='asset-dialog-context';header.prepend(context);}
@@ -223,6 +227,7 @@
         `<span class="asset-count${!equipment&&!item.available&&item.active?' asset-stock-alert':''}">${equipment?item.total:item.available} <small>${esc(item.unit)}${!equipment&&!item.available&&item.active?' · 缺货':''}</small></span>
         <p>${equipment?`总量 · 在库 ${item.available} / 借出 ${item.borrowed}`:`剩余库存 · 累计领用 ${item.consumed}`}</p>`}</div>
       <div class="asset-actions">${item.active&&!supply?button('register',item.tracking==='unit'?'管理单件':item.tracking==='migrating'?'核对实物':equipment?'登记借用':'登记领用',item.id):''}
+        ${window.AssetLabels&&item.tracking==='unit'?button('print-units','打印单件标签',item.id):''}
         ${secondary?`<details class="asset-row-more"><summary aria-label="${esc(item.name)}的更多操作">更多</summary><div class="asset-more-actions">${secondary}</div></details>`:''}
       </div></article>`;
   }
@@ -335,7 +340,7 @@
     const scanActions=d.item.active&&!supply&&d.item.tracking!=='migrating'?scanButton('receive','扫码入库')+
       (d.item.kind==='returnable'?scanButton('borrow','扫码借用'):'')+
       (!unit||catalog.can_manage?scanButton('count','扫码盘点'):'')+(catalog.can_manage?scanButton('move','扫码调拨'):''):'';
-    return `<div class="asset-detail-overview"><div><span class="asset-tag">${supply?'自由取用':d.item.kind==='returnable'?'设备 / 工具':'数量耗材'}${d.item.active?'':' · 已停用'}</span><p>${esc(d.item.specification)||'未填写规格'} · ${esc(d.item.category)||'未分类'} · 单位：${esc(d.item.unit)}${d.item.kind==='returnable'?' · '+(d.item.tracking==='unit'?'逐件管理':d.item.tracking==='migrating'?'实物核对中':'按数量借还'):''}</p></div><div class="asset-actions">${catalog.can_manage?button('edit-item','编辑资料',itemId):''}${catalog.can_manage&&d.item.supplier_codes?.length?button('refresh-supplier','刷新嘉立创资料',itemId):''}${window.AssetLabels?button('print-item','打印标签',itemId):''}${window.AssetUnits&&d.item.kind==='returnable'&&(unit||catalog.can_manage)?button('units',d.item.tracking==='unit'?'管理单件':d.item.tracking==='migrating'?'继续核对实物':'切换为逐件管理',itemId):''}${scanActions}</div></div>
+    return `<div class="asset-detail-overview"><div><span class="asset-tag">${supply?'自由取用':d.item.kind==='returnable'?'设备 / 工具':'数量耗材'}${d.item.active?'':' · 已停用'}</span><p>${esc(d.item.specification)||'未填写规格'} · ${esc(d.item.category)||'未分类'} · 单位：${esc(d.item.unit)}${d.item.kind==='returnable'?' · '+(d.item.tracking==='unit'?'逐件管理':d.item.tracking==='migrating'?'实物核对中':'按数量借还'):''}</p></div><div class="asset-actions">${catalog.can_manage?button('edit-item','编辑资料',itemId):''}${catalog.can_manage&&d.item.supplier_codes?.length?button('refresh-supplier','刷新嘉立创资料',itemId):''}${window.AssetLabels?(d.item.tracking==='unit'?button('print-units','打印单件标签',itemId)+button('print-item','打印型号标签',itemId):button('print-item','打印标签',itemId)):''}${window.AssetUnits&&d.item.kind==='returnable'&&(unit||catalog.can_manage)?button('units',d.item.tracking==='unit'?'管理单件':d.item.tracking==='migrating'?'继续核对实物':'切换为逐件管理',itemId):''}${scanActions}</div></div>
       ${renderSupplierDetails(d.item)}
       <nav class="asset-detail-tabs" aria-label="物料详情内容"><button type="button" data-asset-detail-view="stock" aria-pressed="${detailView==='stock'}">库存与借用</button><button type="button" data-asset-detail-view="history" aria-pressed="${detailView==='history'}">操作记录</button></nav>
       <section data-asset-detail-panel="stock" ${detailView==='stock'?'':'hidden'}><h2 class="asset-detail-section-title">各校区库存</h2>
@@ -598,7 +603,10 @@
       if(campusId)$('asset-unit-campus').innerHTML=options(catalog.campuses,campusId,'全部校区');
       await window.AssetUnits.show(id);return;
     }
-    if(action==='print-item'){window.AssetLabels.open([detail?.item||listing.find(i=>i.id===id)]);return;}
+    if(action==='print-units'){
+      return window.AssetLabels.pickUnits(detail?.item||listing.find(i=>i.id===id),filter.elements.campus_id.value);
+    }
+    if(action==='print-item'){return window.AssetLabels.open([detail?.item||listing.find(i=>i.id===id)]);}
     if(action==='edit-item'){catalogEditor('items',detail?.item||listing.find(i=>i.id===id));return;}
     if((action==='register'||action==='quantity')&&['unit','migrating'].includes(listing.find(i=>i.id===id)?.tracking)){await window.AssetUnits.show(id);return;}
     if(action==='register'||action==='quantity'||action==='receive-item'){

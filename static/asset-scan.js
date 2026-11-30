@@ -4,7 +4,7 @@
   const core=window.AssetLedger,$=id=>document.getElementById(id),dialog=$('asset-scan-dialog');
   const {esc,input,reason,options}=core;
   const taskNames={general:'扫一扫',search:'查找物料',receive:'扫码入库',borrow:'扫码借用',return:'扫码归还',count:'扫码盘点',move:'扫码调拨'};
-  const hints={general:'扫描原包装或系统标签，识别后再选择要办的事。',search:'扫描嘉立创包装查询商品资料，并查找已关联的本地物料。',receive:'连续扫描采购包装，标签自动加入清单。扫完后统一核对数量和校区，再整批入库。',borrow:'按件管理的设备可连续扫描；按数量管理的物料识别后填写借用数量。',return:'扫描设备或物料标签，核对实物或未还借单后归还。',count:'按件管理先选择盘点任务；按数量管理识别后核对库存。',move:'扫描设备或物料，核对目标校区和实际位置后登记。'};
+  const hints={general:'扫描原包装或系统标签，识别后再选择要办的事。',search:'扫描标签，查看物料和库存记录。',receive:'连续扫包装，扫完后查看清单并核对入库。',borrow:'按件管理的设备可连续扫描；按数量管理的物料识别后填写借用数量。',return:'扫描设备或物料标签，核对实物或未还借单后归还。',count:'按件管理先选择盘点任务；按数量管理识别后核对库存。',move:'扫描设备或物料，核对目标校区和实际位置后登记。'};
   const aliases={query:'general',receipts:'receive',units:'borrow'};
   const stateName=value=>({active:'在册',lost:'遗失',retired:'报废',destroyed:'已销毁',normal:'正常',inspection:'待检查',fault:'故障',repair:'维修中'})[value]||value;
   const packages=new Map(),unitQueues=new Map(),drafts=new Map();
@@ -12,7 +12,45 @@
   let nextEntry=0,localEdit=null;
   const effectiveItem=v=>v.item||v.draft&&({...v.draft,active:true,tracking:v.draft.kind==='returnable'?(v.draft.returnable_mode||'unit'):'quantity'});
   let task='general',context={},resolved=null,sequence=0,refreshAfterSave=false;
-  let batchReason='';
+  let batchReason='',view='scan',inputMode='gun',scanEpoch=0,unitPending=0,unitTail=Promise.resolve();
+  const rawField=$('asset-scan-raw'),preview=$('asset-scan-preview'),queueHost=$('asset-scan-queue');
+  const footer=$('asset-scan-footer'),confirm=$('asset-scan-confirm');
+  const camera=$('asset-scan-camera'),scroll=dialog.querySelector('.asset-dialog-scroll');
+  const batchTasks=['borrow','return','count','move'];
+  const canQueueUnits=()=>batchTasks.includes(task)&&(task!=='count'||!!context.takeId);
+  const hasQueue=()=>task==='receive'||batchTasks.includes(task);
+  const focusRaw=()=>{if(dialog.open&&inputMode==='gun'&&view==='scan'&&!matchMedia('(pointer:coarse)').matches)rawField.focus();};
+  function showView(next){
+    view=next;
+    $('asset-scan-form').hidden=next!=='scan'||inputMode!=='gun';
+    camera.hidden=next!=='scan'||inputMode!=='camera';
+    queueHost.hidden=next!=='list';
+    preview.hidden=next==='list'&&task!=='receive';
+    $('asset-scan-list').hidden=next==='list'||!hasQueue();
+    $('asset-scan-return').hidden=next==='scan';
+    footer.hidden=!hasQueue()&&next==='scan';
+    dialog.dataset.scanView=next;
+  }
+  function selectInput(mode){
+    inputMode=mode;showView('scan');scroll.scrollTop=0;
+    focusRaw();
+  }
+  function openList(){
+    $('asset-camera-stop')?.click();clearResult(false);queue();showView('list');
+    scroll.scrollTop=0;queueHost.focus({preventScroll:true});
+  }
+  function showDetails(){
+    $('asset-camera-stop')?.click();showView('result');
+    scroll.scrollTop=0;preview.focus({preventScroll:true});
+  }
+  function continueScan(){
+    preview.replaceChildren();showView('scan');scroll.scrollTop=0;
+    if(inputMode==='camera')$('asset-camera-start')?.click();
+    else rawField.focus();
+  }
+  function focusScanInput(){if(dialog.open)focusRaw();}
+  function resetUnitScans(){scanEpoch++;unitPending=0;unitTail=Promise.resolve();}
+
   let receiptEpoch=0;
   const lookupJobs=new Map();let activeLookups=0,flushingLookups=false;
   function drainLookups(){
@@ -87,7 +125,7 @@
         }else if(value.parsed.type!=='package')entry.error='请使用采购包装二维码；物料编号或单件标签不能作为包装批次入库';
         if(task==='receive'&&dialog.open&&currentPackages().includes(entry)){
           const issue=receiptIssue(entry);
-          feedback(issue?'attention':'success',entry.item?.name||entry.supplier_lookup?.product?.name||entry.parsed.code||'待处理标签',issue||`标签数量 ${entry.parsed.label_quantity??'待填写'} · 已加入清单`,true);
+          feedback(issue?'attention':'success',entry.item?.name||entry.supplier_lookup?.product?.name||entry.parsed.code||'待处理标签',issue||`标签数量 ${entry.code_role==='serial'?1:entry.parsed.label_quantity??'待填写'} · 已加入清单`,true);
         }
       }catch(error){
         if(epoch!==receiptEpoch||packages.get(entry.key)!==entry||entry.lookup!==token)return {status:'stale'};
@@ -117,46 +155,75 @@
     return unitQueues.get(key);
   };
   const unitsOutsideTake=units=>task==='count'&&Array.isArray(context.unitIds)?units.filter(u=>!context.unitIds.includes(u.id)):[];
-  function clearResult(){sequence++;resolved=null;refreshAfterSave=false;$('asset-scan-preview').replaceChildren();}
+  function clearResult(invalidate=true){if(invalidate){sequence++;resetUnitScans();}resolved=null;refreshAfterSave=false;preview.replaceChildren();}
   function setTask(value){
     task=taskNames[value]?value:'general';$('asset-scan-mode').value=task;
     if(task!=='count')for(const key of ['takeId','unitIds','itemIds','items','onSelected'])delete context[key];
-    $('asset-scan-title').textContent=taskNames[task];queue();
-    $('asset-scan-dialog').classList.toggle('asset-scan-receiving',task==='receive');
-    const preview=$('asset-scan-preview'),list=$('asset-scan-queue');
-    preview.parentNode.insertBefore(task==='receive'?list:preview,task==='receive'?preview:list);
+    $('asset-scan-title').textContent=taskNames[task];showView('scan');queue();
     feedback('idle',taskNames[task],hints[task]);
   }
   function open(value='general',nextContext={}){
     cancel();
     clearResult();context={...nextContext};setTask(aliases[value]||value);
     core.showDialog(dialog);status(hints[task]+(context.takeId?' 当前盘点 #'+context.takeId+'。':''));
-    $('asset-scan-raw').value='';window.FormControls?.refresh($('asset-scan-raw'));
-    if(intake())$('asset-scan-raw').placeholder='扫描采购包装、厂家二维码、条形码，或粘贴标签原文';
-    if(!matchMedia('(pointer:coarse)').matches)$('asset-scan-raw').focus();
+    rawField.value='';window.FormControls?.refresh(rawField);
+    scroll.scrollTop=0;focusScanInput();
   }
   function close(){dialog.close();}
   function queue(){
-    const host=$('asset-scan-queue');host.replaceChildren();
+    const host=queueHost;
+    const focus=document.activeElement;
+    const restoreAction=focus&&host.contains(focus)&&focus.matches('[data-scan-action]')
+      ?[focus.dataset.scanAction,focus.dataset.index,focus.dataset.unitId]:null;
+    host.replaceChildren();
+    confirm.hidden=true;
+    $('asset-scan-progress').textContent='';
     if(task==='general'||task==='search')return;
     if(task==='receive'){
-      const values=currentPackages(),waiting=values.filter(v=>v.state==='loading').length,issues=values.filter(v=>v.state!=='loading'&&receiptIssue(v)).length;
-      host.innerHTML=`<section class="asset-scan-list"><div class="asset-heading"><div><h3>待入库清单 · ${values.length} / 20 条</h3><p class="asset-muted">${waiting?`${waiting} 个正在查询 · `:''}${issues?`${issues} 个待处理 · `:''}全部暂存，尚未入库。</p></div></div>`+
-        (intake()&&core.catalog.can_manage?`<div class="asset-actions">${button('edit-selected','为勾选码统一填写型号 / 选择已有型号')}${button('uncheck-packages','取消勾选')}</div>`:'')+
-        (values.length?`<ol class="asset-scan-queue-list">${values.map((v,i)=>`<li><div>${intake()?`<label><input type="checkbox" data-scan-select="${esc(v.key)}" ${v.checked?'checked':''}> 第 ${i+1} 条</label>`:''}<strong>${i+1}. ${esc(effectiveItem(v)?.name||v.supplier_lookup?.product?.name||v.parsed.model||v.parsed.code||v.parsed.raw)}</strong><span class="asset-muted">${esc(receiptIssue(v)||`${v.draft?'将自动建档 · ':''}${v.parsed.code||v.parsed.raw} · 实收 ${v.quantity??(v.code_role==='serial'?1:v.parsed.label_quantity)??'待填写'} ${effectiveItem(v)?.unit||'个'}${v.history?.length?' · 需核对历史入库':''}`)}</span></div><div class="asset-actions">${v.state==='loading'?'':v.error?button('retry-package','重试',false,`data-index="${i}"`):button('review-package',v.item?'查看':'处理',false,`data-index="${i}"`)}${intake()&&core.catalog.can_manage?button('edit-package','编辑资料',false,`data-index="${i}"`):''}${intake()&&v.state==='ready'?button('retry-package','重新识别',false,`data-index="${i}"`):''}${button('remove-package','移除',false,`data-index="${i}"`)}</div></li>`).join('')}</ol>`:'<p class="asset-muted">扫描包装或厂家原码，识别后自动加入清单。</p>')+
-        `<div class="asset-actions">${button('batch-receive','扫完了，核对整批',true,values.length&&!waiting&&!issues?'':'disabled')}${button('continue-scan','继续扫码')}${button('clear-packages','清空清单',false,values.length?'':'disabled')}</div>${issues?'<p class="asset-muted">先处理未关联或异常的条目，再一起入库。</p>':''}</section>`;
-      document.dispatchEvent(new CustomEvent('asset-scan-queue-updated',{detail:{task,count:values.length,waiting,issues,canSubmit:!!values.length&&!waiting&&!issues}}));
+      const values=currentPackages(),waiting=values.filter(v=>v.state==='loading').length;
+      const issues=values.filter(v=>v.state!=='loading'&&receiptIssue(v)).length;
+      const manage=intake()&&core.catalog.can_manage;
+      host.innerHTML=`<section class="asset-scan-list"><h3>待入库清单</h3>`+
+        (values.length?`<ol class="asset-scan-queue-list">${values.map((v,i)=>{
+          const issue=receiptIssue(v),index=`data-index="${i}"`;
+          const name=effectiveItem(v)?.name||v.supplier_lookup?.product?.name||v.parsed.model||v.parsed.code||v.parsed.raw;
+          const code=v.parsed.code||(!effectiveItem(v)?'':v.parsed.type==='external'?'厂家原码':'');
+          const qty=v.quantity??(v.code_role==='serial'?1:v.parsed.label_quantity);
+          const decoration=v.state==='loading'?'查询中':v.error?'查询失败':issue?'待处理':v.draft?'将自动建档':'已匹配';
+          return `<li><div><span class="asset-tag">${decoration}</span><strong>${esc(name)}</strong><span class="asset-muted">${esc([code,qty==null?'待填数量':'实收 '+qty+' '+(effectiveItem(v)?.unit||'个'),issue,v.history?.length?'有历史入库':''].filter(Boolean).join(' · '))}</span></div><div class="asset-actions">`+
+            (v.error?button('retry-package','重试识别',false,index):v.state==='ready'?button('review-package',issue?'处理':'查看',!!issue,index):'')+
+            (manage&&v.state!=='loading'?button('edit-package',issue?'补充资料':'改物料',false,index):'')+
+            button('remove-package','移除',false,index)+
+            (manage?`<label class="asset-scan-select"><input type="checkbox" data-scan-select="${esc(v.key)}" ${v.checked?'checked':''} aria-label="选择第 ${i+1} 条"> 勾选</label>`:'')+
+            '</div></li>';
+        }).join('')}</ol>`:'<p class="asset-muted">扫码后，标签会自动加入这里。</p>')+
+        (values.length?`<details class="asset-form-section"><summary>清单管理</summary><div class="asset-actions">${manage?button('edit-selected','统一编辑已勾选')+button('uncheck-packages','取消勾选'):''}${button('clear-packages','清空清单')}</div></details>`:'')+
+        '</section>';
+      const canSubmit=!!values.length&&!waiting&&!issues;
+      confirm.hidden=false;confirm.disabled=!canSubmit;confirm.dataset.scanAction='batch-receive';
+      confirm.textContent='核对入库';
+      $('asset-scan-progress').textContent=`已扫 ${values.length} / 20${waiting?' · 查询中 '+waiting:''}${issues?' · 待处理 '+issues:''}`;
+      $('asset-scan-list').textContent=`清单 ${values.length}`;
+      document.dispatchEvent(new CustomEvent('asset-scan-queue-updated',{detail:{task,count:values.length,waiting,issues,canSubmit}}));
+      if(restoreAction){
+        const [action,index,unitId]=restoreAction;
+        [...host.querySelectorAll('[data-scan-action]')].find(el=>el.dataset.scanAction===action&&el.dataset.index===index&&el.dataset.unitId===unitId)?.focus({preventScroll:true});
+      }
       return;
     }
-    if(resolved?.item&&resolved.item.tracking!=='unit'&&!currentUnits().size)return;
+    $('asset-scan-list').textContent='查看清单';
     if(task==='count'&&!context.takeId){
       host.innerHTML='<div class="asset-form-context"><strong>逐件盘点需先确定范围</strong><p>选择或创建盘点任务后再连续扫码，已选清单只属于该次盘点。</p><div class="asset-actions">'+button('choose-count','选择 / 开始盘点')+'</div></div>';
       return;
     }
     const values=[...currentUnits().values()],outside=unitsOutsideTake(values),label=task==='count'?'核对并登记盘点':'核对并'+({borrow:'借用',return:'归还',move:'调拨'})[task];
+    confirm.hidden=false;confirm.disabled=!values.length||!!unitPending;confirm.dataset.scanAction='submit-units';confirm.textContent=label;
+    $('asset-scan-progress').textContent=`已扫 ${values.length} 件${outside.length?' · 范围外 '+outside.length+' 件':''}${unitPending?' · 识别中 '+unitPending:''}`;
+    $('asset-scan-list').textContent=`清单 ${values.length}`;
+    document.dispatchEvent(new CustomEvent('asset-scan-queue-updated',{detail:{task,count:values.length,waiting:unitPending,canSubmit:!!values.length&&!unitPending}}));
     host.innerHTML=`<section class="asset-scan-list"><h3>${context.takeId?'盘点 #'+context.takeId+' · ':''}本次实物清单 · ${values.length} 件</h3><p class="asset-muted">连续扫描会加入当前任务清单，确认前不改变记录。${outside.length?'其中 '+outside.length+' 件不在盘点范围，将记录为范围外差异。':''}</p>`+
       (values.length?`<ul class="asset-scan-queue-list">${values.map(u=>`<li><div><strong>${esc(u.item_name||'实物')} · U:${u.id}</strong><span class="asset-muted">${esc(u.serial||'未填写厂家 SN')}${outside.some(v=>v.id===u.id)?' · 范围外实物':''}</span></div>${button('remove-unit','移除',false,`data-unit-id="${u.id}"`)}</li>`).join('')}</ul>`:'')+
-      `<div class="asset-actions">${button('submit-units',label,true,values.length?'':'disabled')}${button('clear-units','清空本次清单',false,values.length?'':'disabled')}</div></section>`;
+      (values.length?`<div class="asset-actions">${button('clear-units','清空本次清单')}</div>`:'')+'</section>';
   }
   function eligibleUnit(action,unit){
     if(unit.lifecycle!=='active')return false;
@@ -197,15 +264,15 @@
     const p=value.parsed,item=value.item,matching=!context.itemId||!item||Number(context.itemId)===item.id;
     const primary=['general','search','receive'].includes(task)?null:task;
     const allowed=matching?allowedActions(value):[];
-    let content=productCard(value);
+    let content='';
     if(intake()&&value.matches?.length>1&&!value.target_type){
-      content+=`<section class="asset-scan-result-card"><h3>此码对应多个对象，请选择</h3><div class="asset-actions">${value.matches.map((m,i)=>button('select-match',esc(`${m.item.name} · ${m.item.specification||'未填写规格'} · ${m.unit?'U:'+m.unit.id:'M:'+m.item.id}${m.unit?' · '+(core.catalog.campuses.find(c=>c.id===m.unit.campus_id)?.name||'未知校区')+' · '+stateName(m.unit.lifecycle)+' / '+stateName(m.unit.health):''}`),false,`data-match="${i}"`)).join('')}</div></section>`;
+      content+=`<section class="asset-scan-result-card"><h3>此码对应多个对象，请选择</h3><div class="asset-actions">${value.matches.map((m,i)=>button('select-match',esc(`${m.item.name} · ${m.item.specification||'未填写规格'} · ${m.unit?'U:'+m.unit.id:'M:'+m.item.id}${m.unit?' · '+(core.catalog.campuses.find(c=>c.id===m.unit.campus_id)?.name||'未知校区')+' · '+stateName(m.unit.lifecycle)+' / '+stateName(m.unit.health):''}`),false,`data-match="${i}"`)).join('')}${['general','search'].includes(task)&&value.can_manage?button('send-to-intake','转入采购入库'):''}</div></section>`;
     }
     if(item){
       content+=`<section class="asset-scan-result-card"><span class="asset-tag">${value.unit?'已识别单件实物':'已匹配本地物料'}</span><h3>${esc(item.name)}${value.unit?' · U:'+value.unit.id:''}</h3><p class="asset-muted">${esc(item.specification||'未填写型号 / 规格')} · ${esc(item.unit||'个')} · ${item.tracking==='unit'?'逐件追踪':item.tracking==='status'?'自由取用':item.kind==='returnable'?'按数量借还':'按数量管理'}</p>`+
         (!item.active?'<p role="alert">此物料已停用，仅可查看资料与历史记录。</p>':'')+
         (!matching?'<p role="alert">扫描结果不属于当前操作的物料，请核对标签后重扫。</p>':'')+
-        `<div class="asset-actions">${button('details','查看本地物料',task==='search')}${value.unit?button('unit-details','查看实物记录'):''}`+
+        `<div class="asset-actions">${button('details','查看本地物料',task==='search')}${value.unit?button('unit-details','查看实物记录'):''}${window.AssetLabels&&['general','search'].includes(task)?button('print-result',value.unit?'补打单件标签':'打印物料标签'):''}`+
         (task==='general'?allowed.map(a=>button(a,taskNames[a].replace('扫码',''))).join(''):primary&&allowed.includes(primary)?button(primary,value.unit?'核对本次清单':item.tracking==='unit'&&['borrow','return','move'].includes(primary)?'选择具体实物':taskNames[primary].replace('扫码','')+'并核对',true):'')+
         '</div>'+
         (primary&&!allowed.includes(primary)&&item.active&&matching?`<p class="asset-muted">当前结果不能直接办理${taskNames[primary].replace('扫码','')}。${value.unit?'请核对实物状态和操作权限。':item.tracking==='migrating'?'请先完成该物料的实物核对。':item.tracking==='status'?'自由取用物料只需维护充足 / 不足状态。':'请核对管理类型及权限。'}</p>`:'')+'</section>';
@@ -215,24 +282,57 @@
         (candidates.length?`<ul>${candidates.slice(0,5).map(i=>`<li>${esc(i.name)} · ${esc(i.specification||'')}</li>`).join('')}</ul>`:'')+
         (value.can_manage?`<div class="asset-actions">${button('create','建立物料档案',true)}${button('bind','关联已有物料')}</div>`:'<p>请联系管理人员关联编号或建档。</p>')+'</section>';
     }
+    content+=productCard(value);
     if(value.history?.length)content+=`<details class="asset-form-section"><summary>此包装已有 ${value.history.length} 条近期入库登记</summary><p>再次入库必须填写重复收货原因，请先核对是否为同一包装。</p><ul>${value.history.map(h=>`<li>#${h.id} · ${esc(h.created_at)} · ${esc(h.actor_name)} · 实收 ${h.actual_quantity}</li>`).join('')}</ul></details>`;
-    if(intake()&&value.can_manage)content+=`<section class="asset-scan-result-card"><h3>${value.draft?'待建档资料：'+esc(value.draft.name):'按实际物品处理'}</h3><p class="asset-muted">补充资料暂存在清单中，最终确认时完成建档和入库。${esc(value.parsed.parse_error||'')}</p><div class="asset-actions">${button('edit-draft','编辑资料 / 选择已有型号')}${button('new-draft','这是另一物品，另建档案')}${item?.tracking==='unit'?button('new-unit','在此型号下新增实物'):''}${task==='receive'?button('duplicate-entry','新增重码条目'):''}${task!=='receive'?button('queue-intake','加入采购入库清单'):''}</div></section>`;
+    if(intake()&&value.can_manage&&task==='receive')content+=`<details class="asset-form-section" open><summary>${value.draft?'待建档资料：'+esc(value.draft.name):'更正匹配或登记重码'}</summary><p class="asset-muted">${esc(value.parsed.parse_error||'核对后暂存，确认入库时一起保存。')}</p><div class="asset-actions">${button('edit-draft','编辑资料 / 选择已有型号')}${button('new-draft','另建物料档案')}${item?.tracking==='unit'?button('new-unit','在此型号下新增实物'):''}${button('duplicate-entry','新增重码条目')}</div></details>`;
     $('asset-scan-preview').innerHTML=content;
   }
-  async function resolve(raw){
-    if(task==='receive')return collectReceipt(raw);
-    const own=++sequence;resolved=null;$('asset-scan-preview').replaceChildren();status('正在识别标签并查询资料…');
+  async function resolveOne(raw){
+    const own=++sequence;resolved=null;preview.replaceChildren();status('正在识别…');
     try{
       const value=await lookup(raw,'general');if(own!==sequence)return {status:'stale'};
       resolved=value;renderResult(value);queue();
-      let message=value.parsed.quantity_error||'已识别，库存尚未改变。';
+      let message=value.parsed.quantity_error||'已识别，等待选择操作。';
+      let continuous=false;
       if(context.itemId&&value.item&&Number(context.itemId)!==value.item.id)message='扫描结果不是当前物料，请核对标签后重扫。';
-      else if(value.unit&&value.item?.active&&['borrow','return','count','move'].includes(task)){
-        if(task==='count'&&!context.takeId)message='已找到实物。请选择盘点任务，再扫描加入该任务。';
-        else message=addUnit(value);
+      else if(value.unit&&value.item?.active&&batchTasks.includes(task)){
+        if(task==='count'&&!context.takeId)message='已找到实物。请选择盘点任务后再扫。';
+        else if(currentUnits().has(value.unit.id)){
+          message='此实物已在本次清单中。';
+          status(message);feedback('duplicate',value.item.name,message,true);
+          return {status:'duplicate',continuous:true};
+        }else{
+          message=addUnit(value);continuous=true;
+        }
       }
-      status(message);$('asset-scan-raw').value='';window.FormControls?.refresh($('asset-scan-raw'));feedback('success',value.item?.name||value.supplier_lookup?.product?.name||value.parsed.code||'识别成功',message,true);return {status:'success'};
-    }catch(error){if(own!==sequence)return {status:'stale'};status(error.message);feedback('error','识别未完成',error.message,true);return {status:'failure',message:error.message};}
+      status(message);
+      const item=value.item,unit=value.unit;
+      const title=item?.name||value.supplier_lookup?.product?.name||value.parsed.code||'已读取标签';
+      const summary=[unit&&'U:'+unit.id,item?.specification,unit&&(unit.campus_name||unit.location)].filter(Boolean).join(' · ');
+      feedback('success',title,summary?summary+' · '+message:message,true);
+      return {status:'success',continuous};
+    }catch(error){
+      if(own!==sequence)return {status:'stale'};
+      status(error.message);feedback('error','识别未完成',error.message,true);
+      if(!rawField.value){rawField.value=raw;window.FormControls?.refresh(rawField);}
+      return {status:'failure',message:error.message};
+    }
+  }
+  function resolve(raw){
+    if(task==='receive')return collectReceipt(raw);
+    if(!canQueueUnits())return resolveOne(raw);
+    if(unitPending>=20){
+      status('识别中，请稍等再扫。');
+      if(!rawField.value){rawField.value=raw;window.FormControls?.refresh(rawField);}
+      return {status:'failure',message:'待识别标签已满'};
+    }
+    const own=scanEpoch;
+    unitPending++;queue();
+    const result=unitTail.then(()=>own===scanEpoch?resolveOne(raw):{status:'stale'}).finally(()=>{
+      if(own===scanEpoch){unitPending--;queue();}
+    });
+    unitTail=result.catch(()=>{});
+    return result;
   }
   function receive(value){
     if(value.item.tracking==='unit'){
@@ -282,7 +382,7 @@
     if(currentPackages().length>=20)throw Error('每批最多 20 条，请先入库当前清单。');
     const existing=[...packages.values()].find(v=>v.parsed.raw===value.parsed.raw);
     if(existing)return existing;
-    value.key='scan-'+(++nextEntry);value.state='ready';value.campusId=context.campusId||'';
+    value.key='scan-'+(++nextEntry);value.state='ready';value.campusId=context.campusId||'';value.scopeItemId=Number(context.itemId)||null;
     packages.set(value.key,value);return value;
   }
   async function editDraft(values,mode='auto'){
@@ -386,23 +486,21 @@
     if(action==='edit-selected'){await editDraft(currentPackages().filter(v=>v.checked));return;}
     if(action==='uncheck-packages'){for(const v of currentPackages())v.checked=false;queue();return;}
     if(action==='edit-package'){const v=currentPackages()[Number(element.dataset.index)];if(v){resolved=v;await editDraft([v]);}return;}
-    if(action==='open-list'){$('asset-camera-stop')?.click();$('asset-scan-queue').scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});return;}
-    if(action==='continue-scan'){
-      if(!$('asset-scan-camera').hidden){$('asset-scan-camera').scrollIntoView({block:'start'});$('asset-camera-start')?.click();}
-      else $('asset-scan-raw').focus();
-      return;
-    }
+    if(action==='open-list'){openList();return;}
+    if(action==='show-result'){showDetails();return;}
+    if(action==='continue-scan'){continueScan();return;}
+    if(action==='close-camera'){close();return;}
     if(action==='retry-package'||action==='review-package'){
       const value=currentPackages()[Number(element.dataset.index)];if(!value)return;
       if(action==='retry-package'){refreshReceipt(value);return;}
-      resolved=value;renderResult(value);$('asset-scan-preview').scrollIntoView({block:'start'});return;
+      resolved=value;renderResult(value);preview.scrollIntoView({block:'start'});preview.focus({preventScroll:true});return;
     }
     if(action==='remove-package'){const value=currentPackages()[Number(element.dataset.index)];if(value){packages.delete(value.key);lookupJobs.get(value.key)?.cancel();if(resolved===value)clearResult();}queue();return;}
     if(action==='clear-packages'){for(const value of currentPackages()){packages.delete(value.key);lookupJobs.get(value.key)?.cancel();if(resolved===value)clearResult();}if(!packages.size){batchReason='';drafts.clear();}queue();return;}
     if(action==='batch-receive'){batchReceive();return;}
     if(action==='remove-unit'){currentUnits().delete(Number(element.dataset.unitId));queue();return;}
     if(action==='clear-units'){currentUnits().clear();queue();return;}
-    if(action==='submit-units'){await submitUnits();return;}
+    if(action==='submit-units'){if(!unitPending)await submitUnits();return;}
     if(action==='choose-count'){await window.AssetLifecycle.openCount();return;}
     if(!resolved)return;
     const value=resolved,item=value.item;
@@ -415,15 +513,18 @@
       if(match.unit&&['borrow','return','move','count'].includes(task)){status(addUnit(value));}
       return;
     }
-    if(action==='edit-draft'||action==='new-draft'||action==='new-unit'||action==='queue-intake'){
+    if(action==='edit-draft'||action==='new-draft'||action==='new-unit'){
       const entry=ensureEntry(value);setTask('receive');resolved=entry;
-      if(action==='queue-intake'){queue();renderResult(entry);return;}
       await editDraft([entry],action==='new-draft'?'new':action==='new-unit'?'existing':'auto');return;
     }
     if(action==='duplicate-entry'){
       if(currentPackages().length>=20)throw Error('每批最多 20 条，请先入库当前清单。');
       const entry={...value,key:'scan-'+(++nextEntry),checked:false,edited:false};
       packages.set(entry.key,entry);resolved=entry;queue();await editDraft([entry],item?.tracking==='unit'?'existing':'new');return;
+    }
+    if(action==='print-result'&&item){await window.AssetLabels.open([value.unit||item]);return;}
+    if(action==='send-to-intake'){
+      clearResult();setTask('receive');collectReceipt(value.parsed.raw);openList();return;
     }
     if(action==='details'){location.href='/assets/detail?id='+item.id;return;}
     if(action==='unit-details'){await window.AssetUnits.showRecord(item.id,value.unit.id);return;}
@@ -451,14 +552,27 @@
   }
   $('asset-scan')?.addEventListener('click',()=>open('receive'));
   $('asset-scan-close').onclick=close;
-  $('asset-scan-mode').onchange=()=>{clearResult();setTask($('asset-scan-mode').value);status(hints[task]);};
-  $('asset-scan-form').onsubmit=e=>{e.preventDefault();resolve($('asset-scan-raw').value);};
-  $('asset-scan-raw').onkeydown=e=>{if(e.key===$('asset-scan-end').value&&!e.shiftKey&&!e.isComposing){e.preventDefault();resolve(e.target.value);}};
+  $('asset-scan-mode').onchange=()=>{
+    $('asset-camera-stop')?.click();clearResult();setTask($('asset-scan-mode').value);status(hints[task]);focusScanInput();
+  };
+  function submitRaw(){
+    const raw=rawField.value.trim();
+    if(!raw)return;
+    rawField.value='';window.FormControls?.refresh(rawField);rawField.focus();
+    return resolve(raw);
+  }
+  $('asset-scan-form').onsubmit=e=>{e.preventDefault();submitRaw();};
+  rawField.onkeydown=e=>{if(e.key===$('asset-scan-end').value&&!e.shiftKey&&!e.isComposing){e.preventDefault();submitRaw();}};
   dialog.addEventListener('click',e=>{const target=e.target.closest('[data-scan-action]');if(target)act(target.dataset.scanAction,target).catch(error=>status(error.message));});
   dialog.addEventListener('change',e=>{if(e.target.dataset.scanSelect){const v=packages.get(e.target.dataset.scanSelect);if(v)v.checked=e.target.checked;}});
-  dialog.addEventListener('close',cancel);
+  let suspended=false;
+  dialog.addEventListener('asset-dialog-suspended',()=>{suspended=true;});
+  dialog.addEventListener('close',()=>{
+    if(suspended){suspended=false;return;}
+    if(!dialog.open)cancel();
+  });
   dialog.addEventListener('asset-dialog-resumed',()=>{
-    queue();
+    queue();focusScanInput();
     if(refreshAfterSave&&resolved){refreshAfterSave=false;if(task==='receive')renderResult(resolved);else resolve(resolved.parsed.raw);}
   });
   document.addEventListener('click',e=>{
@@ -467,9 +581,9 @@
   });
   document.addEventListener('asset-operation-saved',e=>{
     const {path,body}=e.detail;
-    if(path==='scan/batch'){
+    if(path==='scan/batch'&&task==='receive'){
       for(const receipt of body.receipts){if(receipt.entry_id)packages.delete(receipt.entry_id);else for(const [key,v] of packages)if(v.parsed.raw===receipt.raw)packages.delete(key);}
-      batchReason='';clearResult();queue();status('整批包装已入库，可以继续扫描。');feedback('success','整批入库完成',`本次 ${body.receipts.length} 个包装已保存`,true);
+      batchReason='';clearResult();queue();showView('scan');focusScanInput();status('整批包装已入库，可以继续扫描。');feedback('success','整批入库完成',`本次 ${body.receipts.length} 个包装已保存`,true);
     }else if(['scan/receive','scan/create-receive'].includes(path)){
       for(const [key,v] of packages)if(v.parsed.raw===body.raw)packages.delete(key);clearResult();queue();$('asset-scan-raw').value='';window.FormControls?.refresh($('asset-scan-raw'));status('已入库，可以继续扫描。');
     }else if(path==='units/operate'){
@@ -487,7 +601,7 @@
     else if(path==='operations'){clearResult();status('操作已保存，可以继续扫描。');}
   });
   function cancel(){
-    sequence++;receiptEpoch++;
+    sequence++;receiptEpoch++;resetUnitScans();
     flushingLookups=true;for(const job of [...lookupJobs.values()])job.cancel();flushingLookups=false;
     for(const entry of packages.values())if(entry.state==='loading'){entry.lookup++;entry.state='error';entry.error='识别已中断，请重试';}
   }
@@ -495,5 +609,5 @@
     const entry=task==='receive'?[...packages.values()].find(v=>v.parsed.raw===raw):null;
     return entry?refreshReceipt(entry):resolve(raw);
   }
-  window.AssetScan={open,resolve,retry,cancel,dialog,get resolved(){return resolved;},get task(){return task;}};
+  window.AssetScan={open,resolve,retry,cancel,selectInput,showDetails,openList,dialog,get resolved(){return resolved;},get task(){return task;}};
 })();

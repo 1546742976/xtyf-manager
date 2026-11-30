@@ -47,7 +47,7 @@
     const quick=mayAccept(u)?'accept':mayBorrow(u)?'borrow':mayReturn(u)?'return':null;
     const receiver=meta.members.find(m=>m.id===u.receiver_id);
     const state=mayBorrow(u)?'可借用':u.lifecycle!=='active'?labels[u.lifecycle]:u.object_id?'已安装':u.keeper_id?'借出中':labels[u.health];
-    return `<article class="asset-card asset-unit-row"><label class="asset-unit-check"><input type="checkbox" data-unit-select="${u.id}" ${selected.has(u.id)?'checked':''} aria-label="选择 ${esc(u.item_name)} U:${u.id}"><span>选择</span></label><div class="asset-unit-identity"><h3>${esc(u.item_name)} <span class="asset-muted">U:${u.id}</span></h3><p>${esc(u.serial?'SN '+u.serial:'未填写厂家 SN')}</p><p class="asset-unit-meta">${esc(u.campus_name)} · ${esc(u.location||'未填写存放位置')}</p></div><div class="asset-unit-meta"><strong>${esc(state||'待核对')}</strong><p>${esc(u.keeper_name||'仓库保管')} · ${esc(labels[u.health]||u.health)}</p>${u.object_id?`<p>安装于 ${esc(u.object_name)} ${esc(u.position)}</p>`:''}${u.receiver_id?`<p>待 ${esc(receiver?.name||'成员 #'+u.receiver_id)} 接收</p>`:''}</div><div class="asset-actions">${quick?btn(quick,actions[quick],u.id,'data-unit-quick="true"'):''}${btn('history','查看记录',u.id)}</div></article>`;
+    return `<article class="asset-card asset-unit-row"><label class="asset-unit-check"><input type="checkbox" data-unit-select="${u.id}" ${selected.has(u.id)?'checked':''} aria-label="选择 ${esc(u.item_name)} U:${u.id}"><span>选择</span></label><div class="asset-unit-identity"><h3>${esc(u.item_name)} <span class="asset-muted">U:${u.id}</span></h3><p>${esc(u.serial?'SN '+u.serial:'未填写厂家 SN')}</p><p class="asset-unit-meta">${esc(u.campus_name)} · ${esc(u.location||'未填写存放位置')}</p></div><div class="asset-unit-meta"><strong>${esc(state||'待核对')}</strong><p>${esc(u.keeper_name||'仓库保管')} · ${esc(labels[u.health]||u.health)}</p>${u.object_id?`<p>安装于 ${esc(u.object_name)} ${esc(u.position)}</p>`:''}${u.receiver_id?`<p>待 ${esc(receiver?.name||'成员 #'+u.receiver_id)} 接收</p>`:''}</div><div class="asset-actions">${quick?btn(quick,actions[quick],u.id,'data-unit-quick="true"'):''}${btn('history','查看记录',u.id)}${window.AssetLabels?btn('print-one','打印标签',u.id):''}</div></article>`;
   }
   async function show(id=null,unitId=null,own=false){
     if(embedded&&id){location.href='/assets/detail?id='+encodeURIComponent(id);return;}
@@ -125,6 +125,7 @@
       history.insertAdjacentHTML('beforeend',core.renderPager('unit-history',h.page,h.total,h.per_page||historyPerPage));
       history.focus({preventScroll:true});history.scrollIntoView({block:'start',behavior:'smooth'});return;
     }
+    if(action==='print-one')return window.AssetLabels?.open([rows.find(unit=>unit.id===id)]);
     if(action==='print'){if(!selected.size)throw Error('请先选择需要打印的实物');return window.AssetLabels?.open([...selected.values()]);}
     if(action.startsWith('migrate-')){
       const mode=action.slice(8);let fields='';
