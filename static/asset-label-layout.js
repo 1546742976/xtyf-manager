@@ -15,6 +15,14 @@
     const mode=preferred==='auto'?(w/h>=1.5&&w>=36&&h>=20?'wide':'compact'):preferred;
     const pad=clamp(Math.min(w,h)*.045,.75,1.6),gap=clamp(Math.min(w,h)*.035,.55,1.3);
     const codePad=.4,codeWidth=w-2*codePad,codeHeight=h-2*codePad,textWidth=w-2*pad;
+    if(mode==='wide'&&qrOn&&barOn){
+      const side=Math.min(codeHeight,(codeWidth-gap)/2);
+      const qr={x:w-codePad-side,y:(h-side)/2,w:side,h:side};
+      const barcodeRight=qr.x-gap,barHeight=codeHeight*.38;
+      const barcode={x:codePad,y:textOn?h-codePad-barHeight:(h-barHeight)/2,w:barcodeRight-codePad,h:barHeight};
+      const text=textOn?{x:pad,y:pad,w:barcodeRight-pad,h:barcode.y-gap-pad}:null;
+      return {mode,pad,gap,text,qr,barcode};
+    }
     let text=null,qr=null,barcode=null,contentBottom=h-codePad;
     if(barOn){
       if(qrOn||textOn){

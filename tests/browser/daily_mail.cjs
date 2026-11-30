@@ -67,6 +67,15 @@ async function imageUpload(page,id,stage){
     assert.match(accountMailNotice,/没有符合条件的任务时不会发送汇总/);
     const ownPrefs=page.locator('#email-preferences-form');
     await page.locator('#email-state').filter({hasText:'模拟模式'}).waitFor();
+    for(const width of [375,1280]){
+      await page.setViewportSize({width,height:900});
+      const aligned=await ownPrefs.locator('input[type=checkbox]').evaluateAll(inputs=>inputs.every(input=>{
+        const box=input.getBoundingClientRect(),label=input.nextElementSibling.getBoundingClientRect();
+        return box.width<=20&&label.left>=box.right&&box.top<label.bottom;
+      }));
+      assert.equal(aligned,true,'email checkboxes stay beside their labels at '+width+'px');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+    }
     await ownPrefs.locator('[name=morning_interval_days]').fill('0.5');
     await ownPrefs.locator('[name=daily_interval_days]').fill('14');
     await ownPrefs.locator('[name=countdown_interval_days]').fill('2');

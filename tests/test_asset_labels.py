@@ -86,12 +86,26 @@ class LabelLayoutTests(unittest.TestCase):
     def test_thermal_codes_use_the_available_area(self):
         import pdfplumber
 
-        mixed = label_geometry(50, 30)
-        self.assertAlmostEqual(mixed["barcode"][2], 49.2)
-        self.assertAlmostEqual(mixed["qr"][2], mixed["barcode"][1] - .4 - 1.05)
+        wide = label_geometry(50, 30)
+        bx, by, bw, bh = wide["barcode"]
+        self.assertAlmostEqual(bx, .4)
+        self.assertAlmostEqual(bx + bw + 1.05, wide["qr"][0])
+        compact = label_geometry(50, 30, "compact")
+        self.assertAlmostEqual(compact["barcode"][2], 49.2)
+        self.assertAlmostEqual(compact["qr"][2], compact["barcode"][1] - .4 - 1.05)
         large_qr = label_geometry(50, 30, show_barcode=False)
         self.assertAlmostEqual(large_qr["qr"][2], 29.2)
         record = ("U:42", "", "")
+        mm = 72 / 25.4
+        with pdfplumber.open(build_labels_pdf([record], 50, 30, layout="wide")) as pdf:
+            bars = [rect for rect in pdf.pages[0].rects if abs(rect["height"] / mm - bh) < .01]
+            self.assertTrue(bars)
+            self.assertAlmostEqual(min(rect["top"] for rect in bars) / mm, by, delta=.01)
+            left = min(rect["x0"] for rect in bars) / mm
+            right = max(rect["x1"] for rect in bars) / mm
+            narrow_module = min(rect["width"] for rect in bars) / mm
+            self.assertAlmostEqual(left - bx, 10 * narrow_module, delta=.01)
+            self.assertAlmostEqual(bx + bw - right, 10 * narrow_module, delta=.01)
         with pdfplumber.open(build_labels_pdf([record], 80, 18, show_text=False, show_qr=False)) as pdf:
             bars = pdf.pages[0].rects
             ink_width_mm = (max(r["x1"] for r in bars) - min(r["x0"] for r in bars)) * 25.4 / 72

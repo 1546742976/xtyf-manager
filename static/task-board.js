@@ -245,7 +245,7 @@ function renderBoard() {
   if (!target) return;
   const focusLabel = FOCUS_LABELS[state.filters.focus];
   document.getElementById("task-focus-summary").hidden = !focusLabel;
-  document.getElementById("task-focus-label").textContent = focusLabel ? "工作台快捷筛选：" + focusLabel : "";
+  document.getElementById("task-focus-label").textContent = focusLabel || "";
   document.getElementById("task-filters-reset").disabled = !Object.values(state.filters).some(Boolean);
   if (typeof captureTreeView === "function") captureTreeView(target);
   document.querySelectorAll("#view-seg button").forEach((button) => {

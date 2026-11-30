@@ -57,12 +57,12 @@
   </div>
   <div id="asset-results-heading" class="asset-results-heading">
     <div><h2 id="asset-results-title">库存清单</h2><p id="asset-result-summary" class="asset-result-summary" aria-live="polite"></p></div>
-    <div class="asset-results-actions"><label>显示方式<select id="asset-list-display"><option value="items">物料明细</option><option value="specs">按规格汇总</option></select></label><button class="btn" id="asset-bulk-toggle" type="button" data-action="bulk-toggle" aria-pressed="false" hidden>批量操作</button></div>
+    <div class="asset-results-actions"><label>显示方式<select id="asset-list-display"><option value="items">物料明细</option><option value="specs">按规格汇总</option></select></label><button class="btn" id="asset-bulk-toggle" type="button" data-action="bulk-toggle" aria-pressed="false" aria-controls="asset-category-organizer" hidden>批量操作</button></div>
   </div>
   <section id="asset-category-organizer" class="asset-category-organizer" aria-label="批量操作" hidden>
-    <div class="asset-heading"><div><h3>批量操作</h3><p id="asset-category-selection" class="asset-muted" aria-live="polite"></p></div><button class="btn" type="button" data-action="category-organize-close">退出多选</button></div>
-    <p class="asset-muted">勾选物料后选择操作；跨页、搜索和筛选会保留已选项。打印标签不会改变库存。</p>
-    <div class="asset-actions"><button class="btn" type="button" data-action="category-select-page">选择本页</button><button class="btn" type="button" data-action="category-clear">清空选择</button><button class="btn" type="button" data-action="bulk-print-labels" hidden>打印选中标签</button><button class="btn primary" type="button" data-action="category-assign" hidden>设置已选物料类别</button></div>
+    <h3>批量操作</h3><p id="asset-category-selection" class="asset-muted" aria-live="polite"></p>
+    <div class="asset-actions"><button class="btn" type="button" data-action="category-select-page" aria-keyshortcuts="Control+A Meta+A">选择本页</button><button class="btn" type="button" data-action="category-clear">清空选择</button><button class="btn" type="button" data-action="bulk-print-labels" hidden>打印选中标签</button><button class="btn primary" type="button" data-action="category-assign" hidden>设置已选物料类别</button></div>
+    <p class="asset-muted asset-bulk-shortcuts">↑ / ↓ 移动，空格勾选，Ctrl / ⌘ + A 选择本页，Esc 退出多选</p>
     <details><summary>查看已选物料</summary><ul id="asset-category-selected-list"></ul></details>
   </section>
   <div id="asset-content" aria-busy="true"></div>

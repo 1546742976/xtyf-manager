@@ -111,6 +111,11 @@
 .asset-row-more > summary::-webkit-details-marker { display:none; }
 .asset-row-more > summary::after { content:'⌄'; font-size:13px; line-height:1; }
 .asset-row-more > summary:hover,.asset-row-more[open] > summary { color:var(--ux-text); background:var(--surface-hover); }
+.asset-list-row .asset-row-more > summary { gap:7px; white-space:nowrap; }
+.asset-list-row .asset-row-more > summary::before { content:""; width:3px; height:3px; border-radius:50%; background:currentColor; box-shadow:-5px 0 currentColor,5px 0 currentColor; margin-inline:6px; }
+.asset-list-row .asset-row-more > summary::after { content:none; }
+.asset-list-row .asset-row-more[open] > summary { border-color:var(--control-border); }
+.asset-list-row:has(.asset-row-more[open]) { z-index:3; }
 .asset-more-actions { position:absolute; z-index:10; right:0; top:calc(100% + 8px); display:grid; gap:4px; width:160px; padding:6px; background:var(--ux-surface); border:1px solid var(--control-border); border-radius:var(--radius-control,10px); box-shadow:var(--ux-shadow); }
 .asset-more-actions .btn { width:100%; text-align:left; background:transparent; border-color:transparent; }
 .asset-section { margin-top:28px; }
@@ -130,6 +135,7 @@
 .asset-category-organizer h3 { margin:0; font-size:16px; }
 .asset-category-organizer p { margin:8px 0 0; font-size:12px; }
 .asset-category-organizer summary { font-size:12px; cursor:pointer; }
+.asset-category-organizer .asset-bulk-shortcuts { margin:0 0 10px; }
 .asset-category-organizer ul { max-height:220px; overflow:auto; padding:0; list-style:none; }
 .asset-category-organizer li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-block:6px; font-size:12px; }
 .asset-category-organizer li > span { min-width:0; overflow-wrap:anywhere; }
@@ -383,8 +389,8 @@
   .asset-card.asset-list-row { grid-template-columns:minmax(0,1fr); gap:14px; padding:20px 16px; }
   .asset-item-mode { grid-column:1; grid-row:2; }
   .asset-row-stock { grid-column:1; grid-row:3; padding:14px; border-radius:var(--radius-control,10px); background:var(--surface-inset); }
-  .asset-list-row > .asset-actions { grid-column:1; grid-row:4; flex-wrap:nowrap; }
-  .asset-list-row > .asset-actions > .btn { flex:1; }
+  .asset-list-row > .asset-actions { grid-column:1; grid-row:4; flex-wrap:wrap; }
+  .asset-list-row > .asset-actions > .btn { flex:1 1 auto; }
   .asset-list-row .asset-actions .btn,.asset-row-more > summary,.asset-row-stock .asset-supply .btn { min-height:44px; }
   .asset-row-more > summary { min-width:72px; }
   .asset-more-actions { width:180px; }
@@ -497,12 +503,40 @@
 
 .asset-bom-selection { margin: 0 0 .35rem; overflow-wrap: anywhere; }
 .asset-bom-options { list-style: none; padding: 0; display: grid; gap: .5rem; }
-.asset-bom-options li, .asset-spec-group {
+.asset-bom-options li, .asset-supplier-product {
   padding: .75rem; border: 1px solid var(--control-border); border-radius: .5rem;
 }
 .asset-bom-options li { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
 .asset-bom-options p { margin: .25rem 0 0; overflow-wrap: anywhere; }
 .asset-bom-options button { flex-shrink: 0; }
-.asset-spec-list { display: grid; gap: .5rem; }
-.asset-spec-group summary { cursor: pointer; overflow-wrap: anywhere; }
-.asset-spec-group ul { padding-inline-start: 1.25rem; margin-bottom: 0; }
+.asset-spec-columns { grid-template-columns:minmax(0,2fr) minmax(100px,1fr) minmax(100px,1fr); }
+.asset-spec-group > summary { display:grid; align-items:center; gap:18px; padding:16px 24px; border-bottom:1px solid var(--ux-stroke); cursor:pointer; list-style:none; }
+.asset-spec-group > summary::-webkit-details-marker { display:none; }
+.asset-spec-group > summary:hover,.asset-spec-group[open] > summary { background:var(--surface-inset); }
+.asset-spec-group .asset-count { margin:0; text-align:right; }
+.asset-spec-stock-label { display:none; }
+.asset-spec-title { display:flex; align-items:center; gap:12px; min-width:0; overflow-wrap:anywhere; }
+.asset-expand-chevron { display:inline-block; width:7px; height:7px; border-right:2px solid currentColor; border-bottom:2px solid currentColor; transform:rotate(-45deg); flex:none; }
+.asset-spec-group[open] .asset-expand-chevron,.asset-expand-toggle[aria-expanded="true"] .asset-expand-chevron { transform:rotate(45deg); }
+.asset-expand-toggle { display:flex; align-items:center; gap:8px; min-height:32px; max-width:100%; margin-top:6px; padding:4px 8px; font:inherit; font-size:12px; color:var(--brand-text,var(--ux-brand)); background:transparent; border:1px solid var(--ux-stroke); border-radius:var(--radius-control,10px); cursor:pointer; }
+.asset-expand-toggle:hover,.asset-expand-toggle[aria-expanded="true"] { background:var(--ux-brand-soft); }
+.asset-list-expansion { margin:0; padding:12px 24px 16px 56px; background:var(--surface-inset); border-bottom:1px solid var(--ux-stroke); }
+.asset-list-expansion > p { margin:0; font-size:12px; }
+.asset-list-expansion > p:empty { display:none; }
+.asset-spec-stocks { list-style:none; }
+.asset-spec-stocks li { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--ux-stroke); }
+.asset-spec-stocks li:last-child { border-bottom:0; }
+.asset-spec-stocks li > div { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
+.asset-spec-stocks li > span,.asset-spec-stocks li .asset-muted { font-size:12px; }
+.asset-inline-units .asset-inline-unit-row { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,auto); gap:12px; padding:12px; }
+.asset-inline-unit-row > div { min-width:0; overflow-wrap:anywhere; }
+.asset-inline-units .asset-pager { padding-inline:0; }
+@media (max-width:700px) {
+  .asset-spec-group > summary { grid-template-columns:minmax(0,1fr) auto; gap:8px; padding:14px 16px; }
+  .asset-spec-title { grid-column:1 / -1; }
+  .asset-spec-stock-label { display:inline; }
+  .asset-list-expansion { padding:12px 16px 14px 28px; }
+  .asset-expand-toggle { min-height:44px; }
+  .asset-inline-units .asset-inline-unit-row { grid-template-columns:minmax(0,1fr); }
+  .asset-inline-units .asset-inline-unit-row > div { grid-column:1; }
+}

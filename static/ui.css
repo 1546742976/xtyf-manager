@@ -128,6 +128,27 @@ tbody tr:hover td {background:#f8faff;}
 .ux-account-form{display:flex;flex-direction:column;gap:14px;max-width:460px;}
 .ux-account-form label{display:flex;flex-direction:column;gap:6px;color:var(--ux-muted);font-weight:600;}
 .ux-account-form .btn{align-self:flex-start;}
+.ux-email-status,.ux-email-save{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;}
+.ux-email-status{margin:14px 0;}
+.ux-email-status p,.ux-email-save p{margin:0;overflow-wrap:anywhere;}
+.ux-email-status .btn,.ux-email-save .btn{align-self:center;}
+.ux-account-email .ux-email-verification{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 10px;max-width:640px;margin-top:14px;}
+.ux-account-email .ux-email-verification[hidden]{display:none;}
+.ux-email-verification label,.ux-email-verification p{grid-column:1 / -1;margin:0;}
+.ux-email-verification p:empty,.ux-email-save p:empty{display:none;}
+.ux-email-verification input{min-width:0;}
+.ux-account-email .ux-email-preferences{max-width:none;margin-top:20px;}
+.ux-email-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;}
+.ux-email-options fieldset{margin:0;background:var(--surface-inset);}
+.ux-account-email .ux-email-switch{flex-direction:row;align-items:flex-start;gap:8px;color:var(--ux-text);cursor:pointer;}
+.ux-email-switch input[type="checkbox"]{width:16px;height:16px;min-width:16px;min-height:16px;padding:0;margin:2px 0 0;flex:none;accent-color:var(--ux-brand);}
+.ux-email-options .ux-email-interval{margin:10px 0 5px;font-size:12px;}
+.ux-email-options input[type="number"]{width:7rem;max-width:100%;}
+.ux-email-options .field-help{margin:8px 0 0;}
+@media(max-width:480px){
+  .ux-account-email .ux-email-verification{grid-template-columns:minmax(0,1fr);}
+  .ux-email-verification .btn{justify-self:start;}
+}
 .ux-account-result{font-size:13px;min-height:22px;color:var(--ux-green);}
 .ux-account-result.error{color:var(--ux-danger);}
 .ux-skip-link{position:absolute;top:-70px;left:16px;z-index:1000;background:#fff;padding:10px;border-radius:8px}

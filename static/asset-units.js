@@ -4,6 +4,7 @@
   const core=window.AssetLedger,{api,esc,input,reason,options}=core,$=id=>document.getElementById(id);
   const embedded=new URLSearchParams(location.search).get('view')==='mine';
   const modal=$('asset-unit-drawer'), drawer=embedded?$('asset-mine-units'):modal, selected=new Map();
+  const inlineReads=new WeakMap();
   if(embedded){drawer.append(...modal.childNodes);modal.remove();drawer.hidden=false;$('asset-unit-close').hidden=true;}
   const labels={normal:'正常',inspection:'待检查',fault:'故障',repair:'维修中',active:'在册',lost:'遗失',retired:'报废',destroyed:'已销毁'};
   const actions={borrow:'借用',return:'归还',handoff:'发起责任移交',accept:'确认接收',cancel_handoff:'取消移交',move:'登记移动',install:'安装',detach:'拆卸',fault:'报障',repair:'送修',healthy:'确认恢复可借',retire:'报废',lost:'遗失结案',recover:'找回／误报恢复',correct:'纠正保管人'};
@@ -15,9 +16,8 @@
   const select=(name,label,values,value='',empty='请选择')=>`<label>${label}<select name="${name}" required>${options(values,value,empty)}</select></label>`;
   const campus=(value='')=>select('campus_id','实际校区',core.catalog.campuses.filter(c=>c.active),value);
   const status=message=>$('asset-unit-status').textContent=message;
-  const mayMaintain=u=>canManage||u.keeper_id===core.catalog.member_id;
   const mayBorrow=u=>u.lifecycle==='active'&&!u.keeper_id&&!u.object_id&&u.health==='normal';
-  const mayReturn=u=>u.lifecycle==='active'&&u.keeper_id&&mayMaintain(u);
+  const mayReturn=(u,manage=canManage)=>u.lifecycle==='active'&&u.keeper_id&&(manage||u.keeper_id===core.catalog.member_id);
   const mayAccept=u=>u.lifecycle==='active'&&u.receiver_id===core.catalog.member_id;
   function addSelection(unit){
     if(selected.has(unit.id))return;
@@ -31,7 +31,7 @@
       button.disabled=button.dataset.unitAction==='select-page'?!rows.length:!selected.size;
     }
     const summary=$('asset-unit-eligibility');
-    if(summary)summary.textContent=selected.size?`按选中时记录：可借 ${values.filter(mayBorrow).length} 件 · 可归还 ${values.filter(mayReturn).length} 件。批量操作会处理全部已选实物，请先核对状态。`:'借用适用于正常、未借出且未安装的实物；归还适用于您可管理的已借出实物。';
+    if(summary)summary.textContent=selected.size?`按选中时记录：可借 ${values.filter(mayBorrow).length} 件 · 可归还 ${values.filter(u=>mayReturn(u)).length} 件。批量操作会处理全部已选实物，请先核对状态。`:'借用适用于正常、未借出且未安装的实物；归还适用于您可管理的已借出实物。';
     const list=$('asset-unit-selected-list');
     if(list)list.innerHTML=values.map(u=>`<li><span>${esc(u.item_name||'实物')} · U:${u.id}</span>${btn('remove','取消选择',u.id,`aria-label="取消选择 U:${u.id}"`)}</li>`).join('');
     for(const checkbox of drawer.querySelectorAll('[data-unit-select]'))checkbox.checked=selected.has(Number(checkbox.dataset.unitSelect));
@@ -43,11 +43,55 @@
       `<div class="asset-unit-action-groups">${group('移交责任','交给他人后，由接收人确认；确认前仍由当前保管人负责。',['handoff','cancel_handoff'])}${group('位置与安装','登记存放位置或安装关系；已安装的设备移动前请先拆卸，整机移动请在使用对象中登记。',['move','install','detach'])}${group(canManage?'报障、维护与结案':'故障登记',canManage?'故障与维修单独登记；报废、遗失将结束借用并退出在册。':'发现损坏时先报障，设备将进入待检查状态。',canManage?['fault','repair','healthy','retire','lost','recover','correct']:['fault'])}</div>`+
       `<div class="asset-unit-selection-tools">${btn('select-page','选择本页')}${btn('print','打印已选标签')}${btn('clear','清空全部选择')}<details><summary>查看已选清单</summary><ul id="asset-unit-selected-list"></ul></details></div>`;
   }
-  function renderUnit(u){
-    const quick=mayAccept(u)?'accept':mayBorrow(u)?'borrow':mayReturn(u)?'return':null;
-    const receiver=meta.members.find(m=>m.id===u.receiver_id);
+  function renderUnit(u,inline=false,manage=canManage){
+    const quick=mayAccept(u)?'accept':mayBorrow(u)?'borrow':mayReturn(u,manage)?'return':null;
+    const receiver=meta?.members.find(m=>m.id===u.receiver_id);
     const state=mayBorrow(u)?'可借用':u.lifecycle!=='active'?labels[u.lifecycle]:u.object_id?'已安装':u.keeper_id?'借出中':labels[u.health];
-    return `<article class="asset-card asset-unit-row"><label class="asset-unit-check"><input type="checkbox" data-unit-select="${u.id}" ${selected.has(u.id)?'checked':''} aria-label="选择 ${esc(u.item_name)} U:${u.id}"><span>选择</span></label><div class="asset-unit-identity"><h3>${esc(u.item_name)} <span class="asset-muted">U:${u.id}</span></h3><p>${esc(u.serial?'SN '+u.serial:'未填写厂家 SN')}</p><p class="asset-unit-meta">${esc(u.campus_name)} · ${esc(u.location||'未填写存放位置')}</p></div><div class="asset-unit-meta"><strong>${esc(state||'待核对')}</strong><p>${esc(u.keeper_name||'仓库保管')} · ${esc(labels[u.health]||u.health)}</p>${u.object_id?`<p>安装于 ${esc(u.object_name)} ${esc(u.position)}</p>`:''}${u.receiver_id?`<p>待 ${esc(receiver?.name||'成员 #'+u.receiver_id)} 接收</p>`:''}</div><div class="asset-actions">${quick?btn(quick,actions[quick],u.id,'data-unit-quick="true"'):''}${btn('history','查看记录',u.id)}${window.AssetLabels?btn('print-one','打印标签',u.id):''}</div></article>`;
+    const checkbox=inline?'':`<label class="asset-unit-check"><input type="checkbox" data-unit-select="${u.id}" ${selected.has(u.id)?'checked':''} aria-label="选择 ${esc(u.item_name)} U:${u.id}"><span>选择</span></label>`;
+    return `<article class="asset-card asset-unit-row${inline?' asset-inline-unit-row':''}">${checkbox}<div class="asset-unit-identity"><h3>${esc(u.item_name)} <span class="asset-muted">U:${u.id}</span></h3><p>${esc(u.serial?'SN '+u.serial:'未填写厂家 SN')}</p><p class="asset-unit-meta">${esc(u.campus_name)} · ${esc(u.location||'未填写存放位置')}</p></div><div class="asset-unit-meta"><strong>${esc(state||'待核对')}</strong><p>${esc(u.keeper_name||'仓库保管')} · ${esc(labels[u.health]||u.health)}</p>${u.object_id?`<p>安装于 ${esc(u.object_name)} ${esc(u.position)}</p>`:''}${u.receiver_id?`<p>待 ${esc(receiver?.name||'成员 #'+u.receiver_id)} 接收</p>`:''}</div><div class="asset-actions">${quick?btn(quick,actions[quick],u.id,'data-unit-quick="true"'):''}${btn('history','查看记录',u.id)}${window.AssetLabels?btn('print-one','打印标签',u.id):''}</div></article>`;
+  }
+  async function loadInline(panel,itemId,campusId,{page,perPage}){
+    const request={};
+    inlineReads.set(panel,request);
+    const isCurrent=()=>panel.isConnected&&!panel.hidden&&inlineReads.get(panel)===request;
+    const restoreFocus=panel.contains(document.activeElement);
+    panel.setAttribute('aria-busy','true');
+    panel.onclick=null;
+    panel.innerHTML='<p class="asset-muted" role="status">正在读取单件清单…</p>';
+    try{
+      const query=new URLSearchParams({item_id:itemId,campus_id:campusId,lifecycle:'active',page});
+      if(core.catalog.intake_enabled)query.set('per_page',perPage);
+      const data=await api('units?'+query);
+      if(!isCurrent())return;
+      panel.innerHTML=data.units.length?
+        '<p class="asset-muted" role="status" data-inline-unit-status></p><div class="asset-unit-list">'+
+          data.units.map(unit=>renderUnit(unit,true,data.can_manage)).join('')+'</div>'+
+          (data.total>data.per_page||perPage!==20?core.renderPager('inline-units',data.page,data.total,data.per_page||perPage):''):
+        '<p class="asset-muted" role="status">当前筛选下暂无在册实物。</p>';
+      panel.onclick=async event=>{
+        const button=event.target.closest('[data-unit-action]');
+        if(!button||button.hasAttribute('aria-busy'))return;
+        const unit=data.units.find(unit=>unit.id===Number(button.dataset.id));
+        if(!unit)return;
+        button.setAttribute('aria-busy','true');
+        try{
+          const action=button.dataset.unitAction;
+          if(action==='history')await showRecord(itemId,unit.id);
+          else if(action==='print-one')await window.AssetLabels?.open([unit]);
+          else await operate(action,[unit],{source:'single',campusId});
+        }catch(error){
+          const feedback=panel.querySelector('[data-inline-unit-status]');
+          if(feedback)feedback.textContent=error.message;
+        }finally{button.removeAttribute('aria-busy');}
+      };
+      if(restoreFocus)panel.querySelector('[aria-current="page"],[data-unit-action]')?.focus();
+    }catch(error){
+      if(!isCurrent())return;
+      panel.innerHTML=`<p class="asset-muted" role="status">${esc(error.message)}</p><button type="button" class="btn" data-action="reload-inline-units" data-id="${itemId}">重试读取单件</button>`;
+      if(restoreFocus)panel.querySelector('button').focus();
+    }finally{
+      if(isCurrent())panel.setAttribute('aria-busy','false');
+    }
   }
   async function show(id=null,unitId=null,own=false){
     if(embedded&&id){location.href=core.itemDetailUrl(id);return;}
@@ -91,7 +135,7 @@
       $('asset-unit-campus').innerHTML=options(core.catalog.campuses,$('asset-unit-campus').value,'全部校区');
       $('asset-unit-content').innerHTML=`<div class="asset-heading asset-unit-list-heading"><div><h3>实物清单</h3>${item?`<p class="asset-muted"><a href="${esc(core.itemDetailUrl(item.id))}">查看物料详情与全部流水</a> · 每件实物单独追踪</p>`:'<p class="asset-muted">行内借还只操作当前实物，批量操作只处理已选清单。</p>'}</div>${data.can_manage&&item?`<div class="asset-actions">${scanBtn('receive','扫码收货')}${btn('receive','手工登记实物')}</div>`:''}</div>`+
         `<div class="asset-actions" aria-label="扫码办理实物业务">${mine?'':scanBtn('borrow','扫码借用')}${scanBtn('return','扫码归还')}${scanBtn('move','扫码移动')}</div>`+
-        (rows.length?'<div class="asset-unit-list">'+rows.map(renderUnit).join('')+'</div>':`<div class="asset-empty"><h3>${mine?'暂无借用或待接收实物':'当前校区暂无实物记录'}</h3><p>${mine?'借用或收到移交后，实物会出现在这里。':data.can_manage&&item?'新设备到货后，点击「新增实物 / 批量建档」登记。':'可切换校区查看其他实物。'}</p></div>`)+
+        (rows.length?'<div class="asset-unit-list">'+rows.map(u=>renderUnit(u)).join('')+'</div>':`<div class="asset-empty"><h3>${mine?'暂无借用或待接收实物':'当前校区暂无实物记录'}</h3><p>${mine?'借用或收到移交后，实物会出现在这里。':data.can_manage&&item?'新设备到货后，点击「新增实物 / 批量建档」登记。':'可切换校区查看其他实物。'}</p></div>`)+
         core.renderPager('units',page,data.total,data.per_page||perPage);
       renderActions();selectedSummary();status('选择操作后可先核对，确认保存才会改变记录。');
     }catch(e){if(seq===sequence){status(e.message);if(mine&&$('asset-mine-summary'))$('asset-mine-summary').textContent='借用汇总读取失败，请刷新重试。';}}finally{if(seq===sequence){drawer.setAttribute('aria-busy','false');$('asset-unit-content').inert=false;$('asset-unit-actions').inert=false;}}
@@ -178,5 +222,5 @@
       selectedSummary();if(!embedded)refresh();
     }
   });
-  window.AssetUnits={show,showRecord,refresh,operate,scanOperate:(action,units,context={})=>operate(action,units,{...context,source:'scan'}),loadMine:()=>{item=null;mine=true;return refresh();},select:async unit=>{if(selected.has(unit.id))throw Error('此单件已在待提交清单中');addSelection(unit);selectedSummary();},get selection(){return [...selected.values()];}};
+  window.AssetUnits={show,showRecord,refresh,operate,loadInline,scanOperate:(action,units,context={})=>operate(action,units,{...context,source:'scan'}),loadMine:()=>{item=null;mine=true;return refresh();},select:async unit=>{if(selected.has(unit.id))throw Error('此单件已在待提交清单中');addSelection(unit);selectedSummary();},get selection(){return [...selected.values()];}};
 })();

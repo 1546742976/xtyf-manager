@@ -20,6 +20,8 @@ async function main(){
   const ids=[];
   for(let i=1;i<=25;i++)ids.push((await post('/api/assets/catalog/items',{request_id:crypto.randomUUID(),name:'分页合成 '+String(i).padStart(2,'0'),specification:'合成规格',unit:'个',kind:'consumable',consumable_mode:'quantity',
     inventory:{campus_id:campus,quantity:1,version:0,reason:'合成库存'}})).id);
+  const device=(await post('/api/assets/catalog/items',{request_id:crypto.randomUUID(),name:'展开测试设备',kind:'returnable',unit:'台'})).id;
+  await post('/api/assets/units/receive',{request_id:crypto.randomUUID(),item_id:device,campus_id:campus,quantity:2,reason:'合成单件'});
   async function ready(ui){await ui.locator('#asset-content[aria-busy=false]').waitFor();assert.equal(await ui.locator('#asset-status[data-state=error]').count(),0);}
   async function query(ui,value){await ui.locator('#asset-search-query').fill(value);await ui.locator('#asset-filter').evaluate(form=>form.requestSubmit());await ready(ui);}
   async function organize(ui){await ui.locator('#asset-categories').click();await ui.locator('[data-action=category-organize]').click();await ready(ui);await ui.locator('#asset-category-organizer').waitFor({state:'visible'});}
@@ -49,7 +51,9 @@ async function main(){
     const display=ui.locator('#asset-list-display');
     await display.selectOption('specs');await ready(ui);await jump(ui,2);
     const group=ui.locator('.asset-spec-group').first();
+    assert.equal(await group.locator('summary').evaluate(el=>getComputedStyle(el).display),'grid');
     await group.locator('summary').click();
+    await group.locator('.asset-spec-stocks li').first().getByText('在库').waitFor();
     const specItem=group.getByRole('link').first(), specName=await specItem.innerText();
     await specItem.click();await ui.locator('#asset-title').filter({hasText:specName}).waitFor();
     await ui.locator('#asset-back').click();await group.waitFor();await ready(ui);
@@ -69,6 +73,38 @@ async function main(){
     assert.equal(await nav.locator('[data-asset-page-input]').inputValue(),'1');
     await nav.locator('[data-asset-page-size]').selectOption('100');await ready(ui);assert.equal(await ui.locator('[data-category-item]').count(),25);
     await nav.locator('[data-asset-page-size]').selectOption('20');await ready(ui);
+  }
+  async function checkInlineUnits(ui,label){
+    await query(ui,'展开测试设备');
+    const toggle=ui.getByRole('button',{name:'单件清单 · 2 件'});
+    const panel=ui.locator('#asset-inline-units-'+device);
+    await toggle.click();
+    await panel.locator('.asset-inline-unit-row').nth(1).waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    assert.equal(await panel.locator('.asset-inline-unit-row').count(),2);
+    const borrow=panel.getByRole('button',{name:'借用',exact:true}).first();
+    const id=await borrow.getAttribute('data-id');
+    await borrow.click();
+    await ui.locator('#asset-dialog').getByText('仅操作此实物，其他已选实物不受影响。').waitFor();
+    assert.match(await ui.locator('#asset-dialog .asset-operation-summary').innerText(),new RegExp('U:'+id+'\\b'));
+    await ui.locator('#asset-form-cancel').click();
+    await toggle.click();
+    await panel.waitFor({state:'hidden'});
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    passed.push(label+': inline unit rows and single-unit borrow action');
+  }
+  async function checkBulkKeyboard(ui){
+    const first=ui.locator('[data-category-item]').first(),second=ui.locator('[data-category-item]').nth(1);
+    assert.equal(await ui.getByRole('button',{name:'退出多选',exact:true}).count(),1);
+    await first.press('Space');assert.equal(await first.isChecked(),true);
+    await first.press('ArrowDown');assert.equal(await second.evaluate(el=>el===document.activeElement),true);
+    await second.press('Control+a');
+    await ui.locator('#asset-category-selection').filter({hasText:'已选 20 / 100'}).waitFor();
+    await second.press('Escape');await ready(ui);
+    await ui.locator('#asset-category-organizer').waitFor({state:'hidden'});
+    await ui.locator('#asset-bulk-toggle').click();await ready(ui);
+    await ui.locator('#asset-category-selection').filter({hasText:'已选 20 / 100'}).waitFor();
+    await ui.locator('[data-action=category-clear]').click();
   }
   let labelResponse=null,saveResolve=null;
   function captureLabels(){
@@ -120,11 +156,11 @@ async function main(){
     await ui.locator('#asset-label-form').evaluate(f=>{f.elements.paper.value='thermal';});
     await checkPrint(ui,ids);
     await ui.locator('[data-action=category-clear]').click();
-    await ui.locator('[data-action=category-organize-close]').click();await ready(ui);
+    await ui.locator('#asset-bulk-toggle').click();await ready(ui);
     passed.push(label+': cross-page 25-label PDF, complete identities and authenticated preview/download bytes');
   }
   async function checkCategories(ui,label){
-    await query(ui,'分页合成');await organize(ui);await checkPager(ui);
+    await query(ui,'分页合成');await organize(ui);await checkBulkKeyboard(ui);await checkPager(ui);
     await ui.locator('[data-category-item="'+ids[0]+'"]').check();
     await jump(ui,2);await ui.locator('[data-category-item="'+ids[24]+'"]').check();
     await ui.locator('#asset-category-selection').filter({hasText:'已选 2 / 100'}).waitFor();
@@ -163,7 +199,7 @@ async function main(){
     await ui.locator('#asset-refresh').click();await ready(ui);
     assert.equal(await ui.locator('[data-asset-pager=items] [data-asset-page-input]').inputValue(),'1','refresh uses clamped server page');
     await post('/api/assets/categories/assign',{request_id:crypto.randomUUID(),items:await versions(tail),category_id:null,category_version:null});
-    await ui.locator('[data-action=category-organize-close]').click();await ready(ui);
+    await ui.locator('#asset-bulk-toggle').click();await ready(ui);
     passed.push(label+': cross-page/search selection, atomic category write, unclassified filter, 20/50/100 and page jump');
   }
   async function checkDuplicate(ui,label){
@@ -183,7 +219,7 @@ async function main(){
   const engines=[['chromium',chromium,{viewport:{width:1280,height:900}}],['webkit',webkit,devices['iPhone 13']]];
   for(const [label,engine,options] of engines){
     engineName=label;browser=await engine.launch();const context=await browser.newContext({...options,storageState:await api.storageState()});page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));
-    captureLabels();await page.goto(base+'/assets');await ready(page);await checkReturnToList(page,label);await checkCategories(page,label);await checkBulkPdf(page,label);
+    captureLabels();await page.goto(base+'/assets');await ready(page);await checkReturnToList(page,label);await checkInlineUnits(page,label);await checkCategories(page,label);await checkBulkPdf(page,label);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'inventory and pager stay inside viewport');
     await page.locator('[data-asset-pager=items]').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(output,label+'.png')});
     // Isolate duplicate creation from the 25-row pagination fixture.
@@ -217,7 +253,7 @@ async function main(){
       return {status:r.status(),headers,body:await r.text(),encoding:'text'};
     });
     await page.addInitScript(()=>{if(window===window.top)window.XTYFNative={invoke:(action,args)=>window.__catalogNative(action,args)};});
-    await page.goto('http://127.0.0.1:'+uiServer.address().port+'/#/assets');const frame=page.frameLocator('#page-host iframe');await ready(frame);await checkReturnToList(frame,label+'-local');await query(frame,'分页合成');await organize(frame);await checkPager(frame);
+    await page.goto('http://127.0.0.1:'+uiServer.address().port+'/#/assets');const frame=page.frameLocator('#page-host iframe');await ready(frame);await checkReturnToList(frame,label+'-local');await checkInlineUnits(frame,label+'-local');await query(frame,'分页合成');await organize(frame);await checkBulkKeyboard(frame);await checkPager(frame);
     await frame.locator('[data-category-item="'+ids[1]+'"]').check();await frame.locator('[data-action=category-assign]').click();await frame.locator('#asset-form [name=category_id]').selectOption(String(category));await frame.locator('#asset-save').click();await frame.locator('#asset-dialog').waitFor({state:'hidden'});await ready(frame);
     await checkBulkPdf(frame,label+'-local');
     assert.equal(await frame.locator('html').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);assert.deepEqual(remote,[],'packaged UI uses native API only');

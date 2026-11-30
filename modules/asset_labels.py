@@ -51,6 +51,15 @@ def label_geometry(width, height, preferred="auto", *, show_text=True, show_qr=T
     code_pad = .4
     code_width, code_height = w - 2 * code_pad, h - 2 * code_pad
     text_width = w - 2 * pad
+    if mode == "wide" and show_qr and show_barcode:
+        side = min(code_height, (code_width - gap) / 2)
+        qr = (w - code_pad - side, (h - side) / 2, side, side)
+        barcode_right = qr[0] - gap
+        bar_height = code_height * .38
+        bar_top = h - code_pad - bar_height if show_text else (h - bar_height) / 2
+        barcode = (code_pad, bar_top, barcode_right - code_pad, bar_height)
+        text = (pad, pad, barcode_right - pad, bar_top - gap - pad) if show_text else None
+        return {"mode": mode, "text": text, "qr": qr, "barcode": barcode}
     text = qr = barcode = None
     content_bottom = h - code_pad
     if show_barcode:
@@ -204,7 +213,7 @@ def draw_label(doc, record, w, h, layout, font_width, options):
         bx, by, bw, bh = boxes["barcode"]
         module = .23 * mm
         # Code 128 reserves ten narrow modules at each end. Scale those
-        # quiet zones with the bars so the complete symbol fills the row.
+        # quiet zones with the bars so the complete symbol fills its box.
         barcode = code128.Code128(code, barHeight=bh * mm, barWidth=module, quiet=True,
                                   lquiet=10 * module, rquiet=10 * module)
         scale_x = bw * mm / barcode.width

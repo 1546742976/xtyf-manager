@@ -36,11 +36,19 @@ test('all seven content combinations reclaim space on tiny and large labels',()=
   }
   assert.throws(()=>Layout.compute(20,12,'auto',{show_text:false,show_qr:false,show_barcode:false}),/至少/);
 });
-test('QR uses available height and Code 128 spans the full label width',()=>{
-  const full=Layout.compute(50,30),qrAndText=Layout.compute(50,30,'auto',{show_barcode:false});
-  assert.equal(full.barcode.x,.4);
-  assert.equal(full.barcode.w,49.2);
-  assert.ok(Math.abs(full.qr.y+full.qr.h+full.gap-full.barcode.y)<1e-7);
+test('switching layouts puts Code 128 left of the QR or across the bottom',()=>{
+  for(const show_text of [true,false]){
+    const wide=Layout.compute(50,30,'wide',{show_text}),compact=Layout.compute(50,30,'compact',{show_text});
+    assert.deepEqual(Layout.compute(50,30,'auto',{show_text}),wide);
+    assert.equal(wide.barcode.x,.4);
+    assert.ok(Math.abs(wide.barcode.x+wide.barcode.w+wide.gap-wide.qr.x)<1e-7);
+    assert.ok(Math.abs(wide.qr.x+wide.qr.w-49.6)<1e-7);
+    if(show_text)assert.ok(wide.text.y+wide.text.h<wide.barcode.y);
+    assert.equal(compact.barcode.x,.4);
+    assert.equal(compact.barcode.w,49.2);
+    assert.ok(compact.qr.y+compact.qr.h+compact.gap<=compact.barcode.y+1e-7);
+  }
+  const qrAndText=Layout.compute(50,30,'auto',{show_barcode:false});
   assert.ok(Math.abs(qrAndText.qr.h-29.2)<1e-7);
 });
 test('the bounded-frame scan decoder can read a generated real QR image',()=>{

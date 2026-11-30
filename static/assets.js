@@ -16,7 +16,7 @@
   let catalog, detail, listing=[], loans=[], events=[], generation=0, loanPage=1, eventPage=1, eventCampus='',detailView='stock',mineView='units';
   let operation=null, pending=false, opener=null, serverReceivedAt=0;
   const pageSizes={items:pageOptions.includes(requestedSize)?requestedSize:20,loans:20,events:20};
-  const pagerHandlers=new Map(),categorySelection=new Map();
+  const pagerHandlers=new Map(),categorySelection=new Map(),expandedUnits=new Map();
   let organizing=false;
   // Navigation may finish before a catalog response. Stop read chains in the
   // old document; keep writes and their durable recovery receipts untouched.
@@ -216,12 +216,18 @@
     const page=target==='jump'?Number(field.value):Number(target),perPage=size||Number(nav.dataset.perPage);
     if(!Number.isSafeInteger(page)||page<1||page>Number(field.max)){field.setCustomValidity('请输入 1 至 '+field.max+' 的页码');field.reportValidity();field.setCustomValidity('');return;}
     nav.setAttribute('aria-busy','true');
-    try{await handler(page,perPage);}catch(error){status(error.message,'error');}
+    try{await handler(page,perPage,nav);}catch(error){status(error.message,'error');}
     finally{nav.removeAttribute('aria-busy');}
   }
   registerPager('items',(page,size)=>{listPage=page;pageSizes.items=size;return load();});
   registerPager('loans',(page,size)=>{loanPage=page;pageSizes.loans=size;return load();});
   registerPager('events',(page,size)=>{eventPage=page;pageSizes.events=size;return load();});
+  registerPager('inline-units',(page,perPage,nav)=>loadInlineUnits(nav.closest('[data-inline-units]'),{page,perPage}));
+  function loadInlineUnits(panel,paging={page:1,perPage:20}){
+    const id=Number(panel.dataset.inlineUnits);
+    expandedUnits.set(id,paging);
+    return window.AssetUnits.loadInline(panel,id,listCampus,paging);
+  }
   function options(values, selected, empty=''){
     return (empty?`<option value="">${empty}</option>`:'')+values.map(v=>`<option value="${esc(v.id)}"${String(v.id)===String(selected)?' selected':''}>${esc(v.name)}${v.active===0?'（停用）':''}</option>`).join('');
   }
@@ -239,6 +245,8 @@
   }
   function renderListItem(item){
     const supply=item.tracking==='status',equipment=item.kind==='returnable';
+    const expandable=item.tracking==='unit'&&item.total>0&&window.AssetUnits;
+    const expanded=expandedUnits.has(item.id),panelId='asset-inline-units-'+item.id;
     const type=supply?'自由取用':equipment?'可借用品':'数量耗材';
     const hint=supply?'无需逐次登记':item.tracking==='unit'?'按件追踪':item.tracking==='migrating'?'实物核对中':equipment?(item.tracking==='quantity'?'按数量借还':'旧数量台账'):'按量登记';
     const secondary=(item.active&&!['status','unit','migrating'].includes(item.tracking)?button('receive-item','补货入库',item.id)+button('quantity','盘点校正',item.id):'')+
@@ -247,6 +255,7 @@
       <div class="asset-item-identity">${organizing?`<label class="asset-category-check"><input type="checkbox" data-category-item="${item.id}" ${categorySelection.has(item.id)?'checked':''} aria-label="选择 ${esc(item.name)} M:${item.id}"><span>选择</span></label>`:''}<span class="asset-item-icon">${itemIcon(item)}</span><div class="asset-item-copy">
         <h2><a ${item.tracking==='unit'?'data-unit-model="'+item.id+'"':''} href="${esc(itemDetailUrl(item.id))}">${esc(item.name)}</a></h2>
         <p>${esc(item.specification)||'未填写规格'}</p><span class="asset-item-category">${esc(item.category)||'未分类'}</span>
+        ${expandable?`<button type="button" class="asset-expand-toggle" data-action="toggle-inline-units" data-id="${item.id}" aria-expanded="${expanded}" aria-controls="${panelId}"><span class="asset-expand-chevron" aria-hidden="true"></span>单件清单 · ${item.total} 件</button>`:''}
       </div></div>
       <div class="asset-item-mode"><span class="asset-tag${!item.active?' asset-tag-inactive':supply?' asset-tag-supply':equipment?' asset-tag-equipment':''}">${type}${item.active?'':' · 停用'}</span><small>${hint}</small></div>
       <div class="asset-row-stock">${supply?(item.supplies.length?supplyCards(item,item.supplies,true):'<p>尚未配置校区</p>'):
@@ -255,7 +264,7 @@
       <div class="asset-actions">${item.active&&!supply?button('register',item.tracking==='unit'?'管理单件':item.tracking==='migrating'?'核对实物':equipment?'登记借用':'登记领用',item.id):''}
         ${window.AssetLabels&&item.tracking==='unit'?button('print-units','打印单件标签',item.id):''}
         ${secondary?`<details class="asset-row-more"><summary aria-label="${esc(item.name)}的更多操作">更多</summary><div class="asset-more-actions">${secondary}</div></details>`:''}
-      </div></article>`;
+      </div></article>${expandable?`<section id="${panelId}" class="asset-inline-units asset-list-expansion" data-inline-units="${item.id}" aria-label="${esc(item.name)}的单件清单" ${expanded?'':'hidden'}></section>`:''}`;
   }
   async function updateSupply(trigger){
     if(pending)return;
@@ -312,15 +321,20 @@
   }
   function renderSpecGroups(groups){
     if(!groups.length)return '<p class="asset-empty">没有符合筛选条件的数量耗材。</p>';
-    return '<div class="asset-spec-list">'+groups.map(group=>
-      `<details class="asset-spec-group"><summary><strong>${esc(group.label)}</strong> · 在库 ${group.available} ${esc(group.unit)} · ${group.items.length} 种物料</summary>
-      <ul>${group.items.map(item=>`<li><a href="${esc(itemDetailUrl(item.id))}">${esc(item.name)}</a> · ${esc(item.specification||'未填写规格')} · 在库 ${item.available}</li>`).join('')}</ul></details>`).join('')+'</div>';
+    return '<div class="asset-list-header asset-spec-columns" aria-hidden="true"><span>规格</span><span>型号数</span><span>在库合计</span></div>'+
+      '<div class="asset-spec-list">'+groups.map(group=>
+      `<details class="asset-spec-group"><summary class="asset-spec-summary asset-spec-columns">
+        <span class="asset-spec-title"><span class="asset-expand-chevron" aria-hidden="true"></span><strong>${esc(group.label)}</strong></span>
+        <span class="asset-muted">${group.items.length} 种物料</span><span class="asset-count"><small class="asset-spec-stock-label">在库 </small>${group.available} <small>${esc(group.unit)}</small></span>
+      </summary><ul class="asset-spec-stocks asset-list-expansion">
+        ${group.items.map(item=>`<li><div><a href="${esc(itemDetailUrl(item.id))}">${esc(item.name)}</a><span class="asset-muted">${esc(item.specification||'未填写规格')}</span></div><span>在库 <strong>${item.available}</strong> ${esc(group.unit)}</span></li>`).join('')}
+      </ul></details>`).join('')+'</div>';
   }
   function renderSupplierDetails(item){
     if(!item.supplier_codes?.length)return '';
     const products=item.supplier_products||[];
     return `<details class="asset-section"><summary>嘉立创商品资料 · ${item.supplier_codes.map(esc).join('、')}</summary>
-      ${products.length?products.map(p=>`<div class="asset-spec-group"><p><strong>${esc(p.code)} · ${esc(p.name)}</strong></p>
+      ${products.length?products.map(p=>`<div class="asset-supplier-product"><p><strong>${esc(p.code)} · ${esc(p.name)}</strong></p>
       <p>${[p.model,p.manufacturer,p.package].filter(Boolean).map(esc).join(' · ')}</p>
       ${p.description?`<p>${esc(p.description)}</p>`:''}
       ${Object.keys(p.parameters||{}).length?`<ul>${Object.entries(p.parameters).map(([key,value])=>`<li>${esc(key)} · ${esc(value)}</li>`).join('')}</ul>`:''}
@@ -430,6 +444,7 @@
           category:listCategory==='__uncategorized__'?'':listCategory,view:listDisplay==='specs'?'specs':assetView,page:String(listPage)});
         if(c.intake_enabled){search.set('per_page',pageSizes.items);if(listCategory==='__uncategorized__')search.set('uncategorized','1');}
         const data=await api('items?'+search);if(own!==generation)return;listing=data.items||[];listPage=data.page;
+        for(const id of expandedUnits.keys())if(!listing.some(item=>item.id===id&&item.tracking==='unit'&&item.total>0))expandedUnits.delete(id);
         const categories=[...(c.intake_enabled?[{id:'__uncategorized__',name:'未分类'}]:[]),...data.categories.map(v=>({id:v,name:v}))];
         if(listCategory&&!categories.some(category=>category.id===listCategory)){
           categories.push({id:listCategory,name:listCategory});
@@ -447,6 +462,9 @@
           `<div class="asset-empty">${itemIcon({kind:'returnable'})}<h3>${filtered?'没有找到符合条件的物料':'物料仓库，准备就绪'}</h3><p>${filtered?'试试其他关键词，或清除筛选查看全部物料。':c.can_manage?'点击右上角“新增 / 扫码入库”，登记第一种物料。':'尚未登记物料，请联系管理人员建档。'}</p>${filtered?'<button class="btn asset-reset" id="asset-clear-empty" type="button">清除筛选</button>':''}</div>${pager('items',data.page,data.total,data.per_page||pageSizes.items)}`;
       }
       updateCategorySelection();
+      for(const panel of $('asset-content').querySelectorAll('[data-inline-units]:not([hidden])')){
+        void loadInlineUnits(panel,expandedUnits.get(Number(panel.dataset.inlineUnits)));
+      }
       status('数据已更新。');document.dispatchEvent(new CustomEvent('assets-loaded'));return true;
     }catch(e){if(own===generation)status(e.message+'；可点击“刷新”重试。','error');return false;}
     finally{if(own===generation)$('asset-content').setAttribute('aria-busy','false');}
@@ -575,6 +593,7 @@
       toggle.hidden=!!itemId||mine||listDisplay==='specs'||(!window.AssetLabels&&!canAssign);
       toggle.textContent=organizing?'退出多选':`批量操作${categorySelection.size?`（已选 ${categorySelection.size}）`:''}`;
       toggle.setAttribute('aria-pressed',String(organizing));
+      toggle.setAttribute('aria-keyshortcuts',organizing?'Escape':'');
     }
     if(!host)return;
     host.hidden=!organizing||!!itemId||mine||listDisplay==='specs';
@@ -596,13 +615,18 @@
     if(categorySelection.size>=100)throw Error('每批最多选择 100 种物料，请先保存或取消已有选择');
     categorySelection.set(item.id,{...item});
   }
+  async function setOrganizing(active){
+    organizing=active;
+    if(!await load())return;
+    const toggle=$('asset-bulk-toggle');
+    if(active)$('asset-category-organizer').scrollIntoView({block:'nearest',behavior:'smooth'});
+    (active?document.querySelector('[data-category-item]')||toggle:toggle).focus({preventScroll:true});
+  }
   async function categoryAction(action,id){
     if(action==='category-organize'){
       if(!catalog.can_manage||!catalog.intake_enabled)throw Error('当前账号或服务器暂不支持整理类别');
-      organizing=true;$('asset-directory-dialog').close();await load();
-      $('asset-category-organizer').scrollIntoView({block:'nearest',behavior:'smooth'});return;
+      $('asset-directory-dialog').close();return setOrganizing(true);
     }
-    if(action==='category-organize-close'){organizing=false;return load();}
     if(action==='category-clear'){categorySelection.clear();updateCategorySelection();return;}
     if(action==='category-remove'){categorySelection.delete(id);updateCategorySelection();return;}
     if(action==='category-select-page'){
@@ -623,10 +647,18 @@
     }
   }
   async function act(action,id,campusId){
+    if(action==='toggle-inline-units'||action==='reload-inline-units'){
+      const panel=$('asset-inline-units-'+id),toggle=panel?.previousElementSibling.querySelector('[data-action="toggle-inline-units"]');
+      if(!panel||!toggle)return;
+      if(action==='toggle-inline-units'){
+        panel.hidden=!panel.hidden;
+        toggle.setAttribute('aria-expanded',String(!panel.hidden));
+        if(panel.hidden){expandedUnits.delete(id);return;}
+      }
+      return loadInlineUnits(panel,expandedUnits.get(id));
+    }
     if(action==='bulk-toggle'){
-      if(itemId||mine)return;
-      organizing=!organizing;await load();
-      if(organizing)$('asset-category-organizer').scrollIntoView({block:'nearest',behavior:'smooth'});
+      if(inventoryView&&listDisplay==='items')return setOrganizing(!organizing);
       return;
     }
     if(action==='bulk-print-labels'){
@@ -836,9 +868,28 @@
     }
   });
   document.addEventListener('keydown',e=>{
-    if(e.key!=='Escape'||document.querySelector('dialog[open]'))return;
-    const menu=document.activeElement?.closest('.asset-row-more[open]');
-    if(menu){menu.open=false;menu.querySelector('summary').focus();}
+    if(e.defaultPrevented||e.isComposing||pending||!(e.target instanceof Element)||document.querySelector('dialog[open]'))return;
+    if(e.key==='Escape'){
+      const menu=document.activeElement?.closest('.asset-row-more[open]');
+      if(menu){menu.open=false;menu.querySelector('summary').focus();e.preventDefault();return;}
+    }
+    if(!organizing||$('asset-category-organizer').hidden||
+        e.target.closest('input:not([type="checkbox"]),textarea,select,[contenteditable]'))return;
+    if(e.key==='Escape'){
+      e.preventDefault();void setOrganizing(false);return;
+    }
+    if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='a'){
+      e.preventDefault();
+      if(!e.repeat)$('asset-category-organizer').querySelector('[data-action="category-select-page"]').click();
+      return;
+    }
+    if(e.target.matches('[data-category-item]')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&
+        (e.key==='ArrowDown'||e.key==='ArrowUp')){
+      e.preventDefault();
+      const choices=[...$('asset-content').querySelectorAll('[data-category-item]')];
+      const next=choices[choices.indexOf(e.target)+(e.key==='ArrowDown'?1:-1)];
+      next?.focus();
+    }
   });
   document.addEventListener('change',e=>{if(e.target.id==='asset-event-campus'){eventCampus=e.target.value;eventPage=1;load();}});
   document.addEventListener('click',e=>{
@@ -902,7 +953,9 @@
   const listDisplayControl=$('asset-list-display');
   listDisplayControl.value=listDisplay;
   listDisplayControl.addEventListener('change',()=>{
-    listDisplay=listDisplayControl.value;listPage=1;load();
+    listDisplay=listDisplayControl.value;
+    if(listDisplay==='specs')organizing=false;
+    listPage=1;load();
   });
   $('asset-refresh-lcsc').addEventListener('click',event=>refreshSupplier(event.currentTarget));
   filter.addEventListener('change',e=>{
