@@ -219,7 +219,7 @@ async function main(){
     await page.goto(base+'/assets');await page.getByRole('link',{name:'自助耗材 '+label,exact:true}).waitFor();
     await page.locator('#asset-create').click();
     assert.equal(await page.locator('#asset-add-manual').isVisible(),false);
-    await page.locator('#asset-scan').click();await page.locator('#asset-scan-mode').selectOption('general');await page.locator('#asset-scan-raw').fill('M:'+supply.id);await page.locator('#asset-scan-raw').press('Enter');
+    await page.locator('#asset-scan').click();await page.locator('#asset-scan-mode').selectOption('general');await page.locator('[data-scan-input=gun]').click();await page.locator('#asset-scan-raw').fill('M:'+supply.id);await page.locator('#asset-scan-raw').press('Enter');
     await page.locator('#asset-scan-preview [data-scan-action=receive]').waitFor();assert.equal(await page.locator('#asset-scan-preview [data-scan-action=create]').count(),0);await page.locator('#asset-scan-close').click();await page.locator('#asset-add-dialog[open]').waitFor();await page.locator('#asset-add-close').click();
     assert.equal(await page.locator('#asset-categories').isVisible(),false);
     const supplyCard=page.locator('.asset-card').filter({has:page.getByRole('link',{name:'自助耗材 '+label,exact:true})});

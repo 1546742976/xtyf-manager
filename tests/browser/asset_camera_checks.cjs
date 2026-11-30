@@ -29,9 +29,25 @@ module.exports=async function(page,unit){
   await page.locator('#asset-camera-retry').waitFor();
   assert(!((await page.locator('#asset-camera-status').textContent()).includes('已识别')));
   await page.evaluate(id=>{for(let i=0;i<5;i++)window.syntheticScan({getText:()=>`U:${id}`});},unit.id);
-  await page.locator('#asset-camera-retry').click();await page.locator('[data-scan-action=unit-details]').waitFor();
+  await page.locator('#asset-camera-retry').click();
+  await page.locator('#asset-camera-result').waitFor();
   assert.equal(calls,2);await page.locator('#asset-camera-retry').waitFor({state:'hidden'});
-  await page.locator('#asset-camera-stop').click();
+  await page.locator('#asset-camera-feedback-title').filter({hasText:'逐件测试'}).waitFor();
+  await page.locator('#asset-camera-feedback-message').filter({hasText:`U:${unit.id}`}).waitFor();
+  const phone=await page.evaluate(()=>matchMedia('(max-width: 680px), (pointer: coarse)').matches);
+  if(phone){
+    const geometry=await page.locator('#asset-scan-dialog').evaluate(dialog=>{
+      const bounds=dialog.getBoundingClientRect(),scroller=dialog.firstElementChild;
+      return {x:bounds.x,y:bounds.y,dx:Math.abs(bounds.width-innerWidth),dy:Math.abs(bounds.height-innerHeight),
+        overflow:getComputedStyle(scroller).overflowY,touch:getComputedStyle(scroller).touchAction};
+    });
+    assert.deepEqual(geometry,{x:0,y:0,dx:0,dy:0,overflow:'hidden',touch:'none'});
+    await page.locator('#asset-camera-print').waitFor();
+    await page.locator('#asset-camera-next').waitFor();
+  }
+  await page.locator('#asset-camera-result').click();
+  await page.locator('#asset-camera-video').waitFor({state:'hidden'});
+  await page.locator('#asset-scan-preview [data-scan-action=unit-details]').waitFor({state:'visible'});
   await page.locator('#asset-scan-close').click();await page.unroute('**/api/assets/scan/resolve',handler);
   await page.evaluate(()=>{
     ZXing.MultiFormatReader=window.originalReader;

@@ -26,7 +26,7 @@ function setup({native=false,worker=true}={}){
   const stream={getTracks:()=>[{stop(){}}],getVideoTracks:()=>[{getSettings:()=>({deviceId:'rear'})}]};
   const context={
     document,Map,Promise,Date,ArrayBuffer,Uint8ClampedArray,Int32Array,console,
-    window:{isSecureContext:true,AssetScan:{task:'receive',resolve(text){accepted.push(text);return Promise.resolve({status:'success'});},retry(){return Promise.resolve({status:'success'});}},addEventListener(){}},
+    window:{isSecureContext:true,AssetScan:{dialog:node('asset-scan-dialog'),selectInput(){},task:'receive',resolve(text){accepted.push(text);return Promise.resolve({status:'success'});},retry(){return Promise.resolve({status:'success'});}},addEventListener(){}},
     navigator:{mediaDevices:{getUserMedia:async()=>stream,enumerateDevices:async()=>[]}},
     location:{href:'https://test.example/assets',origin:'https://test.example'},
     HTMLMediaElement:{HAVE_CURRENT_DATA:2},matchMedia:()=>({matches:false}),

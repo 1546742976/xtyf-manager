@@ -147,43 +147,94 @@
   <div class="asset-unit-selection"><p id="asset-unit-selected" aria-live="polite"></p><div id="asset-unit-actions" class="asset-actions"></div></div><div id="asset-unit-content"></div><div id="asset-unit-history"></div>
 </dialog>
 <dialog id="asset-scan-dialog" class="asset-dialog asset-dialog-wide" aria-labelledby="asset-scan-title">
-  <header class="asset-heading"><div><p class="asset-eyebrow">SCAN / 标签识别</p><h2 id="asset-scan-title">扫一扫</h2></div><button type="button" class="btn" id="asset-scan-close">关闭</button></header>
-  <label class="asset-scan-task">这次要做什么<select id="asset-scan-mode"><option value="general">先识别，再选择操作</option><option value="search">查找物料</option><option value="receive">采购入库</option><option value="borrow">借用设备 / 工具</option><option value="return">归还设备 / 工具</option><option value="count">现场盘点</option><option value="move">移动 / 校区调拨</option></select></label>
-  <div class="asset-scan-inputs" role="group" aria-label="扫码方式"><button type="button" class="btn" data-scan-input="camera" aria-pressed="false">摄像头</button><button type="button" class="btn" data-scan-input="gun" aria-pressed="true">扫码枪 / 粘贴</button></div>
+  <header class="asset-heading"><h2 id="asset-scan-title">扫一扫</h2><button type="button" class="btn" id="asset-scan-close">关闭</button></header>
+  <div class="asset-scan-toolbar">
+    <label class="asset-scan-task">当前操作<select id="asset-scan-mode"><option value="general">扫一扫</option><option value="search">查找物料</option><option value="receive">采购入库</option><option value="borrow">借用设备</option><option value="return">归还设备</option><option value="count">现场盘点</option><option value="move">校区调拨</option></select></label>
+    <div class="asset-scan-inputs" role="group" aria-label="扫码方式"><button type="button" class="btn" data-scan-input="camera" aria-pressed="false">摄像头</button><button type="button" class="btn" data-scan-input="gun" aria-pressed="true">扫码枪 / 输入</button><button type="button" class="btn" id="asset-scan-photo" aria-controls="asset-camera-photo">选照片</button></div>
+  </div>
   <div id="asset-scan-camera" hidden></div>
-  <form id="asset-scan-form" class="asset-fields"><label>标签原文或商品编号<textarea id="asset-scan-raw" rows="3" maxlength="4096" placeholder="扫码或粘贴包装二维码、厂家序列号、C 编号、U: 单件标签或 M: 物料标签" required></textarea></label><div class="asset-actions"><button class="btn primary" type="submit">识别标签</button><span class="asset-muted">识别不会修改库存</span></div></form>
-  <details id="asset-scan-gun-settings" class="asset-form-section"><summary>扫码枪设置</summary><label>扫码结束按键<select id="asset-scan-end"><option value="Enter">Enter</option><option value="Tab">Tab</option><option value="manual">手动点击识别</option></select></label></details>
-  <p id="asset-scan-status" role="status" aria-live="polite"></p><div id="asset-scan-preview"></div><div id="asset-scan-queue"></div>
+  <form id="asset-scan-form" class="asset-fields">
+    <label>标签内容<textarea id="asset-scan-raw" rows="2" maxlength="4096" placeholder="扫描、粘贴标签原文，或输入 C 编号" required></textarea></label>
+    <div class="asset-actions"><button class="btn primary" type="submit">识别</button><details id="asset-scan-gun-settings"><summary>扫码枪设置</summary><label>结束按键<select id="asset-scan-end"><option value="Enter">Enter</option><option value="Tab">Tab</option><option value="manual">手动识别</option></select></label></details></div>
+  </form>
+  <p id="asset-scan-status" role="status" aria-live="polite"></p>
+  <div id="asset-scan-queue" tabindex="-1" hidden></div>
+  <div id="asset-scan-preview" tabindex="-1"></div>
+  <footer class="asset-scan-footer" id="asset-scan-footer" hidden>
+    <p id="asset-scan-progress"></p>
+    <div class="asset-actions">
+      <button type="button" class="btn" id="asset-scan-return" data-scan-action="continue-scan" hidden>继续扫码</button>
+      <button type="button" class="btn" id="asset-scan-list" data-scan-action="open-list" aria-controls="asset-scan-queue">查看清单</button>
+      <button type="button" class="btn primary" id="asset-scan-confirm" hidden>核对整批</button>
+    </div>
+  </footer>
 </dialog>
 <dialog id="asset-lifecycle-dialog" class="asset-dialog asset-dialog-wide" aria-labelledby="asset-lifecycle-title"><header class="asset-heading"><h2 id="asset-lifecycle-title">实物管理</h2><button class="btn" id="asset-lifecycle-close">关闭</button></header><p id="asset-lifecycle-status" role="status"></p><div id="asset-lifecycle-content"></div></dialog>
+<dialog id="asset-label-pick-dialog" class="asset-dialog asset-dialog-wide" aria-labelledby="asset-label-pick-title">
+  <header class="asset-heading"><h2 id="asset-label-pick-title">打印单件标签</h2><button class="btn" id="asset-label-pick-close" type="button">关闭</button></header>
+  <div class="asset-label-pick-toolbar">
+    <label>校区<select id="asset-label-pick-campus"></select></label>
+    <button class="btn" id="asset-label-pick-all" type="button" disabled>勾选本页</button>
+  </div>
+  <p id="asset-label-pick-status" role="status"></p>
+  <div id="asset-label-pick-units"></div>
+  <footer class="asset-label-download"><div class="asset-actions"><button class="btn" id="asset-label-pick-clear" type="button" disabled>清空选择</button><button class="btn primary" id="asset-label-pick-next" type="button" disabled>预览标签</button></div></footer>
+</dialog>
 <dialog id="asset-label-dialog" class="asset-dialog asset-dialog-wide" aria-labelledby="asset-label-title">
-<header class="asset-heading"><h2 id="asset-label-title">标签打印预览</h2><button class="btn" id="asset-label-close">关闭</button></header>
-<p id="asset-label-summary" class="asset-form-context"></p>
+<header class="asset-heading"><h2 id="asset-label-title">打印标签</h2><button class="btn" id="asset-label-close" type="button">关闭</button></header>
+<p id="asset-label-summary" class="asset-muted"></p>
 <div class="asset-label-layout">
 <form id="asset-label-form" class="asset-fields">
-  <h3>设置纸张与内容</h3>
-  <label>打印纸张<select name="paper"><option value="thermal">热敏标签纸</option><option value="a4">A4 标签纸</option></select></label>
-  <div class="asset-form-grid"><label>宽度（mm）<input name="width" type="number" min="6" max="190" value="50" step="0.5" required></label><label>高度（mm）<input name="height" type="number" min="6" max="270" value="30" step="0.5" required></label></div>
-  <fieldset class="asset-label-parts"><legend>标签内容（至少保留一项）</legend><label><input name="show_text" type="checkbox" checked>文字描述</label><label><input name="show_qr" type="checkbox" checked>二维码</label><label><input name="show_barcode" type="checkbox" checked>条形码</label></fieldset>
-  <p class="asset-muted">小标签可仅保留一种码，关闭的部分不占空间。单件码为「M:物料编号/U:单件编号」，有无 SN 都使用固定编号，补打不变。</p>
-  <label>布局<select name="layout"><option value="auto">自动选择（推荐）</option><option value="wide">手动：左右布局</option><option value="compact">手动：紧凑布局</option></select></label>
-  <fieldset id="asset-label-text-settings" class="asset-label-text-settings">
-    <legend>文字排版</legend>
-    <label><input name="auto_fit" type="checkbox" checked>自动缩小字号以适应文字区域</label>
-    <p class="asset-muted">按所设字号为上限自动调整；取消勾选可固定字号。换行超出区域时以省略号截断。</p>
-    <button id="asset-label-recommend" type="button" class="btn">按当前尺寸推荐字号</button>
-    <div class="asset-form-grid"><label>统一字号（快速设置）<input name="font" type="number" min="6" max="18" step="0.5" value="11" required></label><label>字体横向宽度（%）<input name="font_width" type="number" min="70" max="110" step="1" value="88" required></label></div>
-    {% for key, title, size, overflow in [('name', '名称', 11, 'wrap'), ('spec', '具体型号／规格', 8.5, 'wrap'), ('serial', '厂家 SN', 8.5, 'truncate'), ('code', '物料／单件编号', 8.5, 'truncate')] %}
-    <div class="asset-form-grid asset-label-text-row"><label>{{ title }}字号（pt）<input name="{{ key }}_font" type="number" min="4" max="36" step="0.5" value="{{ size }}" required></label><label>{{ title }}过长时<select name="{{ key }}_overflow"><option value="wrap" {% if overflow == 'wrap' %}selected{% endif %}>换行</option><option value="truncate" {% if overflow == 'truncate' %}selected{% endif %}>单行截断（省略号）</option></select></label></div>
-    {% endfor %}
-  </fieldset>
+  <div class="asset-form-grid asset-label-grid">
+    <label>纸张<select name="paper"><option value="thermal">热敏标签纸</option><option value="a4">A4 标签纸</option></select></label>
+    <label>标签尺寸<select id="asset-label-size"><option value="50x30">50 × 30 mm</option><option value="40x20">40 × 20 mm</option><option value="30x20">30 × 20 mm</option><option value="20x12">20 × 12 mm</option><option value="custom">自定义尺寸</option></select></label>
+  </div>
+  <div class="asset-form-grid asset-label-grid" id="asset-label-dimensions" hidden><label>宽（mm）<input name="width" type="number" min="6" max="190" value="50" step="any" required></label><label>高（mm）<input name="height" type="number" min="6" max="270" value="30" step="any" required></label></div>
+  <fieldset class="asset-label-parts"><legend>标签内容</legend><label><input name="show_text" type="checkbox" checked>文字</label><label><input name="show_qr" type="checkbox" checked>二维码</label><label><input name="show_barcode" type="checkbox">条形码</label></fieldset>
+  <div class="asset-form-grid asset-label-grid">
+    <label>每种标签打印几张<input name="copies" type="number" inputmode="numeric" min="1" max="100" step="1" value="1" required></label>
+    <label id="asset-label-start-field" hidden>首页从第几格开始<input name="start_slot" type="number" inputmode="numeric" min="1" step="1" value="1" required></label>
+  </div>
+  <p class="asset-muted" id="asset-label-sheet" hidden></p>
+  <details id="asset-label-sheet-settings" class="asset-form-section" hidden>
+    <summary>A4 边距与标签间距</summary>
+    <div class="asset-form-grid asset-label-grid">
+      <label>左右边距（mm）<input name="margin_x" type="number" min="0" max="100" step="any" value="10" required></label>
+      <label>上下边距（mm）<input name="margin_y" type="number" min="0" max="140" step="any" value="10" required></label>
+      <label>横向间距（mm）<input name="gap_x" type="number" min="0" max="100" step="any" value="0" required></label>
+      <label>纵向间距（mm）<input name="gap_y" type="number" min="0" max="100" step="any" value="0" required></label>
+    </div>
+  </details>
+  <details id="asset-label-advanced" class="asset-form-section">
+    <summary>高级排版</summary>
+    <label>布局<select name="layout"><option value="auto">自动布局</option><option value="wide">左右布局</option><option value="compact">紧凑布局</option></select></label>
+    <fieldset id="asset-label-text-settings" class="asset-label-text-settings">
+      <legend>文字排版</legend>
+      <label><input name="auto_fit" type="checkbox" checked>自动缩小文字以适应区域</label>
+      <div class="asset-form-grid asset-label-grid"><label>统一字号（pt）<input name="font" type="number" min="6" max="18" step="any" value="11" required></label><label>字宽（%）<input name="font_width" type="number" min="70" max="110" step="any" value="88" required></label></div>
+      <button class="btn" id="asset-label-recommend" type="button">按当前尺寸推荐字号</button>
+      {% for key,title,size,overflow in [('name','名称',11,'wrap'),('spec','型号 / 规格',8.5,'wrap'),('serial','厂家 SN',8.5,'truncate'),('code','内部编号',8.5,'truncate')] %}
+      <div class="asset-form-grid asset-label-grid asset-label-text-row"><label>{{ title }}字号（pt）<input name="{{ key }}_font" type="number" min="4" max="36" step="any" value="{{ size }}" required></label><label>{{ title }}过长时<select name="{{ key }}_overflow"><option value="wrap" {% if overflow == 'wrap' %}selected{% endif %}>换行</option><option value="truncate" {% if overflow == 'truncate' %}selected{% endif %}>单行省略</option></select></label></div>
+      {% endfor %}
+    </fieldset>
+  </details>
   <p class="asset-muted" id="asset-label-layout-info" aria-live="polite"></p>
-  <button class="btn" type="submit">更新打印预览</button>
-  <p class="asset-muted">自动记住本浏览器的内容开关、尺寸、字体和布局。下载后按实际尺寸打印，关闭缩放。</p>
 </form>
-<section class="asset-label-preview-panel"><h3>实际 PDF 预览</h3><nav id="asset-label-pages" class="asset-actions" aria-label="PDF 分页" hidden><button id="asset-label-prev" class="btn">上一页</button><span id="asset-label-page"></span><button id="asset-label-next" class="btn">下一页</button></nav><div id="asset-label-preview"></div></section>
+<section class="asset-label-preview-panel" id="asset-label-preview-panel" tabindex="-1" aria-labelledby="asset-label-preview-title">
+  <h3 id="asset-label-preview-title">打印预览</h3>
+  <div id="asset-label-preview"></div>
+  <nav id="asset-label-pages" class="asset-actions" aria-label="PDF 分页" hidden><button id="asset-label-prev" class="btn" type="button">上一页</button><span id="asset-label-page"></span><button id="asset-label-next" class="btn" type="button">下一页</button></nav>
+</section>
 </div>
-<div class="asset-label-download"><p id="asset-label-status" role="status"></p><a id="asset-label-download" class="btn primary" download="asset-labels.pdf" hidden>下载打印 PDF</a></div>
+<footer class="asset-label-download">
+  <p id="asset-label-status" role="status"></p>
+  <div class="asset-actions">
+    <button id="asset-label-show-preview" class="btn" type="button" hidden>查看预览</button>
+    <a id="asset-label-print" class="btn primary" target="_blank" rel="noopener" hidden>打开 PDF 打印</a>
+    <a id="asset-label-download" class="btn" download="asset-labels.pdf" hidden>下载 PDF</a>
+    <button id="asset-label-retry" class="btn" type="button" hidden>重试预览</button>
+  </div>
+</footer>
 </dialog>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='assets.js') }}"></script>{% if asset_units_enabled %}<script src="{{ url_for('static', filename='vendor/asset-tools/zxing.js') }}"></script><script src="{{ url_for('static', filename='vendor/asset-tools/barcode.js') }}"></script><script src="{{ url_for('static', filename='asset-label-layout.js') }}"></script>{% for script in ['asset-units.js','asset-scan.js','asset-camera.js','asset-labels.js','asset-lifecycle.js'] %}<script src="{{ url_for('static', filename=script) }}"></script>{% endfor %}{% endif %}<script src="{{ url_for('static', filename='asset-bom.js') }}"></script>{% endblock %}
