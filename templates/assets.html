@@ -45,6 +45,14 @@
     <span id="asset-pending-message"></span>
     <button class="btn" id="asset-pending-retry" type="button">重试上次提交</button>
   </div>
+  <div id="asset-supplier-job" class="asset-supplier-job" role="status" aria-live="polite" hidden>
+    <div class="asset-supplier-job-copy">
+      <strong id="asset-supplier-job-title">嘉立创商品资料刷新</strong>
+      <p id="asset-supplier-job-message"></p>
+      <div class="asset-supplier-progress" id="asset-supplier-progress" hidden><span id="asset-supplier-progress-bar"></span></div>
+    </div>
+    <button class="btn" id="asset-supplier-job-dismiss" type="button" hidden>知道了</button>
+  </div>
   <section id="asset-inventory-panel" class="asset-inventory-panel" aria-label="物料内容">
   <div id="asset-discovery" class="asset-discovery">
     <form id="asset-filter" class="asset-filters" role="search">

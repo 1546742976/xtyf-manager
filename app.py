@@ -38,6 +38,7 @@ from modules.client_address import client_address, parse_trusted_proxies
 from modules.task_validation import InvalidIdError, parse_id
 from modules.invoices import bp as invoices_bp, migrate_invoice_owners, start_invoice_worker
 from modules.invoice_jobs import migrate as migrate_invoice_jobs
+from modules.asset_supplier_jobs import start_supplier_refresh_worker
 from modules.discussions import discussions_bp
 from modules.collaboration_schema import migrate as migrate_collaboration
 from modules.task_api import bp as task_api_bp
@@ -736,4 +737,5 @@ init_db()
 # ---- 本地调试入口（线上由 systemd 调用 gunicorn，不会走到这里）----
 if __name__ == "__main__":
     start_invoice_worker()
+    start_supplier_refresh_worker()
     app.run(host="0.0.0.0", port=PORT)

@@ -41,6 +41,14 @@
 #asset-status { color:var(--ux-muted); overflow-wrap:anywhere; }
 #asset-status[data-state="error"] { color:var(--ux-danger); }
 .asset-pending { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:16px; border:1px solid var(--orange); background:var(--orange-soft,var(--ux-surface)); border-radius:var(--radius-card,16px); margin:16px 0; }
+.asset-supplier-job { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px 16px; align-items:center; padding:14px 18px; border:1px solid var(--ux-stroke); background:var(--ux-surface); border-radius:var(--radius-card,16px); margin:12px 0 18px; }
+.asset-supplier-job[data-state="active"] { border-color:var(--brand-text,var(--ux-brand)); background:var(--ux-brand-soft); }
+.asset-supplier-job[data-state="error"] { border-color:var(--orange); background:var(--orange-soft,var(--ux-surface)); }
+.asset-supplier-job-copy { flex:1 1 240px; min-width:0; display:grid; gap:6px; overflow-wrap:anywhere; }
+.asset-supplier-job-copy strong { font-size:14px; }
+.asset-supplier-job-copy p { margin:0; font-size:12px; color:var(--ux-muted); }
+.asset-supplier-progress { width:100%; height:6px; overflow:hidden; border-radius:999px; background:var(--surface-inset); border:1px solid var(--ux-stroke); }
+.asset-supplier-progress > span { display:block; height:100%; width:0; background:var(--brand-text,var(--ux-brand)); transition:width .2s ease; }
 .asset-workspace label,.asset-dialog label { display:grid; gap:6px; font-weight:500; }
 .asset-workspace input,.asset-workspace select,.asset-dialog input,.asset-dialog select,.asset-dialog textarea { width:100%; box-sizing:border-box; min-width:0; min-height:44px; background:var(--ux-surface); color:var(--ux-text); border:1px solid var(--control-border); border-radius:var(--radius-control,10px); padding:10px 12px; font:inherit; }
 .asset-workspace .btn,.asset-dialog .btn { min-height:44px; }
@@ -55,10 +63,12 @@
 .asset-search-field .asset-icon { position:absolute; left:12px; top:13px; width:18px; height:18px; pointer-events:none; }
 .asset-search-field input { padding-left:38px; }
 .asset-filters .asset-reset { padding-inline:8px; border-color:transparent; background:transparent; color:var(--ux-muted); }
-.asset-results-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:20px 24px; }
+.asset-results-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px 16px; padding:16px 24px; }
 .asset-results-heading > div { display:flex; gap:14px; flex-wrap:wrap; align-items:baseline; }
-.asset-results-actions { display:flex; align-items:center; justify-content:flex-end; gap:12px; flex-wrap:wrap; }
-.asset-results-actions .btn { white-space:nowrap; }
+.asset-results-actions { display:flex; align-items:center; justify-content:flex-end; gap:10px; flex-wrap:wrap; }
+.asset-workspace .asset-results-actions label { display:inline-flex; align-items:center; gap:8px; margin:0; font-size:12px; font-weight:500; color:var(--ux-muted); white-space:nowrap; }
+.asset-workspace .asset-results-actions select { width:auto; min-width:132px; min-height:36px; padding:6px 12px; font-size:13px; font-weight:500; line-height:1.3; }
+.asset-workspace .asset-results-actions .btn { min-height:36px; padding:6px 12px; font-size:13px; white-space:nowrap; }
 .asset-results-heading h2 { margin:0; font-size:16px; font-weight:650; }
 .asset-result-summary { margin:0; color:var(--ux-muted); font-size:12px; }
 .asset-list-hint { font-size:11px; color:var(--ux-muted); }
@@ -382,9 +392,12 @@
   .asset-filters { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
   .asset-search { grid-column:1 / -1; }
   .asset-filters .btn { width:100%; }
-  .asset-results-heading { padding:18px 16px; }
+  .asset-results-heading { padding:16px; gap:12px; }
   .asset-results-heading > div { gap:6px; flex-direction:column; }
-  .asset-results-heading > .asset-results-actions { width:100%; flex-direction:row; align-items:center; justify-content:space-between; }
+  .asset-results-heading > .asset-results-actions { width:100%; flex-direction:row; align-items:center; justify-content:space-between; gap:8px; }
+  .asset-workspace .asset-results-actions label { flex:1 1 auto; min-width:0; }
+  .asset-workspace .asset-results-actions select { flex:1 1 auto; min-width:0; min-height:44px; padding:8px 12px; font-size:16px; }
+  .asset-workspace .asset-results-actions .btn { min-height:44px; padding:8px 12px; }
   .asset-grid { grid-template-columns:minmax(0,1fr); }
   .asset-card.asset-list-row { grid-template-columns:minmax(0,1fr); gap:14px; padding:20px 16px; }
   .asset-item-mode { grid-column:1; grid-row:2; }

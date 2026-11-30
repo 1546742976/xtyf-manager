@@ -10,6 +10,19 @@ from modules.task_validation import InvalidIdError, parse_id
 from modules.request_limits import asset_request_limit
 from modules.asset_specs import item_spec, normalized, specification_groups, supplier_data
 from modules.asset_supplier import fetch_lcsc_detail
+from modules.asset_supplier_jobs import (
+    LCSC_BINDINGS as SUPPLIER_LCSC_BINDINGS,
+    LCSC_CODE_RE,
+    MAX_SCOPED_CODES,
+    QueueFullError,
+    active_job as active_supplier_refresh_job,
+    enqueue as enqueue_supplier_refresh,
+    get_active_state as get_supplier_refresh_state,
+    get_job as get_supplier_refresh_job,
+    migrate as migrate_supplier_jobs,
+    start_supplier_refresh_worker,
+    upsert_supplier_product,
+)
 
 from common import ROLE_NAMES, current_user, get_db, login_required
 from modules.security import has_permission
@@ -84,6 +97,7 @@ def migrate_assets(db):
     migrate_scan(db)
     from modules.asset_units import migrate as migrate_units
     migrate_units(db)
+    migrate_supplier_jobs(db)
     if "supply_status" not in {r[1] for r in db.execute("PRAGMA table_info(asset_stock)")}:
         db.execute("ALTER TABLE asset_stock ADD COLUMN supply_status TEXT NOT NULL DEFAULT 'low' "
                    "CHECK(supply_status IN ('sufficient','low'))")
@@ -222,10 +236,12 @@ def page():
 @login_required
 def catalog():
     db = get_db()
-    return jsonify(ok=True, can_manage=manager(), intake_enabled=True, write_receipts=True,
+    is_manager = manager()
+    return jsonify(ok=True, can_manage=is_manager, intake_enabled=True, write_receipts=True,
                    write_limits={"default": asset_request_limit("assets.operations"),
                                  "bom_commit": asset_request_limit("asset_bom.commit")}, server_time=stamp(),
                    member_id=current_user()["id"],
+                   supplier_refresh=active_supplier_refresh_job(db) if is_manager else None,
                    categories=[dict(r) for r in db.execute("SELECT * FROM asset_categories ORDER BY name,id")],
                    campuses=[dict(r) for r in db.execute("SELECT * FROM asset_campuses ORDER BY name,id")])
 
@@ -742,11 +758,7 @@ def detail(item_id):
     return jsonify(ok=True, item=item, campuses=campuses, can_manage=manager())
 
 
-LCSC_BINDINGS = """
-    SELECT code FROM asset_identifiers WHERE supplier='lcsc-cn'
-    UNION
-    SELECT code FROM asset_code_aliases WHERE namespace='lcsc-cn' AND item_id IS NOT NULL
-"""
+LCSC_BINDINGS = SUPPLIER_LCSC_BINDINGS
 
 
 @bp.get("/api/assets/supplier/codes")
@@ -769,7 +781,7 @@ def supplier_codes():
 def refresh_supplier_code(code):
     try:
         require_manager()
-        if not re.fullmatch(r"C[1-9][0-9]{0,17}", code):
+        if not LCSC_CODE_RE.fullmatch(code):
             raise Invalid("嘉立创 C 编号格式无效")
         db = get_db()
         if not db.execute(f"SELECT 1 FROM ({LCSC_BINDINGS}) WHERE code=?", (code,)).fetchone():
@@ -777,19 +789,83 @@ def refresh_supplier_code(code):
         # Allow stock writes while the external service responds.
         result = fetch_lcsc_detail(code)
         if result["status"] == "found":
-            product = result["product"]
             with db:
-                db.execute(f"""
-                    INSERT INTO asset_supplier_products(code,metadata,fetched_at)
-                    SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM ({LCSC_BINDINGS}) WHERE code=?)
-                    ON CONFLICT(code) DO UPDATE SET metadata=excluded.metadata,fetched_at=excluded.fetched_at
-                    WHERE excluded.fetched_at >= asset_supplier_products.fetched_at
-                """, (code, json.dumps(product, ensure_ascii=False), product["fetched_at"], code))
+                upsert_supplier_product(db, code, result["product"])
         return jsonify(ok=True, **result)
     except Invalid as error:
         return jsonify(ok=False, error=error.message), error.status
     except sqlite3.OperationalError:
         return jsonify(ok=False, error="数据库暂时无法保存，请稍后重试"), 503
+
+
+@bp.post("/api/assets/supplier/refresh")
+@login_required
+def start_supplier_refresh():
+    try:
+        require_manager()
+        data = request.get_json(silent=True)
+        if data is None:
+            data = {}
+        if not isinstance(data, dict) or set(data) - {"codes"}:
+            raise Invalid("请求参数无效")
+        db = get_db()
+        if data.get("codes") is not None:
+            raw_codes = data["codes"]
+            if not isinstance(raw_codes, list) or not raw_codes or len(raw_codes) > MAX_SCOPED_CODES:
+                raise Invalid("嘉立创 C 编号列表无效")
+            if not all(isinstance(code, str) and LCSC_CODE_RE.fullmatch(code) for code in raw_codes):
+                raise Invalid("嘉立创 C 编号格式无效")
+            codes = sorted(set(raw_codes))
+            placeholders = ",".join("?" for _ in codes)
+            existing = {
+                record[0] for record in db.execute(
+                    f"SELECT code FROM ({LCSC_BINDINGS}) WHERE code IN ({placeholders})", codes
+                )
+            }
+            if len(existing) != len(codes):
+                raise Invalid("该编号尚未关联本地物料", 404)
+            scope = "codes"
+        else:
+            codes = [
+                record["code"]
+                for record in db.execute(f"SELECT code FROM ({LCSC_BINDINGS}) ORDER BY code")
+            ]
+            if not codes:
+                return jsonify(ok=True, job=None, empty=True, message="当前没有已关联的嘉立创 C 编号。")
+            scope = "all"
+        job, reused = enqueue_supplier_refresh(scope, codes, current_user())
+        start_supplier_refresh_worker()
+        return jsonify(ok=True, job=job, reused=reused)
+    except Invalid as error:
+        return jsonify(ok=False, error=error.message), error.status
+    except QueueFullError as error:
+        return jsonify(ok=False, error=str(error)), 409
+    except sqlite3.OperationalError:
+        return jsonify(ok=False, error="数据库暂时无法保存，请稍后重试"), 503
+
+
+@bp.get("/api/assets/supplier/refresh")
+@login_required
+def supplier_refresh_status():
+    try:
+        require_manager()
+        job, queued_count = get_supplier_refresh_state()
+        return jsonify(ok=True, job=job, queued_count=queued_count)
+    except Invalid as error:
+        return jsonify(ok=False, error=error.message), error.status
+
+
+@bp.get("/api/assets/supplier/refresh/<job_id>")
+@login_required
+def supplier_refresh_job_status(job_id):
+    try:
+        require_manager()
+        job, queued_count = get_supplier_refresh_job(job_id)
+        if job is None:
+            raise Invalid("刷新任务不存在", 404)
+        return jsonify(ok=True, job=job, queued_count=queued_count)
+    except Invalid as error:
+        return jsonify(ok=False, error=error.message), error.status
 
 
 @bp.get("/api/assets/loans")

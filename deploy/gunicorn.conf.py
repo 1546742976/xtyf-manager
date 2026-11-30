@@ -3,4 +3,6 @@
 
 def post_worker_init(worker):
     from modules.invoices import start_invoice_worker
+    from modules.asset_supplier_jobs import start_supplier_refresh_worker
     start_invoice_worker()
+    start_supplier_refresh_worker()

@@ -9,7 +9,8 @@
   const pageOptions=[20,50,100], requestedSize=Number(params.get('per_page'));
   const requestedPage=Number(params.get('page'));
   let assetView=validAssetViews.includes(params.get('type'))?params.get('type'):'all';
-  let listDisplay=params.get('type')==='specs'?'specs':'items', refreshingSupplier=false;
+  let listDisplay=params.get('type')==='specs'?'specs':'items';
+  let supplierJob=null,supplierPollTimer=null,supplierPollController=null,supplierStarting=false,supplierPollFailures=0,supplierPollingId=null;
   const names={receive:'入库',borrow:'借用',return:'归还',consume:'领用',adjust:'盘点调整',transfer:'校区调拨',correct:'纠错',catalog:'目录维护',supply_status:'耗材状态'};
   let listPage=Number.isSafeInteger(requestedPage)&&requestedPage>0?requestedPage:1;
   let listCampus=params.get('campus_id')||'',listCategory=params.get('category')||'';
@@ -21,18 +22,50 @@
   // Navigation may finish before a catalog response. Stop read chains in the
   // old document; keep writes and their durable recovery receipts untouched.
   let pageInactive=false,readController=new AbortController();
+  function stopSupplierPolling(){
+    clearTimeout(supplierPollTimer);
+    supplierPollTimer=null;
+    supplierPollingId=null;
+    supplierPollController?.abort();
+    supplierPollController=null;
+  }
   window.addEventListener('pagehide',()=>{
-    pageInactive=true;generation++;readController.abort();
+    pageInactive=true;generation++;readController.abort();stopSupplierPolling();
   });
   window.addEventListener('pageshow',event=>{
     if(event.persisted&&pageInactive){
       pageInactive=false;readController=new AbortController();load();
     }
   });
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){
+      stopSupplierPolling();
+    }else if(!pageInactive&&catalog?.can_manage){
+      const tracked=readTrackedSupplierJob();
+      const targetId=isSupplierJobActive(supplierJob)?supplierJob.id:(tracked?.actor_id===catalog.member_id?tracked.id:null);
+      if(targetId)scheduleSupplierPoll(targetId,0);
+    }
+  });
   // In-flight writes survive dialog closure, page reloads and packaged-view navigation.
   // Namespace by server, then verify the user before ever replaying a saved write.
   const serverScope=window.XTYF?.config?.serverUrl||location.origin;
   const pendingKey='xtyf.assets.unconfirmed.v1:'+serverScope;
+  const supplierJobKey='xtyf.assets.supplierRefresh.v1:'+serverScope;
+  function readTrackedSupplierJob(){
+    try{
+      const value=JSON.parse(sessionStorage.getItem(supplierJobKey)||'null');
+      return value&&typeof value==='object'&&typeof value.id==='string'&&value.actor_id?value:null;
+    }catch(_){return null;}
+  }
+  function rememberSupplierJob(job){
+    if(!catalog?.member_id||!job?.id)return;
+    try{sessionStorage.setItem(supplierJobKey,JSON.stringify({id:job.id,actor_id:catalog.member_id}));}catch(_){}
+  }
+  function forgetSupplierJob(id){
+    try{
+      if(!id||readTrackedSupplierJob()?.id===id)sessionStorage.removeItem(supplierJobKey);
+    }catch(_){}
+  }
   function readPending(){
     try{
       const value=JSON.parse(sessionStorage.getItem(pendingKey)||'null');
@@ -187,7 +220,7 @@
     }
     const response=await fetch('/api/assets/'+path, body?{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:options.signal
-    }:{signal:readController.signal});
+    }:{signal:options.signal||readController.signal});
     let data;
     try{data=await response.json();}catch(_){throw new Error('服务器返回了无法识别的内容');}
     if(!response.ok||data?.ok!==true){
@@ -341,39 +374,144 @@
       <p class="asset-muted">更新于 ${esc(new Date(p.fetched_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</p></div>`).join(''):'<p class="asset-muted">暂无已同步资料。</p>'}
       </details>`;
   }
-  async function refreshSupplier(button, codes){
-    if(refreshingSupplier)return;
-    refreshingSupplier=true;button.disabled=true;
-    let updated=0, failed=0, consecutiveUnavailable=0, after='', interrupted='';
-    const errors=[];
-    status('正在读取待刷新的嘉立创 C 编号…');
-    try{
-      do{
-        const batch=codes?{codes}:await api('supplier/codes?'+new URLSearchParams({after}));
-        for(const code of batch.codes){
-          if(pageInactive)return;
-          status(`正在刷新 ${code} · 已更新 ${updated}，失败 ${failed}`);
-          const result=await api('supplier/codes/'+encodeURIComponent(code),{});
-          if(result.status==='found')updated++;
-          else{
-            failed++;
-            if(errors.length<3)errors.push(code+' '+result.message);
-          }
-          consecutiveUnavailable=result.status==='unavailable'?consecutiveUnavailable+1:0;
-          if(result.status==='limited'||consecutiveUnavailable>=3){interrupted=result.message;break;}
-          await new Promise(resolve=>setTimeout(resolve,400));
-        }
-        after=batch.next_after;
-      }while(after&&!interrupted&&!pageInactive);
-    }catch(error){interrupted=error.message;}
-    finally{
-      refreshingSupplier=false;button.disabled=false;
+  const isSupplierJobActive=job=>!!job&&(job.status==='queued'||job.status==='running');
+  function syncSupplierButtons(){
+    const allButton=$('asset-refresh-lcsc');
+    if(allButton)allButton.disabled=supplierStarting||(isSupplierJobActive(supplierJob)&&supplierJob.scope==='all');
+    for(const btn of document.querySelectorAll('[data-action="refresh-supplier"]')){
+      btn.disabled=supplierStarting||(isSupplierJobActive(supplierJob)&&supplierJob.scope==='codes');
     }
-    if(pageInactive)return;
-    if(updated)await load();
-    if(!updated&&!failed&&!interrupted){status('当前没有已关联的嘉立创 C 编号。');return;}
-    status(`嘉立创资料已更新 ${updated} 条，失败 ${failed} 条。`+
-      (interrupted?'刷新中止：'+interrupted:errors.length?errors.join('；'):''),failed||interrupted?'error':'info');
+  }
+  function renderSupplierJob(job){
+    const host=$('asset-supplier-job');
+    if(!host){syncSupplierButtons();return;}
+    if(!job){
+      host.hidden=true;
+      syncSupplierButtons();
+      return;
+    }
+    const active=isSupplierJobActive(job);
+    const failed=!active&&(job.status==='error'||job.status==='interrupted'||job.failed>0);
+    const titles={
+      queued:'嘉立创商品资料刷新（排队中）',
+      running:'正在后台刷新嘉立创商品资料',
+      done:'嘉立创商品资料刷新完成',
+      interrupted:'嘉立创商品资料刷新已中止',
+      error:'嘉立创商品资料刷新失败',
+    };
+    host.hidden=false;
+    host.dataset.state=active?'active':failed?'error':'done';
+    $('asset-supplier-job-title').textContent=titles[job.status]||'嘉立创商品资料刷新';
+    $('asset-supplier-job-message').textContent=job.message||(active?`已完成 ${job.processed} / ${job.total}`:'');
+    const progress=$('asset-supplier-progress'),bar=$('asset-supplier-progress-bar');
+    const total=Math.max(0,Number(job.total)||0),processed=Math.max(0,Number(job.processed)||0);
+    if(active&&total>0){
+      progress.hidden=false;
+      bar.style.width=Math.min(100,Math.round(processed*100/total))+'%';
+    }else{
+      progress.hidden=true;
+      bar.style.width='0%';
+    }
+    $('asset-supplier-job-dismiss').hidden=active;
+    syncSupplierButtons();
+  }
+  function scheduleSupplierPoll(jobId,delay=1500){
+    if(!jobId||pageInactive||document.hidden||!catalog?.can_manage)return;
+    if(supplierPollingId===jobId&&supplierPollTimer!==null&&delay>0)return;
+    clearTimeout(supplierPollTimer);
+    supplierPollingId=jobId;
+    supplierPollTimer=setTimeout(()=>{
+      supplierPollTimer=null;
+      void pollSupplierJob(jobId);
+    },delay);
+  }
+  async function pollSupplierJob(jobId){
+    if(!jobId||pageInactive||document.hidden||!catalog?.can_manage)return;
+    supplierPollController?.abort();
+    const controller=new AbortController();
+    supplierPollController=controller;
+    const wasActive=isSupplierJobActive(supplierJob)&&supplierJob?.id===jobId;
+    try{
+      const data=await api('supplier/refresh/'+encodeURIComponent(jobId),null,{signal:controller.signal});
+      if(controller.signal.aborted||pageInactive)return;
+      supplierPollFailures=0;
+      const job=data.job;
+      supplierJob=job;
+      renderSupplierJob(job);
+      if(isSupplierJobActive(job)){
+        rememberSupplierJob(job);
+        scheduleSupplierPoll(job.id,job.status==='queued'?2000:1500);
+      }else{
+        forgetSupplierJob(job.id);
+        supplierPollingId=null;
+        if(wasActive&&job.updated>0&&!tableView&&!pending&&!document.querySelector('dialog[open]')){
+          await load();
+        }
+      }
+    }catch(error){
+      if(controller.signal.aborted||pageInactive||error.name==='AbortError')return;
+      if(error.status===404||error.status===401||error.status===403){
+        forgetSupplierJob(jobId);
+        supplierPollingId=null;
+        return;
+      }
+      supplierPollFailures++;
+      const retryDelay=[3000,5000,10000,15000][Math.min(supplierPollFailures-1,3)];
+      scheduleSupplierPoll(jobId,retryDelay);
+    }finally{
+      if(supplierPollController===controller)supplierPollController=null;
+    }
+  }
+  function syncSupplierRefresh(activeFromCatalog){
+    const tracked=readTrackedSupplierJob();
+    if(activeFromCatalog&&isSupplierJobActive(activeFromCatalog)){
+      supplierJob=activeFromCatalog;
+      rememberSupplierJob(activeFromCatalog);
+      renderSupplierJob(activeFromCatalog);
+      const alreadyPolling=supplierPollingId===activeFromCatalog.id&&(supplierPollTimer!==null||supplierPollController);
+      scheduleSupplierPoll(activeFromCatalog.id,alreadyPolling?1500:0);
+      return;
+    }
+    if(tracked&&tracked.actor_id===catalog.member_id){
+      if(supplierJob&&supplierJob.id===tracked.id&&!isSupplierJobActive(supplierJob)){
+        forgetSupplierJob(tracked.id);
+        renderSupplierJob(supplierJob);
+        return;
+      }
+      scheduleSupplierPoll(tracked.id,0);
+      return;
+    }
+    if(tracked&&tracked.actor_id!==catalog.member_id)forgetSupplierJob();
+    renderSupplierJob(supplierJob);
+  }
+  async function refreshSupplier(button, codes){
+    if(supplierStarting)return;
+    const scope=codes?'codes':'all';
+    if(isSupplierJobActive(supplierJob)&&supplierJob.scope===scope){
+      renderSupplierJob(supplierJob);
+      return;
+    }
+    supplierStarting=true;
+    syncSupplierButtons();
+    status('正在提交后台刷新任务…');
+    try{
+      const data=await api('supplier/refresh',codes?{codes}:{});
+      if(pageInactive)return;
+      if(data.empty||!data.job){
+        status(data.message||'当前没有已关联的嘉立创 C 编号。');
+        return;
+      }
+      supplierJob=data.job;
+      rememberSupplierJob(data.job);
+      renderSupplierJob(data.job);
+      status(data.reused?'已有后台刷新任务正在执行，已接续显示进度。':'已转入后台刷新，切换页面或标签页也不会中断。');
+      if(isSupplierJobActive(data.job))scheduleSupplierPoll(data.job.id,1000);
+    }catch(error){
+      if(!pageInactive)status(error.message,'error');
+    }finally{
+      supplierStarting=false;
+      syncSupplierButtons();
+    }
   }
   function renderItemDetail(d,l,e){
     const unit=['unit','migrating'].includes(d.item.tracking),supply=d.item.tracking==='status';
@@ -400,6 +538,8 @@
       $('asset-add-manual').hidden=!c.can_manage;
       $('asset-admin-tools').hidden=!c.can_manage||!!itemId||mine||tableView;
       $('asset-refresh-lcsc').hidden=!c.can_manage;
+      if(c.can_manage)syncSupplierRefresh(c.supplier_refresh);
+      else{stopSupplierPolling();supplierJob=null;renderSupplierJob(null);}
       $('asset-view-filters').hidden=!!itemId||mine||tableView||listDisplay==='specs';
       $('asset-results-title').textContent=listDisplay==='specs'?'规格库存':'库存清单';
       $('asset-result-summary').hidden=!!itemId||mine||tableView;
@@ -426,6 +566,7 @@
         if(own!==generation)return; detail=d;
         $('asset-title').textContent=d.item.name;
         $('asset-content').innerHTML=renderItemDetail(d,l,e);
+        syncSupplierButtons();
       }else if(tableView){
         $('asset-title').textContent='表格批量';
         $('asset-content').replaceChildren();
@@ -958,6 +1099,11 @@
     listPage=1;load();
   });
   $('asset-refresh-lcsc').addEventListener('click',event=>refreshSupplier(event.currentTarget));
+  $('asset-supplier-job-dismiss').addEventListener('click',()=>{
+    if(supplierJob)forgetSupplierJob(supplierJob.id);
+    supplierJob=null;
+    renderSupplierJob(null);
+  });
   filter.addEventListener('change',e=>{
     if(e.target.name==='campus_id')listCampus=e.target.value;
     else if(e.target.name==='category')listCategory=e.target.value;
