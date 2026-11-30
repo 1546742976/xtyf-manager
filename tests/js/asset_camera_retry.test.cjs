@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 function fixture(){
   const listeners={},windowListeners={},nodes=new Map(),timers=new Map();let timerID=0;
   const get=id=>{
-    if(!nodes.has(id))nodes.set(id,{value:'general',hidden:false,open:true,innerHTML:'',textContent:'',dataset:{},options:[],listeners:{},classList:{add(){},remove(){},toggle(){}},replaceChildren(){this.innerHTML='';},append(){},parentNode:{insertBefore(){}},setAttribute(){},addEventListener(k,f){(this.listeners[k]??=[]).push(f);},focus(){},close(){this.open=false;for(const f of this.listeners.close||[])f();},showModal(){this.open=true;},files:[]});
+    if(!nodes.has(id))nodes.set(id,{value:'general',hidden:false,open:true,innerHTML:'',textContent:'',dataset:{},options:[],listeners:{},classList:{add(){},remove(){},toggle(){}},replaceChildren(){this.innerHTML='';},querySelector(){return {scrollTop:0};},contains(){return false;},append(){},parentNode:{insertBefore(){}},setAttribute(){},addEventListener(k,f){(this.listeners[k]??=[]).push(f);},focus(){},close(){this.open=false;for(const f of this.listeners.close||[])f();},showModal(){this.open=true;},files:[]});
     return nodes.get(id);
   };
   Object.assign(get('asset-camera-video'),{play:async()=>{},pause(){},readyState:2,videoWidth:2,videoHeight:2});
@@ -59,12 +59,12 @@ test('receipt recognition failure preserves one queued label and retries without
   f.context.window.AssetScan.open('receive');
   await f.get('asset-camera-start').onclick();f.frame();await f.tick();
   assert.equal(f.vibrations,0);assert.equal(f.calls,1);
-  assert.match(f.get('asset-scan-queue').innerHTML,/1 \/ 20/);
+  assert.match(f.get('asset-scan-progress').textContent,/1 \/ 20/);
   f.frame();await f.tick();assert.equal(f.calls,1);
   f.respond=async()=>({parsed:{type:'package',raw:'{on:SYNTHETIC,pc:C123,pm:TEST,qty:2}',label_quantity:2},item:{id:1,name:'合成物料',active:true,tracking:'quantity'}});
   f.get('asset-camera-retry').onclick();await f.tick();await f.tick();
   assert.equal(f.calls,2);assert.equal(f.vibrations,1);
-  assert.match(f.get('asset-scan-queue').innerHTML,/1 \/ 20/);
+  assert.match(f.get('asset-scan-progress').textContent,/1 \/ 20/);
   assert.equal(f.get('asset-camera-retry').hidden,true);
 });
 
@@ -93,7 +93,7 @@ test('many stalled labels use four slots and timeout without retaining an invali
   f.expire();await f.tick();assert.ok((await Promise.all(pending)).every(result=>result.status==='failure'));
   f.respond=async()=>({parsed:{type:'package',raw:'SYNTHETIC-0'},item:{name:'part',active:true}});
   assert.equal((await f.context.window.AssetScan.retry('SYNTHETIC-0')).status,'success');
-  assert.equal(f.calls,5);assert.match(f.get('asset-scan-queue').innerHTML,/20 \/ 20/);
+  assert.equal(f.calls,5);assert.match(f.get('asset-scan-progress').textContent,/20 \/ 20/);
 });
 
 test('receipt response after scanner closes does not change the retained queue or signal success',async()=>{

@@ -2,10 +2,11 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id),host=$('asset-scan-camera'),scanner=window.AssetScan;
+  const phone=matchMedia('(max-width: 680px), (pointer: coarse)');
   let reader=null,stream=null,generation=0,last='',failed='',sound=true,audio=null,flashTimer=null,decodeTimer=null;
   let nativeDetector=null,decodeWorker=null,workerBusy=false,workerWatchdog=null,nativeMisses=0;
   const cameraScriptURL=document.currentScript?.src||'';
-  let scanSerial=0,hadLiveCamera=false;
+  let scanSerial=0,hadLiveCamera=false,paused=false,reading=false;
   const recentLabels=new Map();
   // The camera only decodes; AssetScan owns asynchronous lookups and queue deduplication.
   // Bound memory and latch a stationary code until another label or an explicit rescan.
@@ -19,23 +20,37 @@
   const frameContext=frameCanvas.getContext('2d',{willReadFrequently:true});
   host.innerHTML=`<div class="asset-camera-frame" id="asset-camera-frame">
     <video id="asset-camera-video" playsinline muted hidden></video>
-    <p id="asset-camera-placeholder">将标签放在镜头中央<br>识别后会显示商品资料与本地记录</p>
+    <div id="asset-camera-placeholder">
+      <button type="button" class="btn primary" id="asset-camera-start">打开摄像头</button>
+    </div>
     <div id="asset-camera-overlay" class="asset-camera-overlay" hidden>
-      <div class="asset-camera-overlay-top"><strong id="asset-camera-task">扫一扫</strong><span id="asset-camera-count">等待扫描</span></div>
+      <div class="asset-camera-overlay-top">
+        <div><strong id="asset-camera-task">扫一扫</strong><span id="asset-camera-count">等待扫描</span></div>
+        <button type="button" class="btn" data-scan-action="close-camera" aria-label="关闭扫码">关闭</button>
+      </div>
       <div class="asset-camera-target" aria-hidden="true"></div>
-      <div class="asset-camera-feedback" role="status" aria-live="polite"><strong id="asset-camera-feedback-title">对准包装二维码</strong><span id="asset-camera-feedback-message">识别后会自动提示</span></div>
+      <div class="asset-camera-overlay-bottom">
+        <div class="asset-camera-feedback" role="status" aria-live="polite"><strong id="asset-camera-feedback-title">对准标签</strong><span id="asset-camera-feedback-message"></span></div>
+        <div class="asset-camera-result-actions">
+          <button type="button" class="btn primary" id="asset-camera-result" data-scan-action="show-result" hidden>查看结果</button>
+          <button type="button" class="btn" id="asset-camera-print" data-scan-action="print-result" hidden>打印标签</button>
+          <button type="button" class="btn primary" id="asset-camera-confirm" hidden>核对清单</button>
+          <button type="button" class="btn" id="asset-camera-next" hidden>继续扫</button>
+        </div>
+      </div>
     </div>
   </div>
   <div class="asset-actions asset-camera-controls">
-    <button type="button" class="btn primary" id="asset-camera-start">打开摄像头</button>
-    <button type="button" class="btn" id="asset-camera-stop" hidden disabled>停止</button>
+    <button type="button" class="btn" id="asset-camera-stop" hidden disabled>退出取景</button>
     <button type="button" class="btn" id="asset-camera-sound" aria-pressed="true">提示音：开</button>
     <button type="button" class="btn" id="asset-camera-list" data-scan-action="open-list" hidden>清单 0</button>
+    <button type="button" class="btn" id="asset-camera-retry" hidden>重试此标签</button>
   </div>
-  <p id="asset-camera-status" role="status" aria-live="polite"></p><button type="button" class="btn" id="asset-camera-retry" hidden>重试此标签</button>
-  <details class="asset-form-section"><summary>切换镜头 / 识别设置 / 图片</summary>
+  <p id="asset-camera-status" role="status" aria-live="polite"></p>
+  <input id="asset-camera-photo" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+  <details class="asset-form-section"><summary>相机设置</summary>
     <label id="asset-camera-device-field" hidden>切换摄像头<select id="asset-camera-device"><option value="">系统默认摄像头</option></select></label>
-    <div class="asset-actions"><button type="button" class="btn" id="asset-camera-rescan">重新识别当前标签</button><label class="btn">使用已有标签图片<input id="asset-camera-photo" type="file" accept="image/jpeg,image/png,image/webp" hidden></label></div>
+    <div class="asset-actions"><button type="button" class="btn" id="asset-camera-rescan">重新识别当前标签</button></div>
   </details>`;
   const status=t=>$('asset-camera-status').textContent=t;
   function prepareAudio(){
@@ -56,13 +71,17 @@
     const receive=detail.task==='receive';
     $('asset-camera-task').textContent=receive?'连续扫码入库':$('asset-scan-title').textContent;
     $('asset-camera-count').textContent=receive?`已扫 ${detail.count} / 20${detail.waiting?' · 查询中 '+detail.waiting:''}${detail.issues?' · 待处理 '+detail.issues:''}`:detail.count?`已选 ${detail.count} 件`:'等待扫描';
-    $('asset-camera-list').hidden=!receive;$('asset-camera-list').textContent=`清单 ${detail.count}`;
+    const confirm=$('asset-camera-confirm');
+    confirm.hidden=!detail.canSubmit;
+    confirm.dataset.scanAction=receive?'batch-receive':'submit-units';
+    confirm.textContent=receive?'核对入库':'核对清单';
+    $('asset-camera-list').hidden=!receive&&!detail.count;$('asset-camera-list').textContent=`清单 ${detail.count}`;
   }
   document.addEventListener('asset-scan-queue-updated',event=>updateCount(event.detail));
   document.addEventListener('asset-scan-feedback',event=>{
     const detail=event.detail;
     if(!$('asset-scan-dialog').open&&detail.kind!=='idle')return;
-    if(detail.kind==='idle')updateCount(detail);
+    if(detail.kind==='idle'&&!detail.count)updateCount(detail);
     $('asset-camera-feedback-title').textContent=detail.title;
     $('asset-camera-feedback-message').textContent=detail.message;
     const frame=$('asset-camera-frame');clearTimeout(flashTimer);frame.dataset.feedback=detail.kind;
@@ -71,7 +90,7 @@
   });
   $('asset-camera-sound').onclick=()=>{sound=!sound;$('asset-camera-sound').textContent='提示音：'+(sound?'开':'关');$('asset-camera-sound').setAttribute('aria-pressed',String(sound));if(sound){prepareAudio();beep('success');}};
   function cameraUnavailable(){
-    if(!window.isSecureContext)return `当前地址 ${location.origin} 不是浏览器认可的安全连接，无法使用实时摄像头。手机访问电脑的 HTTP 局域网地址不属于 localhost 例外；请通过证书受信任的 HTTPS 地址打开。也可展开下方“使用已有标签图片”识别照片。`;
+    if(!window.isSecureContext)return `当前地址 ${location.origin} 不是浏览器认可的安全连接，无法使用实时摄像头。手机访问电脑的 HTTP 局域网地址不属于 localhost 例外；请通过证书受信任的 HTTPS 地址打开。也可用「选照片」识别标签。`;
     if(!navigator.mediaDevices?.getUserMedia)return '当前浏览器没有提供实时摄像头接口。请用系统浏览器打开本页，并检查浏览器的相机权限；也可使用下方图片识别。';
     return '';
   }
@@ -90,7 +109,8 @@
     return messages[error.name]||'无法打开摄像头：'+(error.message||error.name||'未知错误')+'。可以使用下方图片识别。';
   }
   function stop(){
-    generation++;scanSerial++;last='';recentLabels.clear();failed='';
+    generation++;scanSerial++;last='';recentLabels.clear();failed='';paused=reading=false;
+    $('asset-camera-next').hidden=$('asset-camera-result').hidden=$('asset-camera-print').hidden=true;
     // Stopping video must not cancel background receipt lookups. The scan
     // dialog's own close handler cancels those jobs when the session ends.
     $('asset-camera-retry').hidden=true;$('asset-camera-retry').disabled=false;
@@ -106,7 +126,7 @@
     $('asset-camera-stop').disabled=true;$('asset-camera-stop').hidden=true;$('asset-camera-start').hidden=false;
   }
   function found(text,explicit=false,own=generation){
-    if(own!==generation||typeof text!=='string')return false;
+    if(own!==generation||typeof text!=='string'||!explicit&&(paused||reading))return false;
     text=text.trim();
     if(!text)return false;
     const now=Date.now();
@@ -114,17 +134,24 @@
     if(!explicit&&(text===last||recentLabels.has(text)))return false;
     if(recentLabels.size>=MAX_RECENT_LABELS)recentLabels.delete(recentLabels.keys().next().value);
     last=text;recentLabels.set(text,now+RECENT_LABEL_MS);
-    $('asset-scan-raw').value=text;window.FormControls?.refresh($('asset-scan-raw'));
+    reading=scanner.task!=='receive';
     failed='';$('asset-camera-retry').hidden=true;
+    if(stream&&reading){
+      $('asset-camera-result').hidden=$('asset-camera-print').hidden=true;
+      $('asset-camera-feedback-title').textContent='正在识别…';
+      $('asset-camera-feedback-message').textContent='';
+    }
     const serial=++scanSerial;
     // Dispatch immediately: decoding must not wait on the 15-second lookup limit.
     try{
       const pending=explicit?scanner.retry(text):scanner.resolve(text);
-      status('标签已读取，可继续扫描下一张；查询结果会更新到清单。');
+      status(reading?'正在识别标签…':'已读取标签，正在查询。');
       Promise.resolve(pending).then(result=>{
-        if(own!==generation||serial!==scanSerial||result?.status==='stale')return;
+        if(own!==generation||serial!==scanSerial)return;
+        reading=false;
+        if(result?.status==='stale')return;
         if(result?.status==='duplicate'){
-          status('同一标签已在清单中，未重复增加。');return;
+          status('此标签已在清单中。');return;
         }
         if(result?.status!=='success'){
           failed=text;$('asset-camera-retry').hidden=false;
@@ -132,24 +159,43 @@
           return;
         }
         failed='';$('asset-camera-retry').hidden=true;
-        status(scanner.task==='receive'?'标签识别完成，可连续扫描下一张。':'已识别，请查看结果。');
+        if(scanner.task==='receive'){status('已加入清单，可以继续扫码。');return;}
+        if(stream){
+          paused=phone.matches&&!result.continuous;
+          $('asset-camera-result').hidden=false;
+          const match=scanner.resolved,print=$('asset-camera-print');
+          print.hidden=!paused||!match?.item||!['general','search'].includes(scanner.task)||!window.AssetLabels;
+          print.textContent=match?.unit?'补打单件标签':'打印标签';
+          $('asset-camera-next').hidden=!paused;
+        }else if(result.continuous)scanner.openList();
+        else scanner.showDetails();
+        status('已识别，请查看结果。');
       }).catch(error=>{
         if(own!==generation||serial!==scanSerial)return;
-        failed=text;$('asset-camera-retry').hidden=false;
+        reading=false;failed=text;$('asset-camera-retry').hidden=false;
         status((error?.message||'识别失败')+'；可重试此标签。');
       });
     }catch(error){
       if(own!==generation||serial!==scanSerial)return false;
-      failed=text;$('asset-camera-retry').hidden=false;
+      reading=false;failed=text;$('asset-camera-retry').hidden=false;
       status((error?.message||'识别失败')+'；可重试此标签。');
     }
     return true;
   }
   $('asset-camera-retry').onclick=()=>{if(failed)found(failed,true);};
+  $('asset-camera-next').onclick=()=>{
+    paused=false;$('asset-camera-next').hidden=$('asset-camera-result').hidden=$('asset-camera-print').hidden=true;
+    $('asset-camera-feedback-title').textContent='对准下一张标签';
+    $('asset-camera-feedback-message').textContent='';
+  };
   function scheduleDecode(own,delay=SCAN_INTERVAL_MS){
     if(own!==generation||!stream||(!reader&&!decodeWorker&&!nativeDetector))return;
     if(decodeTimer!==null)clearTimeout(decodeTimer);
-    decodeTimer=setTimeout(()=>{decodeTimer=null;void decodeFrame(own);},delay);
+    decodeTimer=setTimeout(()=>{
+      decodeTimer=null;
+      if(paused||reading)scheduleDecode(own,delay);
+      else void decodeFrame(own);
+    },delay);
   }
   function videoReady(){
     const video=$('asset-camera-video');
@@ -283,21 +329,25 @@
   };
   $('asset-camera-stop').onclick=()=>{stop();status('相机已停止');};
   $('asset-camera-device').onchange=()=>$('asset-camera-start').click();
-  $('asset-camera-rescan').onclick=()=>{last='';recentLabels.clear();scanSerial++;status('已允许重新识别，请对准当前标签。');};
+  $('asset-camera-rescan').onclick=()=>{last='';recentLabels.clear();scanSerial++;paused=reading=false;status('已允许重新识别，请对准当前标签。');};
   function selectInput(mode){
     stop();if(mode==='gun')hadLiveCamera=false;
     for(const button of document.querySelectorAll('[data-scan-input]'))button.setAttribute('aria-pressed',String(button.dataset.scanInput===mode));
-    host.hidden=mode==='gun';$('asset-scan-gun-settings').hidden=mode!=='gun';
+    scanner.selectInput(mode);
     $('asset-camera-device-field').hidden=$('asset-camera-device').options.length<3;
     status(mode==='camera'?(cameraUnavailable()||'点击打开摄像头；允许访问后，可通过“切换摄像头”选择可用镜头。'):'');
-    if(mode==='gun'&&$('asset-scan-dialog').open)$('asset-scan-raw').focus();
+
   }
   for(const button of document.querySelectorAll('[data-scan-input]'))button.onclick=()=>selectInput(button.dataset.scanInput);
-  selectInput(matchMedia('(pointer:coarse)').matches?'camera':'gun');
+  selectInput(phone.matches?'camera':'gun');
+  $('asset-scan-photo').onclick=()=>{
+    if(host.hidden)selectInput('camera');
+    $('asset-camera-photo').click();
+  };
   document.addEventListener('click',event=>{if(event.target.closest('#asset-scan-form'))prepareAudio();});
   $('asset-scan-raw').addEventListener('keydown',prepareAudio);
   $('asset-camera-photo').onchange=async e=>{
-    const file=e.target.files[0];if(!file)return;stop();last='';const own=generation;
+    const file=e.target.files[0];if(!file)return;e.target.value='';stop();last='';const own=generation;
     if(file.size>10*1024*1024){status('请选择不超过 10 MiB 的图片');return;}
     let source=file;
     if(window.XTYF&&file.handle){
@@ -310,9 +360,10 @@
     const url=URL.createObjectURL(source);const decoder=new ZXing.BrowserMultiFormatReader();
     try{const result=await decoder.decodeFromImageUrl(url);if(own===generation)await found(result.getText(),false,own);}
     catch(_){if(own===generation)status('没有识别到有效条码，请重拍标签或手动输入原文。');}
-    finally{decoder.reset();URL.revokeObjectURL(url);e.target.value='';}
+    finally{decoder.reset();URL.revokeObjectURL(url);}
   };
-  $('asset-scan-dialog').addEventListener('close',stop);
+  scanner.dialog.addEventListener('asset-dialog-suspended',stop);
+  $('asset-scan-dialog').addEventListener('close',()=>{if(!scanner.dialog.open)stop();});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
   window.addEventListener('pagehide',stop);
   window.addEventListener('xtyf-foreground',e=>{if(!e.detail?.active)stop();});

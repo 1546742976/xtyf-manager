@@ -34,7 +34,16 @@ async function main(){
     if(await page.evaluate(()=>window.AssetScan.task)==='receive')await page.waitForFunction(()=>!document.querySelector('#asset-scan-queue').textContent.includes('正在查询'));
   }
   async function openScan(mode='receive',context={}){await page.evaluate(({mode,context})=>window.AssetScan.open(mode,context),{mode,context});await page.locator('#asset-scan-dialog[open]').waitFor();}
-  async function click(action,index=0){await page.locator('[data-scan-action="'+action+'"]').nth(index).click();}
+  async function click(action,index=0){
+    if(['edit-package','review-package','edit-selected','clear-packages'].includes(action)){
+      if(!await page.locator('#asset-scan-queue').isVisible())await page.locator('#asset-scan-list').click();
+      if(['edit-selected','clear-packages'].includes(action)){
+        const section=page.locator('#asset-scan-queue details');
+        if(await section.getAttribute('open')===null)await section.locator('summary').click();
+      }
+    }
+    await page.locator('[data-scan-action="'+action+'"]:visible').nth(index).click();
+  }
   async function submit(reason){await page.locator('#asset-form [name=reason]').fill(reason);await page.locator('#asset-save').click();await page.locator('#asset-dialog').waitFor({state:'hidden'});await page.locator('#asset-scan-dialog[open]').waitFor();}
   async function itemDetail(id){return get('/api/assets/items/'+id);}
   async function units(id){return (await get('/api/assets/units?per_page=100&item_id='+id)).units;}
@@ -61,6 +70,7 @@ async function main(){
     assert.equal(await page.locator('#asset-form [name=kind]').inputValue(),'consumable');
     assert.equal(await page.locator('#asset-form [name=unit]').inputValue(),'个');
     const renamed=componentName+' 已核对';
+    assert(await page.locator('#asset-scan-list').isHidden());
     await page.locator('#asset-form [name=name]').fill(renamed);await page.locator('#asset-save').click();
     await page.locator('#asset-dialog').waitFor({state:'hidden'});await page.locator('#asset-scan-dialog[open]').waitFor();
     assert.equal(await page.locator('#asset-scan-queue li').filter({hasText:renamed}).count(),2,'supplier draft edit is shared');
@@ -68,6 +78,7 @@ async function main(){
     await chooseBatch();await page.locator('#asset-close').click();await page.locator('#asset-scan-dialog[open]').waitFor();
     assert.equal((await get('/api/assets/items?q='+encodeURIComponent(renamed))).total,0,'cancel confirmation writes nothing');
     await page.locator('#asset-scan-close').click();await openScan();
+    await page.locator('#asset-scan-list').click();
     assert.equal(await page.locator('[data-scan-select]').count(),2,'close/reopen preserves queue');
     await chooseBatch();
     assert.equal(await page.locator('#asset-form [name=q0]').inputValue(),'12');
@@ -116,6 +127,7 @@ async function main(){
     const motorName='合成原码电机 '+label,serials=['MOTOR-SYNTHETIC-'+label+'-A','MOTOR-SYNTHETIC-'+label+'-B'];
     await scan(serials[0]);await scan(serials[1]);
     assert.equal(await page.locator('[data-scan-action=edit-package]').count(),2,'unknown code remains editable');
+    if(!await page.locator('#asset-scan-queue').isVisible())await page.locator('#asset-scan-list').click();
     for(const checkbox of await page.locator('[data-scan-select]').all())await checkbox.check();
     await click('edit-selected');await page.locator('#asset-dialog[open]').waitFor();
     assert.equal(await page.locator('#asset-form [name=kind]').inputValue(),'returnable');
@@ -134,7 +146,7 @@ async function main(){
     const primary=(await post('/api/assets/scan/resolve',{raw:serials[0]})).unit;
     assert(primary&&motorUnits.some(u=>u.id===primary.id));
     await scan(serials[0]);await scan(serials[0]);assert.equal(await page.locator('[data-scan-select]').count(),1);
-    assert.equal(await page.locator('[data-scan-action=batch-receive]').isDisabled(),true,'already received unit requires explicit new identity');
+    assert.equal(await page.locator('#asset-scan-confirm[data-scan-action=batch-receive]').isDisabled(),true,'already received unit requires explicit new identity');
     assert.equal((await units(motor.id)).length,2);await click('clear-packages');
     passed.push(label+': grouped manufacturer serials create one model, distinct U identities and block duplicate intake');
 

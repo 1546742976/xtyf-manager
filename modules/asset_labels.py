@@ -4,7 +4,7 @@ Layout choices and geometry mirror static/asset-label-layout.js. Unit labels
 append the stable U: identity to their M: model code, independently of vendor SN.
 """
 from io import BytesIO
-from math import isfinite
+from math import floor, isfinite
 import json
 from pathlib import Path
 
@@ -48,39 +48,37 @@ def label_geometry(width, height, preferred="auto", *, show_text=True, show_qr=T
     )
     pad = _clamp(min(w, h) * .045, .75, 1.6)
     gap = _clamp(min(w, h) * .035, .55, 1.3)
-    iw, ih = w - 2 * pad, h - 2 * pad
+    code_pad = .4
+    code_width, code_height = w - 2 * code_pad, h - 2 * code_pad
+    text_width = w - 2 * pad
     text = qr = barcode = None
-    if sum((show_text, show_qr, show_barcode)) == 1:
-        if show_qr:
-            side = min(iw, ih)
-            qr = ((w - side) / 2, (h - side) / 2, side, side)
-        elif show_text:
-            text = (pad, pad, iw, ih)
+    content_bottom = h - code_pad
+    if show_barcode:
+        if show_qr or show_text:
+            bar_height = code_height * (.26 if show_qr else .38)
+            bar_top = h - code_pad - bar_height
+            barcode = (code_pad, bar_top, code_width, bar_height)
+            content_bottom = bar_top - gap
         else:
-            barcode = (pad, pad, iw, ih)
-    elif not show_barcode:
-        side = min(ih, iw * .52)
-        qr = (w - pad - side, (h - side) / 2, side, side)
-        text = (pad, pad, iw - side - gap, ih)
-    elif not show_qr or not show_text:
-        top_h = ih * (.60 if show_text else .68)
-        barcode = (pad, pad + top_h + gap, iw, ih - top_h - gap)
-        if show_text:
-            text = (pad, pad, iw, top_h)
+            barcode = (code_pad, code_pad, code_width, code_height)
+    if show_qr and show_text:
+        content_height = content_bottom - code_pad
+        # Protect a readable text column while giving the QR the full remaining height.
+        if mode == "compact" and content_height > w:
+            text_height = (content_bottom - pad) * .32
+            qr_top = pad + text_height + gap
+            side = min(code_width, content_bottom - qr_top)
+            text = (pad, pad, text_width, text_height)
+            qr = ((w - side) / 2, content_bottom - side, side, side)
         else:
-            side = min(iw, top_h)
-            qr = ((w - side) / 2, pad + (top_h - side) / 2, side, side)
-    elif mode == "wide":
-        side = min(ih * .86, iw * .49)
-        qr = (w - pad - side, (h - side) / 2, side, side)
-        left_w, top_h = qr[0] - gap - pad, ih * .58
-        text = (pad, pad, left_w, top_h)
-        barcode = (pad, pad + top_h + gap, left_w, ih - top_h - gap)
-    else:
-        top_h, side = ih * .63, min(ih * .63, iw * .44)
-        qr = (w - pad - side, pad, side, side)
-        text = (pad, pad, iw - side - gap, top_h)
-        barcode = (pad, pad + top_h + gap, iw, ih - top_h - gap)
+            side = min(content_height, w - code_pad - pad - gap - text_width * .32)
+            qr = (w - code_pad - side, code_pad + (content_height - side) / 2, side, side)
+            text = (pad, pad, qr[0] - gap - pad, content_bottom - pad)
+    elif show_qr:
+        side = min(code_width, content_bottom - code_pad)
+        qr = ((w - side) / 2, code_pad + (content_bottom - code_pad - side) / 2, side, side)
+    elif show_text:
+        text = (pad, pad, text_width, min(h - pad, content_bottom) - pad)
     return {"mode": mode, "text": text, "qr": qr, "barcode": barcode}
 
 
@@ -204,17 +202,34 @@ def draw_label(doc, record, w, h, layout, font_width, options):
 
     if boxes["barcode"]:
         bx, by, bw, bh = boxes["barcode"]
-        barcode = code128.Code128(code, barHeight=bh * mm, barWidth=.23 * mm, quiet=True)
-        scale_x = min(1.8, bw * mm / barcode.width)
-        actual_width = barcode.width * scale_x
+        module = .23 * mm
+        # Code 128 reserves ten narrow modules at each end. Scale those
+        # quiet zones with the bars so the complete symbol fills the row.
+        barcode = code128.Code128(code, barHeight=bh * mm, barWidth=module, quiet=True,
+                                  lquiet=10 * module, rquiet=10 * module)
+        scale_x = bw * mm / barcode.width
         doc.saveState()
-        doc.translate(bx * mm + (bw * mm - actual_width) / 2, (h - by - bh) * mm)
+        doc.translate(bx * mm, (h - by - bh) * mm)
         doc.scale(scale_x, 1)
         barcode.drawOn(doc, 0, 0)
         doc.restoreState()
 
 
-def build_labels_pdf(records, w, h, paper="thermal", layout="auto", font=11, font_width=88, **settings):
+def _sheet_positions(w, h, margin_x, margin_y, gap_x, gap_y, start_slot):
+    for value, limit in ((margin_x, 100), (margin_y, 140), (gap_x, 100), (gap_y, 100)):
+        if not isfinite(value) or not 0 <= value <= limit:
+            raise Invalid("A4 边距或标签间距超出范围")
+    cols = floor((210 - 2 * margin_x + gap_x + 1e-8) / (w + gap_x))
+    rows = floor((297 - 2 * margin_y + gap_y + 1e-8) / (h + gap_y))
+    if cols < 1 or rows < 1:
+        raise Invalid("当前尺寸与边距无法在 A4 纸上排下一张标签")
+    if type(start_slot) is not int or not 1 <= start_slot <= cols * rows:
+        raise Invalid(f"首页起始格须为 1–{cols * rows}")
+    return cols, rows
+
+
+def build_labels_pdf(records, w, h, paper="thermal", layout="auto", font=11, font_width=88, *,
+                     copies=1, margin_x=10, margin_y=10, gap_x=0, gap_y=0, start_slot=1, **settings):
     """Vector PDF with unchanged database identities and no printer-side scaling."""
     from reportlab.pdfgen import canvas
     from reportlab.lib.units import mm
@@ -238,23 +253,31 @@ def build_labels_pdf(records, w, h, paper="thermal", layout="auto", font=11, fon
         if overflow not in ("wrap", "truncate"):
             raise Invalid("过长文字处理方式无效")
         options[key + "_font"], options[key + "_overflow"] = size, overflow
+    if type(copies) is not int or not 1 <= copies <= 100 or len(records) * copies > 100:
+        raise Invalid("每次最多打印 100 张标签，请减少份数或分批打印")
+    if paper == "a4":
+        cols, rows = _sheet_positions(w, h, margin_x, margin_y, gap_x, gap_y, start_slot)
+    else:
+        cols = rows = start_slot = 1
+        margin_x = margin_y = gap_x = gap_y = 0
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     output = BytesIO()
     page_w, page_h = (210, 297) if paper == "a4" else (w, h)
     doc = canvas.Canvas(output, pagesize=(page_w * mm, page_h * mm))
-    cols = int(190 // w) if paper == "a4" else 1
-    rows = int(277 // h) if paper == "a4" else 1
     count = cols * rows
-    for i, record in enumerate(records):
-        position = i % count
-        if i and position == 0:
-            doc.showPage()
-        x = (10 if paper == "a4" else 0) + (position % cols) * w
-        y = page_h - (10 if paper == "a4" else 0) - (position // cols + 1) * h
-        doc.saveState()
-        doc.translate(x * mm, y * mm)
-        draw_label(doc, record, w, h, layout, font_width, options)
-        doc.restoreState()
+    index = start_slot - 1
+    for record in records:
+        for _ in range(copies):
+            position = index % count
+            if index and position == 0:
+                doc.showPage()
+            x = margin_x + (position % cols) * (w + gap_x)
+            y = page_h - margin_y - (position // cols) * (h + gap_y) - h
+            doc.saveState()
+            doc.translate(x * mm, y * mm)
+            draw_label(doc, record, w, h, layout, font_width, options)
+            doc.restoreState()
+            index += 1
     doc.save()
     output.seek(0)
     return output
@@ -289,6 +312,14 @@ def labels():
             settings[key] = value in ("true", "1")
         paper = request.args.get("paper", "thermal")
         layout = request.args.get("layout", "auto")
+        try:
+            settings["copies"] = int(request.args.get("copies", "1"))
+            if paper == "a4":
+                settings["start_slot"] = int(request.args.get("start_slot", "1"))
+                for key, default in (("margin_x", 10), ("margin_y", 10), ("gap_x", 0), ("gap_y", 0)):
+                    settings[key] = float(request.args.get(key, default))
+        except ValueError:
+            raise Invalid("打印份数或 A4 排版参数无效") from None
         label_geometry(w, h, layout)
         db = get_db()
         records = []

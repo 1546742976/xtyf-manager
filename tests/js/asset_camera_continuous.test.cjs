@@ -21,8 +21,9 @@ function fixture(){
         id,hidden:false,disabled:false,open:true,textContent:'',value:'',dataset:{},options:[],
         classList:{add(){},remove(){},toggle(){}},
         parentNode:{insertBefore(){}},
-        addEventListener(type,fn){handlers.set(type,fn);},
-        emit(type){handlers.get(type)?.();},
+        addEventListener(type,fn){const values=handlers.get(type)||[];values.push(fn);handlers.set(type,values);},
+        emit(type){if(type==='close')this.open=false;for(const handler of handlers.get(type)||[])handler();},
+        querySelector(){return {scrollTop:0};},contains(){return false;},
         setAttribute(){},replaceChildren(...children){this.options=children;this.innerHTML='';},
         scrollIntoView(){},focus(){},pause(){},play:async()=>{},
         srcObject:null,readyState:2,videoWidth:320,videoHeight:240,
@@ -80,7 +81,7 @@ test('camera decodes the next label while the previous network request is unreso
   };
   const read=text=>{const d=deferred();pending.push({text,...d});return d.promise;};
   let cancellations=0;
-  f.context.window.AssetScan={task:'receive',resolve:read,retry:read,cancel(){cancellations++;}};
+  f.context.window.AssetScan={dialog:f.node('asset-scan-dialog'),selectInput(){},task:'receive',resolve:read,retry:read,cancel(){cancellations++;}};
   vm.runInNewContext(fs.readFileSync(path.join(root,'static/asset-camera.js'),'utf8'),f.context);
   await f.node('asset-camera-start').onclick();
   for(const code of ['A','B','A','B','C']){
@@ -133,7 +134,7 @@ test('receive mode admits scans immediately and uses four concurrent background 
   assert.equal((await f.scan.resolve('code-0')).status,'duplicate','same raw label must be retained once');
   await flush();
   assert.deepEqual(f.requests.map(x=>x.raw),['code-0','code-1','code-2','code-3']);
-  assert.match(f.node('asset-scan-queue').innerHTML,/6 \/ 20/);
+  assert.match(f.node('asset-scan-progress').textContent,/6 \/ 20/);
   f.requests[0].resolve(lookupValue('code-0'));
   await flush();
   assert.equal(f.requests.length,5,'free slot must start the next lookup');
@@ -164,4 +165,24 @@ test('lookup timeout frees a slot and late results cannot overwrite the error',a
   f.node('asset-scan-dialog').emit('close');
   const results=await Promise.all(issued);
   assert.equal(results[0].status,'failure');
+});
+
+test('rapid unit scans wait their turn and all reach the borrow list',async()=>{
+  const f=scannerFixture();
+  f.scan.open('borrow');
+  const first=f.scan.resolve('U:1'),second=f.scan.resolve('U:2');
+  await flush();
+  assert.deepEqual(f.requests.map(request=>request.raw),['U:1']);
+  assert.equal(f.node('asset-scan-confirm').disabled,true);
+  for(let id=1;id<=2;id++){
+    f.requests[id-1].resolve({
+      parsed:{raw:'U:'+id,type:'unit'},item:{id:7,name:'设备',active:true,tracking:'unit'},
+      unit:{id,lifecycle:'active',health:'normal'}
+    });
+    await flush();
+  }
+  assert.equal((await first).status,'success');
+  assert.equal((await second).status,'success');
+  assert.match(f.node('asset-scan-progress').textContent,/已扫 2 件/);
+  assert.equal(f.node('asset-scan-confirm').disabled,false);
 });

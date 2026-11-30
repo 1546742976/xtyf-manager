@@ -75,6 +75,7 @@ module.exports=async function({page,api,post,campus,label}){
   const independent=await page.evaluate(()=>JSON.parse(localStorage.getItem('xtyf.asset.labels.v3')));
   assert.equal(independent.name_font,14);assert.equal(independent.spec_font,9);assert.equal(independent.auto_fit,false);
   assert.equal(independent.name_overflow,'truncate');assert.equal(independent.spec_overflow,'wrap');
+  await page.locator('#asset-label-advanced summary').first().click();
   await page.locator('#asset-label-recommend').click();await page.locator('#asset-label-download').waitFor();
   assert.equal(await page.locator('#asset-label-form [name=auto_fit]').isChecked(),true);
   // Restore a full-content label for the authenticated native-save regression.

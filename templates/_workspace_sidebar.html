@@ -32,7 +32,10 @@
     </div>
     <div class="ws-nav-group">
       <div class="ws-nav-caption">财务中心</div>
-      <a href="/funds/" class="ws-nav-link{% if page == 'funds' %} is-active{% endif %}"{% if page == 'funds' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-money"/></svg>资金台账{% if can_review_funds %}<span class="nav-badge" id="fundsPendingBadge" style="display:none">0</span>{% endif %}</a>
+      <div class="ws-funds-nav">
+        <a href="/funds/" class="ws-nav-link{% if page == 'funds' %} is-active{% endif %}"{% if page == 'funds' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-money"/></svg>资金台账</a>
+        {% if can_review_funds %}<a href="/funds/?review_status=pending" class="ws-nav-link ws-funds-pending" id="fundsPendingBadge" aria-label="待审核资金记录" title="查看待审核资金记录" hidden><span class="nav-badge">0</span></a>{% endif %}
+      </div>
       <a href="/invoices/" class="ws-nav-link{% if page == 'invoices' %} is-active{% endif %}"{% if page == 'invoices' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-invoice"/></svg>{{ '发票中心' if can_manage_invoices else '我的发票' }}</a>
     </div>
     <div class="ws-nav-group">

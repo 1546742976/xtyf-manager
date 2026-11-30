@@ -80,6 +80,15 @@ class TestPersonalReimbursement(unittest.TestCase):
         self.assertEqual(pending['applicant'], '同名申请人')
         self.assertEqual(pending['personal_status'], '未个人报销')
         self.assertEqual(pending['review_status'], '待审核')
+        pending_filter = '/funds/api/records?review_status=pending'
+        for client in (self.admin, self.reviewer):
+            all_rows = client.get('/funds/api/records').get_json()['data']
+            self.assertIn(created['id'], {row['id'] for row in all_rows})
+            queue = client.get(pending_filter).get_json()['data']
+            self.assertEqual(
+                len(queue), client.get('/funds/api/pending_review').get_json()['count'],
+            )
+            self.assertEqual(created['id'] in {row['id'] for row in queue}, client is self.reviewer)
         self.assertEqual(self.applicant.put(record_url, json={'version': 1, 'amount': '1.00'}).status_code, 403)
 
         initial_stats = self.other.get('/funds/api/stats').get_json()['data']
