@@ -273,9 +273,12 @@ class PasswordRecoveryTest(unittest.TestCase):
         self.assertTrue(login.json['ok'])
 
     def test_login_contains_recovery_flow(self):
-        page = self.anonymous.get('/login', follow_redirects=True)
+        login = self.anonymous.get('/login')
+        self.assertEqual(login.status_code, 200)
+        self.assertIn(b'href="/association/?form=reset"', login.data)
+        self.assertIn(b'href="/association/?form=signup"', login.data)
+        page = self.anonymous.get('/association/?form=reset')
         self.addCleanup(page.close)
-        self.assertEqual(page.status_code, 200)
         for element in (b'id="open-reset"', b'id="send-reset-code"', b'id="reset-form"'):
             self.assertIn(element, page.data)
 

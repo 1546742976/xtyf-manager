@@ -46,8 +46,9 @@ class TestAccountPreferences(unittest.TestCase):
                 self.assertIn('content="#0b0b0c"', text)
                 self.assertIn('theme.js', text)
         anonymous = app_module.app.test_client()
-        with anonymous.get('/login', follow_redirects=True) as page:
-            self.assertIn('id="signin"', page.get_data(as_text=True))
+        with anonymous.get('/login') as page:
+            self.assertIn('association-login.css', page.get_data(as_text=True))
+            self.assertIn('id="login-form"', page.get_data(as_text=True))
 
     def test_roles_can_only_save_their_own_theme(self):
         member_id = self.member.get('/api/account/profile').get_json()['profile']['id']

@@ -20,6 +20,7 @@
   {% if me %}<link rel="stylesheet" href="{{ url_for('static', filename='site-updates.css') }}">{% endif %}
   {% if page == 'account' %}<link rel="stylesheet" href="{{ url_for('static', filename='account-avatar.css') }}">{% endif %}
   {% if page == 'assets' %}<link rel="stylesheet" href="{{ url_for('static', filename='assets.css') }}">{% endif %}
+  {% if association_web and page == 'login' %}<link rel="stylesheet" href="{{ url_for('static', filename='association-login.css') }}">{% endif %}
 </head>
 <body class="{% if me %}ws-app{% endif %}">
   <a href="#main-content" class="ux-skip-link">跳至主内容</a>

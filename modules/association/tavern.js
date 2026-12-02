@@ -395,8 +395,16 @@ function mountHall(page, signal) {
       try { currentRole = (await guildRequest('me')).role; signedIn = true; }
       catch (problem) { if (problem.status !== 401) error.textContent = problem.message; }
     }
-    showPage();
+    if (signedIn && location.hash === '#arrive') await arrive();
+    else showPage();
     if (page.isConnected && signedIn) startGuildMusic();
+    const route = new URL(location.href);
+    const accountForm = route.searchParams.get('form');
+    if (!signedIn && integratedGuild && ['signup', 'reset'].includes(accountForm)) {
+      route.searchParams.delete('form');
+      history.replaceState(null, '', route);
+      page.querySelector('#open-' + accountForm).click();
+    }
   }
   initializeHall();
 }

@@ -13,7 +13,7 @@
 <nav class="task-type-tabs" aria-label="任务类型">
   <a class="btn{% if task_type != 'daily' %} active{% endif %}" href="{{ url_for('tasks', type='vehicle') }}"{% if task_type != 'daily' %} aria-current="page"{% endif %}>造车任务</a>
   <a class="btn{% if task_type == 'daily' %} active{% endif %}" href="{{ url_for('tasks', type='daily') }}"{% if task_type == 'daily' %} aria-current="page"{% endif %}>日常项目</a>
-  <a class="btn" href="{{ url_for('association.page') }}">冒险家协会</a>
+  {% if association_web %}<a class="btn" href="{{ url_for('association.page') }}">冒险家协会</a>{% endif %}
 </nav>
 <dialog id="task-create-panel" class="task-create-dialog" data-default-type="{{ task_type }}" aria-labelledby="task-create-title">
   <div class="task-create-heading"><div><p class="ux-eyebrow">TEAM / TASK</p><h2 id="task-create-title">新建任务</h2></div><button class="btn" type="button" data-task-create-close aria-label="关闭任务窗口">关闭</button></div>

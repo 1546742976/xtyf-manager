@@ -452,7 +452,7 @@ def login():
     if request.method == "GET":
         if current_user():
             return redirect(destination)
-        return redirect(url_for("association.page", next=destination))
+        return render_template("login.html", me=None, page="login", association_web=True)
     data = request.get_json(silent=True) or request.form
     return authenticate_login(data, allow_association=True)
 
@@ -516,7 +516,7 @@ def tasks():
     task_type = 'daily' if request.args.get('type') == 'daily' else 'vehicle'
     project_id = request.args.get('project', '')
     project_id = project_id if re.fullmatch(r'[1-9]\d{0,18}', project_id) else ''
-    return render_template("board.html", me=current_user(), page="tasks", role_names=ROLE_NAMES,
+    return render_template("board.html", me=current_user(), page="tasks", role_names=ROLE_NAMES, association_web=True,
                            statuses=STATUSES, priorities=PRIORITIES, task_type=task_type,
                            project_id=project_id if task_type == 'daily' else '')
 

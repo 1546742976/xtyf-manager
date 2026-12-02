@@ -1,0 +1,25 @@
+@font-face {
+  font-family: Tavern;
+  src: url("/association/assets/tavern-chinese.ttf") format("truetype");
+  font-display: swap;
+}
+html[data-page="login"] body {
+  background: #25180e url("/association/assets/tavern.webp") center / cover fixed !important;
+}
+.login-wrap { justify-content: flex-end; }
+html[data-page="login"] .login-card {
+  background: #351d14 url("/association/assets/register.webp") center / 100% 100% !important;
+  padding: clamp(92px, 8vw, 124px) clamp(26px, 4vw, 52px) 36px;
+  border-radius: 0 !important;
+  gap: 12px;
+  color: #ffe9bc;
+  font-family: Tavern, serif;
+}
+.login-card .login-mark { position: absolute; width: 30px; height: 30px; top: 14px; left: 16px; }
+.login-card { position: relative; }
+html[data-page="login"] .login-card :is(h1, label, .sub, .ux-eyebrow, .login-footer, .guild-actions a) { color: #ffe9bc; }
+html[data-page="login"] .login-card input { background: #241910; color: #ffe9bc; border-color: #ac874c; }
+html[data-page="login"] .login-card .btn.primary { background: #ebc98b; color: #352113; }
+.guild-actions { display: flex; justify-content: center; gap: 1.25rem; }
+.site-icp-footer { background: #21160f; }
+@media (max-width: 600px) { .login-wrap { justify-content: center; } }
