@@ -15,7 +15,7 @@ html[data-page="login"] .login-card {
   color: #ffe9bc;
   font-family: Tavern, serif;
 }
-.login-card .login-mark { position: absolute; width: 30px; height: 30px; top: 14px; left: 16px; }
+.login-card .login-mark { position: absolute; width: 48px; height: 48px; top: 14px; left: 16px; }
 .login-card { position: relative; }
 html[data-page="login"] .login-card :is(h1, label, .sub, .ux-eyebrow, .login-footer, .guild-actions a) { color: #ffe9bc; }
 html[data-page="login"] .login-card input { background: #241910; color: #ffe9bc; border-color: #ac874c; }
