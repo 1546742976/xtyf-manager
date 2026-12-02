@@ -101,7 +101,26 @@ async function assertSidebarUnreadBadge(page, url) {
   await page.setViewportSize({width:390,height:844});await page.evaluate(()=>{document.documentElement.style.fontSize='20px';});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(errors,[]);await browser.close();browser=null;
   const webkitPath=process.env.REVIEW_WEBKIT_PATH;let webkitAvailable=fs.existsSync(webkitPath||webkit.executablePath());
-  if(webkitAvailable){browser=await webkit.launch({headless:true,...(webkitPath?{executablePath:webkitPath}:{})});const p=await browser.newPage({...devices['iPhone 13']});await p.goto(base+'/login');await p.locator('[name=username]').fill('admin');await p.locator('[name=password]').fill('theme-demo-password');await p.locator('#login-form button[type=submit]').click();await p.waitForURL(base+'/');await p.goto(base+'/account');await p.locator('[data-palette-choice=xueli]').click();await p.waitForFunction(()=>document.documentElement.dataset.palette==='xueli'&&!document.querySelector('[data-theme-toggle]').disabled);await p.goto(base+'/');assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await p.screenshot({path:path.join(out,'webkit-iphone13-xueli.png'),fullPage:true});results.push({engine:'WebKit',device:'iPhone 13 emulation',passed:true});}
+  if(webkitAvailable){
+    browser=await webkit.launch({headless:true,...(webkitPath?{executablePath:webkitPath}:{})});
+    const p=await browser.newPage({...devices['iPhone 13']});
+    await p.goto(base+'/login');
+    await p.locator('[name=username]').fill('admin');
+    await p.locator('[name=password]').fill('theme-demo-password');
+    const [response]=await Promise.all([
+      p.waitForResponse(r=>r.url()===base+'/login' && r.request().method()==='POST'),
+      p.locator('#login-form button[type=submit]').tap(),
+    ]);
+    assert.equal(response.status(),200,'iPhone web login');
+    await p.waitForURL(base+'/',{waitUntil:'domcontentloaded'});
+    await p.goto(base+'/account');
+    await p.locator('[data-palette-choice=xueli]').tap();
+    await p.waitForFunction(()=>document.documentElement.dataset.palette==='xueli'&&!document.querySelector('[data-theme-toggle]').disabled);
+    await p.goto(base+'/');
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await p.screenshot({path:path.join(out,'webkit-iphone13-xueli.png'),fullPage:true});
+    results.push({engine:'WebKit',device:'iPhone 13 emulation',passed:true});
+  }
   fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({ok:true,results,webkitAvailable,realDevices:false},null,2));console.log('PALETTES_OK '+JSON.stringify({palettes:8,widths:6,results,realDevices:false}));
  }catch(e){console.error(e);console.error(log.slice(-2000));process.exitCode=1;}finally{if(browser)await browser.close();server.kill();}
 })();
