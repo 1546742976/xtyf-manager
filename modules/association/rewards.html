@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>奖赏兑换 · 巡天御风</title>
+  <link rel="stylesheet" href="tavern.css"><script defer src="guild.js"></script>
+</head>
+<body class="ledger">
+  <header><h1>奖赏兑换</h1><div class="bar-controls"><button id="music" type="button" aria-label="声音" aria-pressed="false">声音</button><a href="./">返回吧台</a></div></header>
+  <main><p id="notice" role="status"></p><div id="shop" hidden>
+    <section><h2>奖赏柜台</h2><p id="balance"></p><div id="catalogue"></div></section>
+    <section id="management" hidden><h2>奖赏管理</h2>
+      <form id="add-reward">
+        <label>物品名称<input name="title" maxlength="80" required></label>
+        <label>奖赏照片（JPG、PNG 或 WebP，最多 5 MB）<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+        <label>价格（铜币，上架后固定）<input name="price" type="number" min="1" max="1000000" required></label>
+        <label>库存数量（件）<input name="stock" type="number" min="0" step="1" value="1" required></label>
+        <button>上架奖赏</button>
+      </form>
+      <details id="settings"><summary>兑换邮件设置</summary>
+        <p id="mail-state"></p>
+        <form id="mail">
+          <label>管理员收件邮箱<input name="recipient" type="email" required></label>
+          <label>发件邮箱<input name="sender" type="email" required></label>
+          <label>SMTP 主机<input name="host" placeholder="smtp.example.com" required></label>
+          <label>加密方式<select name="mode"><option value="ssl">SSL/TLS</option><option value="starttls">STARTTLS</option></select></label>
+          <label>端口<input name="port" type="number" min="1" max="65535" value="465" required></label>
+          <label>SMTP 登录账号<input name="username" autocomplete="off" required></label>
+          <label>邮箱授权码<input name="password" type="password" autocomplete="new-password" required></label>
+          <button>保存邮件设置</button>
+        </form>
+      </details>
+    </section>
+    <section><h2>兑换记录</h2><button type="button" id="refresh">刷新记录</button><div id="history"></div></section>
+  </div></main>
+</body></html>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="#d6ae69" stroke-width=".95">
+  <defs>
+    <g id="leaf">
+      <path d="M3 18V7l4-4h11M5 15C4 8 11 5 16 6M7 8c1 4 5 4 6 2-2-2-4-2-6-2Z"/>
+      <path d="m4 3 1-2 1 2-1 2Z" fill="#e6c180" stroke="none"/>
+    </g>
+  </defs>
+  <use href="#leaf"/>
+  <use href="#leaf" transform="rotate(90 24 24)"/>
+  <use href="#leaf" transform="rotate(180 24 24)"/>
+  <use href="#leaf" transform="rotate(270 24 24)"/>
+</svg>

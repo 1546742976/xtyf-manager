@@ -35,7 +35,7 @@ class TestAccountPreferences(unittest.TestCase):
         self.assertIn('data-theme="dark"', self.login_member().get('/tasks').get_data(as_text=True))
         self.assertEqual(self.admin.get('/api/account/preferences').get_json()['theme'], 'light')
 
-    def test_server_renders_theme_in_all_shells_and_login_stays_light(self):
+    def test_server_renders_theme_in_all_shells_and_anonymous_login_uses_tavern(self):
         self.admin.post('/api/account/preferences', json={'theme': 'dark'})
         for url in ('/', '/tasks', '/manage', '/members', '/funds/', '/invoices/', '/account', '/discussions', '/admin/security'):
             with self.subTest(url=url):
@@ -46,7 +46,8 @@ class TestAccountPreferences(unittest.TestCase):
                 self.assertIn('content="#0b0b0c"', text)
                 self.assertIn('theme.js', text)
         anonymous = app_module.app.test_client()
-        self.assertIn('data-theme="light"', anonymous.get('/login').get_data(as_text=True))
+        with anonymous.get('/login', follow_redirects=True) as page:
+            self.assertIn('id="signin"', page.get_data(as_text=True))
 
     def test_roles_can_only_save_their_own_theme(self):
         member_id = self.member.get('/api/account/profile').get_json()['profile']['id']

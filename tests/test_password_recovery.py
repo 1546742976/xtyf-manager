@@ -261,11 +261,22 @@ class PasswordRecoveryTest(unittest.TestCase):
         self.assertEqual(self.confirm(code, self.password).status_code, 400)
         self.assertEqual(self.confirm(code).status_code, 200)
 
+    def test_unified_form_resets_manager_password(self):
+        requested = self.anonymous.post('/association/api/password-reset/code', json={'student': self.username})
+        self.assertEqual(requested.status_code, 202)
+        password = 'new-test-password'
+        result = self.anonymous.post('/association/api/password-reset', json={
+            'student': self.username, 'code': self.code(), 'password': password})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json['name'], self.username)
+        login = self.anonymous.post('/login', json={'username': self.username, 'password': password})
+        self.assertTrue(login.json['ok'])
+
     def test_login_contains_recovery_flow(self):
-        page = self.anonymous.get('/login')
+        page = self.anonymous.get('/login', follow_redirects=True)
+        self.addCleanup(page.close)
         self.assertEqual(page.status_code, 200)
-        for element in (b'id="open-recovery"', b'id="recovery-request-form"',
-                        b'id="recovery-confirm-form"'):
+        for element in (b'id="open-reset"', b'id="send-reset-code"', b'id="reset-form"'):
             self.assertIn(element, page.data)
 
 

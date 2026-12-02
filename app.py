@@ -197,6 +197,7 @@ def favicon():
 
 
 # ---- 注册子模块蓝图（三个系统共用同一登录会话与页面风格）----
+from modules.association import manager_bridge as association
 from modules.assets import bp as assets_bp, migrate_assets
 
 app.register_blueprint(assets_bp)
@@ -451,12 +452,12 @@ def login():
     if request.method == "GET":
         if current_user():
             return redirect(destination)
-        return render_template("login.html", me=None, page="login", role_names=ROLE_NAMES)
+        return redirect(url_for("association.page", next=destination))
     data = request.get_json(silent=True) or request.form
-    return authenticate_login(data)
+    return authenticate_login(data, allow_association=True)
 
 
-def authenticate_login(data):
+def authenticate_login(data, *, allow_association=False):
     """One credential/rate-limit/session path for the website and native apps."""
     username = data.get("username") or ""
     password = data.get("password", "")
@@ -474,6 +475,12 @@ def authenticate_login(data):
     row = db.execute(
         "SELECT * FROM members WHERE username = ? AND is_active = 1 AND deleted_at IS NULL", (username,)
     ).fetchone()
+    if allow_association and row is None and valid_password(password) and not association.manager_name(username):
+        result = association.login_local(username, password)
+        if result:
+            db.execute("DELETE FROM login_attempts WHERE attempt_key=?", (keys[0],))
+            db.commit()
+            return jsonify(**result, redirect="/association/")
     if not valid_password(password) or row is None or not check_password_hash(row["password_hash"], password):
         locked = _failed_login(db, keys, now)
         if locked:
@@ -491,6 +498,7 @@ def authenticate_login(data):
 
 @app.route("/logout", methods=["POST"])
 def logout():
+    association.revoke_local_session()
     session.clear()
     return redirect(url_for("login"))
 
@@ -729,6 +737,7 @@ def export_csv():
 
 
 # ---- 模块导入即初始化（幂等）：gunicorn 启动时自动完成建表与兜底账号 ----
+association.install(app)
 app.register_blueprint(create_client_blueprint(authenticate_login, STATUSES, PRIORITIES))
 app.register_blueprint(client_updates_bp)
 app.register_blueprint(site_updates_bp)
@@ -736,6 +745,7 @@ init_db()
 
 # ---- 本地调试入口（线上由 systemd 调用 gunicorn，不会走到这里）----
 if __name__ == "__main__":
+    association.start_mail_worker(app)
     start_invoice_worker()
     start_supplier_refresh_worker()
-    app.run(host="0.0.0.0", port=PORT)
+    app.run(host=os.environ.get("MANAGER_BIND_HOST", "0.0.0.0"), port=PORT)

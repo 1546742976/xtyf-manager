@@ -1,0 +1,1 @@
+"""Adventurers Association integration."""

@@ -50,8 +50,9 @@ def _consume_source_limit(db, now):
 
 
 @bp.post("/api/password-recovery/request")
-def request_reset():
-    body = request.get_json(silent=True) or {}
+def request_reset(body=None):
+    if body is None:
+        body = request.get_json(silent=True) or {}
     username = body.get("username")
     username = username.strip() if isinstance(username, str) else ""
     now = epoch_now()
@@ -100,8 +101,9 @@ def request_reset():
 
 
 @bp.post("/api/password-recovery/confirm")
-def confirm_reset():
-    body = request.get_json(silent=True) or {}
+def confirm_reset(body=None):
+    if body is None:
+        body = request.get_json(silent=True) or {}
     username = body.get("username")
     code = body.get("code")
     password = body.get("new_password")
