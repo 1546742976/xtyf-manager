@@ -1,5 +1,6 @@
 """Normalize common passive-component specs for suggestions and stock totals."""
 import json
+import hashlib
 import re
 import unicodedata
 from decimal import Decimal
@@ -132,6 +133,16 @@ def item_spec(item, products):
     return specs[0] if all(spec == specs[0] for spec in specs) else None
 
 
+def _group_identity(key):
+    def canonical(value):
+        if isinstance(value, Decimal):
+            return format(value.normalize(), "f")
+        if isinstance(value, tuple):
+            return [canonical(part) for part in value]
+        return value
+    return hashlib.sha256(json.dumps(canonical(key), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:20]
+
+
 def specification_groups(items, products):
     groups = {}
     for item in items:
@@ -142,7 +153,9 @@ def specification_groups(items, products):
         complete = spec and all(value is not None and value != "" for value in spec[1][:3])
         key = (spec[:2], unit) if complete else (item["id"],)
         name = spec[2] if spec else item["specification"] or item["name"]
-        group = groups.setdefault(key, {"label": name, "unit": unit, "available": 0, "items": []})
+        group = groups.setdefault(key, {"id": _group_identity(key), "label": name, "unit": unit, "available": 0, "items": []})
         group["available"] += item["available"]
         group["items"].append({k: item[k] for k in ("id", "name", "specification", "available")})
+    for group in groups.values():
+        group["model_count"] = len(group["items"])
     return sorted(groups.values(), key=lambda group: group["label"].casefold())

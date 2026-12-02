@@ -1,5 +1,6 @@
 """Quantity inventory in the application's existing database; no client-side stock."""
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -651,6 +652,51 @@ def totals(db):
             db.rollback()
 
 
+def inventory_columns(results, specs, args):
+    """Apply column filters and stable, typed sorting to the full result set."""
+    def contains(value, key):
+        return normalized(args.get(key, "")).casefold() in normalized(value).casefold()
+
+    def number(key):
+        value = args.get(key, "")
+        return int(value) if value.isascii() and value.isdigit() and len(value) <= 18 else None
+
+    def stock(item):
+        if item["tracking"] == "status":
+            return None
+        return item["total"] if item["kind"] == "returnable" else item["available"]
+
+    def between(value, prefix):
+        lower, upper = number(prefix + "_min"), number(prefix + "_max")
+        if lower is None and upper is None:
+            return True
+        return value is not None and (lower is None or value >= lower) and (upper is None or value <= upper)
+
+    if specs:
+        results = [g for g in results if contains(g["label"], "f_label")
+                   and between(g["model_count"], "f_models") and between(g["available"], "f_stock")]
+        keys = {"label": lambda g: g["label"].casefold(), "models": lambda g: g["model_count"],
+                "stock": lambda g: g["available"]}
+    else:
+        mode = args.get("f_mode", "")
+        active = args.get("f_active", "")
+        results = [i for i in results if contains(i["name"], "f_name")
+                   and contains(i["specification"], "f_spec") and contains(i["category"], "f_category")
+                   and (not mode or i["tracking"] == mode)
+                   and (active not in ("0", "1") or i["active"] == int(active))
+                   and between(stock(i), "f_stock")]
+        keys = {key: (lambda i, field=key: i[field].casefold()) for key in ("name", "specification", "category", "tracking")}
+        keys.update(stock=stock)
+        for key in ("available", "total", "borrowed", "consumed"):
+            keys[key] = lambda i, field=key: None if i["tracking"] == "status" else i[field]
+    key = keys.get(args.get("sort"))
+    if key:
+        present = [value for value in results if key(value) is not None]
+        absent = [value for value in results if key(value) is None]
+        results = sorted(present, key=key, reverse=args.get("direction") == "desc") + absent
+    return results
+
+
 @bp.get("/api/assets/items")
 @login_required
 def items():
@@ -667,6 +713,8 @@ def items():
             for key in summary:
                 summary[key] += stock.get(key, 0)
     values = []
+    matching_ids = set()
+    spec_code = query[2:] if view == "specs" and re.fullmatch(r"s:[0-9a-f]{20}", query) else None
     campuses = [dict(r) for r in db.execute("SELECT * FROM asset_campuses WHERE active=1 ORDER BY name,id")]
     for r in db.execute("SELECT * FROM asset_items ORDER BY name,specification,id"):
         item = dict(r)
@@ -678,7 +726,10 @@ def items():
                               spec[2] if spec else ""))
             extra = normalized(extra).casefold().replace(" · ", " ")
             if query not in local and normalized(query).casefold() not in extra:
-                continue
+                if view != "specs":
+                    continue
+            else:
+                matching_ids.add(item["id"])
         if category and category != item["category"]:
             continue
         if request.args.get("uncategorized") == "1" and item["category"]:
@@ -711,6 +762,10 @@ def items():
         if needs_attention(item):
             summary["attention"] += 1
     specs = specification_groups(values, products) if view == "specs" else None
+    if specs is not None and query:
+        # A matching model identifies its entire specification in this campus/category scope.
+        specs = [group for group in specs if (group["id"] == spec_code if spec_code else
+                 any(item["id"] in matching_ids for item in group["items"]))]
     if view == "equipment":
         values = [item for item in values if item["kind"] == "returnable"]
     elif view == "quantity":
@@ -719,7 +774,7 @@ def items():
         values = [item for item in values if item["kind"] == "consumable" and item["tracking"] == "status"]
     elif view == "attention":
         values = [item for item in values if needs_attention(item)]
-    results = specs if specs is not None else values
+    results = inventory_columns(specs if specs is not None else values, specs is not None, request.args)
     page_number, per_page = paginated(len(results))
     visible = results[(page_number-1)*per_page:page_number*per_page]
     return jsonify(ok=True, **({"groups": visible} if specs is not None else {"items": visible}),

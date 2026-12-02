@@ -189,6 +189,49 @@ class LabelApiTests(unittest.TestCase):
         self.assertEqual(wrong.status_code, 409)
         self.assertIsNone(self.member.post("/api/assets/scan/resolve", json={"raw": f"M:{item}"}).get_json()["unit"])
 
+    def test_specification_totals_sort_filters_and_distinct_pdf(self):
+        import pdfplumber
+        created = []
+        for name, resistance, quantity in (("表头回归电阻甲", "10kΩ", 7),
+                                           ("表头回归电阻乙", "10kΩ", 12),
+                                           ("表头回归电阻丙", "2kΩ", 5)):
+            item = self.save("items", dict(name=name, specification=f"0603 {resistance} ±1% 0.1W 厚膜",
+                                           kind="consumable", consumable_mode="quantity", unit="个"))
+            self.post(self.admin, "/api/assets/operations", dict(action="receive", item_id=item,
+                      campus_id=self.campus, quantity=quantity, reason="规格测试"))
+            created.append(item)
+
+        def inventory(**params):
+            response = self.member.get("/api/assets/items", query_string=params)
+            self.assertEqual(response.status_code, 200)
+            return response.get_json()
+
+        args = dict(q="表头回归电阻", view="specs", sort="stock", direction="desc")
+        groups = inventory(**args)["groups"]
+        self.assertEqual([g["available"] for g in groups], [19, 5])
+        self.assertEqual([g["model_count"] for g in groups], [2, 1])
+        self.assertEqual({i["id"] for i in groups[0]["items"]}, set(created[:2]))
+        self.assertEqual(inventory(**{**args, "direction": "asc"})["groups"][0]["available"], 5)
+        self.assertEqual(inventory(**args, f_stock_min="10", f_models_min="2")["total"], 1)
+        self.assertEqual(inventory(**{**args, "q": "表头回归电阻甲"})["groups"][0]["available"], 19)
+        detail = inventory(q="表头回归电阻", sort="available", direction="desc", f_stock_min="6")
+        self.assertEqual([i["available"] for i in detail["items"]], [12, 7])
+        self.assertEqual(inventory(view="specs", q="S:" + groups[0]["id"].upper())["groups"][0]["id"], groups[0]["id"])
+
+        ids = ",".join(g["id"] for g in groups)
+        response = self.member.get("/api/assets/labels.pdf", query_string=dict(
+            kind="spec", ids=ids + "," + groups[0]["id"], width=150, height=90, show_qr="false", show_barcode="false"))
+        self.assertEqual(response.status_code, 200)
+        with pdfplumber.open(BytesIO(response.data)) as pdf:
+            self.assertEqual(len(pdf.pages), 2)
+            for page, group in zip(pdf.pages, groups):
+                self.assertIn("S:" + group["id"].upper(), page.extract_text())
+                self.assertNotIn("M:", page.extract_text())
+        rejected = self.member.post("/api/assets/scan/resolve", json={"raw": "S:" + groups[0]["id"].upper()})
+        self.assertGreaterEqual(rejected.status_code, 400)
+        invalid = self.member.get("/api/assets/labels.pdf", query_string=dict(kind="spec", ids="0"*20))
+        self.assertGreaterEqual(invalid.status_code, 400)
+
     def test_a4_uses_measured_gaps_and_first_sheet_slot_for_copies(self):
         from urllib.parse import urlencode
         import pdfplumber

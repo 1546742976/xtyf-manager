@@ -69,6 +69,8 @@ def parse_label(raw):
     if not isinstance(raw, str) or not raw.strip() or len(raw) > 4096:
         raise Invalid("标签内容为空或超过 4096 字符")
     raw = raw.strip()
+    if re.fullmatch(r"S:[0-9A-Fa-f]{20}", raw, re.I):
+        raise Invalid("这是规格查询标签，请在库存规格汇总中查询；不能用于具体型号或单件登记")
     numbered = re.fullmatch(r"M:([1-9][0-9]{0,17})/U:([1-9][0-9]{0,17})", raw)
     if numbered:
         return {"type": "unit", "id": int(numbered[2]), "item_id": int(numbered[1]), "raw": raw}

@@ -20,6 +20,11 @@ async function main(){
   const ids=[];
   for(let i=1;i<=25;i++)ids.push((await post('/api/assets/catalog/items',{request_id:crypto.randomUUID(),name:'分页合成 '+String(i).padStart(2,'0'),specification:'合成规格',unit:'个',kind:'consumable',consumable_mode:'quantity',
     inventory:{campus_id:campus,quantity:1,version:0,reason:'合成库存'}})).id);
+  for(const [name,resistance,quantity] of [['甲','10kΩ',7],['乙','10kΩ',12],['丙','2kΩ',5]]){
+    await post('/api/assets/catalog/items',{request_id:crypto.randomUUID(),name:'表头回归电阻'+name,
+      specification:'0603 '+resistance+' ±1% 0.1W 厚膜',unit:'个',kind:'consumable',consumable_mode:'quantity',
+      inventory:{campus_id:campus,quantity,version:0,reason:'表头回归库存'}});
+  }
   const device=(await post('/api/assets/catalog/items',{request_id:crypto.randomUUID(),name:'展开测试设备',kind:'returnable',unit:'台'})).id;
   await post('/api/assets/units/receive',{request_id:crypto.randomUUID(),item_id:device,campus_id:campus,quantity:2,reason:'合成单件'});
   async function ready(ui){await ui.locator('#asset-content[aria-busy=false]').waitFor();assert.equal(await ui.locator('#asset-status[data-state=error]').count(),0);}
@@ -202,6 +207,46 @@ async function main(){
     await ui.locator('#asset-bulk-toggle').click();await ready(ui);
     passed.push(label+': cross-page/search selection, atomic category write, unclassified filter, 20/50/100 and page jump');
   }
+  async function checkSpecColumns(ui,label){
+    await ui.locator('#asset-filter-reset').click();await ready(ui);
+    await query(ui,'表头回归电阻');
+    const itemSort=ui.getByLabel('库存概况排序');
+    await itemSort.selectOption('available:desc');await ready(ui);
+    assert.match(await ui.locator('.asset-list-row h2').first().innerText(),/乙/);
+    await ui.locator('#asset-list-display').selectOption('specs');await ready(ui);
+    const groups=ui.locator('.asset-spec-group');
+    assert.equal(await groups.count(),2);
+    await ui.getByLabel('在库合计排序').selectOption('stock:desc');await ready(ui);
+    assert.match(await groups.first().locator('.asset-count').innerText(),/19/);
+    await ui.getByLabel('在库合计排序').selectOption('stock:asc');await ready(ui);
+    assert.match(await groups.first().locator('.asset-count').innerText(),/5/);
+    const column=ui.locator('.asset-column-control').filter({has:ui.getByLabel('在库合计排序')});
+    await column.locator('summary').click();
+    await column.getByLabel('最小库存').fill('10');
+    await column.getByRole('button',{name:'应用',exact:true}).click();await ready(ui);
+    assert.equal(await groups.count(),1);
+    await column.locator('summary').click();
+    await column.getByRole('button',{name:'清除',exact:true}).click();await ready(ui);
+    assert.equal(await groups.count(),2);
+    await ui.locator('#asset-bulk-toggle').click();await ready(ui);
+    const checkboxes=ui.locator('[data-category-item]');
+    await checkboxes.first().check();await checkboxes.nth(1).check();
+    await ui.locator('#asset-category-selection').filter({hasText:'已选 2 / 100 种规格'}).waitFor();
+    assert.equal(await ui.locator('[data-action=category-assign]').isVisible(),false);
+    const ids=await checkboxes.evaluateAll(inputs=>inputs.map(input=>input.dataset.categoryItem));
+    labelResponse=null;await ui.locator('[data-action=bulk-print-labels]').click();
+    await ui.locator('#asset-label-download').waitFor({state:'visible'});
+    assert(labelResponse);
+    const params=new URL(labelResponse.url).searchParams;
+    assert.equal(params.get('kind'),'spec');
+    assert.deepEqual(params.get('ids').split(',').sort(),ids.sort());
+    await ui.locator('#asset-label-close').click();
+    await ui.locator('[data-action=category-clear]').click();
+    await ui.locator('#asset-list-display').selectOption('items');await ready(ui);
+    assert.equal(await itemSort.inputValue(),'available:desc');
+    await ui.locator('#asset-filter-reset').click();await ready(ui);
+    passed.push(label+': inventory header sort, aggregated stock filter, independent spec selection and PDF');
+  }
   async function checkDuplicate(ui,label){
     await ui.locator('#asset-create').click();await ui.locator('#asset-add-manual').click();
     await ui.locator('#asset-form [name=name]').fill('分页合成 01');await ui.locator('#asset-form [name=specification]').fill('合成规格');
@@ -219,7 +264,7 @@ async function main(){
   const engines=[['chromium',chromium,{viewport:{width:1280,height:900}}],['webkit',webkit,devices['iPhone 13']]];
   for(const [label,engine,options] of engines){
     engineName=label;browser=await engine.launch();const context=await browser.newContext({...options,storageState:await api.storageState()});page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));
-    captureLabels();await page.goto(base+'/assets');await ready(page);await checkReturnToList(page,label);await checkInlineUnits(page,label);await checkCategories(page,label);await checkBulkPdf(page,label);
+    captureLabels();await page.goto(base+'/assets');await ready(page);await checkReturnToList(page,label);await checkSpecColumns(page,label);await checkInlineUnits(page,label);await checkCategories(page,label);await checkBulkPdf(page,label);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'inventory and pager stay inside viewport');
     await page.locator('[data-asset-pager=items]').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(output,label+'.png')});
     // Isolate duplicate creation from the 25-row pagination fixture.

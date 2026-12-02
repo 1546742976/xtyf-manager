@@ -126,7 +126,7 @@
       const geometry=Layout.compute(opts.width,opts.height,opts.layout,opts);
       $('asset-label-layout-info').textContent=Layout.warnings(geometry).join('；');
       const path='/api/assets/labels.pdf?'+new URLSearchParams({
-        ids:records.map(record=>record.id).join(','),kind:records[0].item_id?'unit':'item',...opts,...job
+        ids:records.map(record=>record.id).join(','),kind:labelKind,...opts,...job
       });
       let content;
       if(window.XTYF){
@@ -208,11 +208,13 @@
   $('asset-label-close').onclick=()=>$('asset-label-dialog').close();
   $('asset-label-dialog').addEventListener('close',()=>{if(!$('asset-label-dialog').open)clear();});window.addEventListener('pagehide',clear);
   restore();syncControls();
-  function open(values){
+  let labelKind='item';
+  function open(values,kind){
     records=values;
+    labelKind=kind||(records[0].item_id?'unit':'item');
     const unit=!!records[0].item_id;
     const name=records.length===1&&(records[0].name||records[0].item_name);
-    $('asset-label-summary').textContent=(name?name+' · ':'')+(unit?(records.length===1?'U:'+records[0].id:`${values.length} 件实物`):`${values.length} 种物料`);
+    $('asset-label-summary').textContent=(name?name+' · ':'')+(unit?(records.length===1?'U:'+records[0].id:`${values.length} 件实物`):`${values.length} 种${labelKind==='spec'?'规格':'物料'}`);
     form.elements.copies.max=Math.floor(100/records.length);
     customSize=false;setValues({copies:1,start_slot:1});
     $('asset-label-advanced').open=$('asset-label-sheet-settings').open=false;

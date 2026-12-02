@@ -319,6 +319,18 @@
     }
   }
   function resolve(raw){
+    if(/^S:[0-9a-f]{20}$/i.test(raw)){
+      if(!['general','search'].includes(task)){
+        const message='规格标签仅用于库存查询，请扫描具体型号或单件标签。';
+        status(message);feedback('error','不能用于登记',message,true);
+        return {status:'failure',message};
+      }
+      clearResult();
+      const path='/assets?type=specs&q='+encodeURIComponent(raw.toUpperCase());
+      preview.innerHTML='<section class="asset-scan-result-card"><h3>已识别规格标签</h3><p>规格包含的全部型号及库存可在汇总列表中查看。</p><a class="btn primary" href="'+esc(path)+'">查看规格库存</a></section>';
+      status('已识别规格标签，点击查看库存。');feedback('success','规格标签','点击查看库存',true);
+      return {status:'success',continuous:false};
+    }
     if(task==='receive')return collectReceipt(raw);
     if(!canQueueUnits())return resolveOne(raw);
     if(unitPending>=20){

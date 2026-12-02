@@ -20,6 +20,7 @@ async function api(page,url,data,method='POST') {
       server.once('exit',code=>{clearTimeout(timer);reject(new Error('server exit '+code));});
     });
     browser=await chromium.launch({headless:true});
+    // Keep request interception under Playwright's control. The PWA suite covers the service worker.
     const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'}), page=await context.newPage();
     page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push(error.message));
@@ -41,7 +42,9 @@ async function api(page,url,data,method='POST') {
     await page.unroute('**/api/password');await page.locator('#account-password-form button').click();await page.waitForURL(base+'/');
     checks.push('login network failure and password-save rejection retain inputs and recover');
     assert.equal((await api(page,'/api/admin/permissions/1',{permissions:['funds.review','invoices.manage']})).status,409);
-    const task=(await api(page,'/api/task',{title:'按钮失败测试任务'})).body;
+    const createdTask=await api(page,'/api/task',{title:'按钮失败测试任务'});
+    assert.equal(createdTask.status,200,JSON.stringify(createdTask.body));
+    const task=createdTask.body;
 
     await page.goto(base+'/tasks');await page.locator('#new-task-toggle').click();await page.locator('#create-form [name=title]').fill('保留任务输入');
     let release,calls=0;const held=new Promise(resolve=>release=resolve);
@@ -52,10 +55,22 @@ async function api(page,url,data,method='POST') {
     await page.locator('#create-form .form-message').filter({hasText:'模拟创建失败'}).waitFor();
     assert.equal(await page.locator('#create-form [name=title]').inputValue(),'保留任务输入');await idle('#create-form button[type=submit]');
     await page.unroute('**/api/task');checks.push('duplicate task submit sends one request; failure restores controls and draft');
-    await reject(`**/api/task/${task.id}/delete`);
-    await page.goto(base+'/manage');
-    await page.locator(`[data-delete-task="${task.id}"]`).click();await idle(`[data-delete-task="${task.id}"]`);
-    assert.ok((await api(page,'/api/data')).body.tasks.some(t=>t.id===task.id));await page.unroute(`**/api/task/${task.id}/delete`);
+    const deleteTaskRoute=`**/api/task/${task.id}/delete`;
+    const deleteTaskButton=`[data-delete-task="${task.id}"]`;
+    await reject(deleteTaskRoute);
+    const [taskList]=await Promise.all([
+      page.waitForResponse(response=>response.url()===base+'/api/data' && response.frame().url()===base+'/manage'),
+      page.goto(base+'/manage'),
+    ]);
+    assert.equal(taskList.status(),200);
+    assert.ok((await taskList.json()).tasks.some(t=>t.id===task.id),'management task list includes the fixture');
+    const [deleteResponse]=await Promise.all([
+      page.waitForResponse(base+`/api/task/${task.id}/delete`),
+      page.locator(deleteTaskButton).click(),
+    ]);
+    assert.equal(deleteResponse.status(),500);
+    await idle(deleteTaskButton);
+    assert.ok((await api(page,'/api/data')).body.tasks.some(t=>t.id===task.id));await page.unroute(deleteTaskRoute);
     await page.locator(`[data-edit-task="${task.id}"]`).click();
     await page.locator('#task-form [name=title]').fill('冲突时保留标题');
     await reject(`**/api/task/${task.id}`,409);await page.locator('#task-form button[type=submit]').click();

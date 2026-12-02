@@ -7,10 +7,12 @@ from io import BytesIO
 from math import floor, isfinite
 import json
 from pathlib import Path
+import re
 
 from flask import Blueprint, request, send_file, jsonify, abort
 from common import BASE_DIR, get_db, login_required
 from modules.assets import Invalid, row
+from modules.asset_specs import specification_groups, supplier_data
 
 bp = Blueprint("asset_labels", __name__)
 
@@ -297,11 +299,13 @@ def build_labels_pdf(records, w, h, paper="thermal", layout="auto", font=11, fon
 def labels():
     try:
         ids = request.args.get("ids", "").split(",")
-        if not 1 <= len(ids) <= 100 or any(not x.isascii() or not x.isdigit() or int(x) < 1 for x in ids):
-            raise Invalid("请选择 1 至 100 张标签")
         kind = request.args.get("kind", "unit")
-        if kind not in ("unit", "item"):
+        if kind not in ("unit", "item", "spec"):
             raise Invalid("标签类型无效")
+        valid_id = (lambda x: bool(re.fullmatch(r"[0-9a-f]{20}", x))) if kind == "spec" else (
+            lambda x: x.isascii() and x.isdigit() and len(x) <= 18 and int(x) >= 1)
+        if not 1 <= len(ids) <= 100 or not all(valid_id(x) for x in ids):
+            raise Invalid("请选择 1 至 100 张标签")
         try:
             w = float(request.args.get("width", "50"))
             h = float(request.args.get("height", "30"))
@@ -332,15 +336,24 @@ def labels():
         label_geometry(w, h, layout)
         db = get_db()
         records = []
-        for identity in dict.fromkeys(map(int, ids)):
-            unit = row(db, "asset_units", identity) if kind == "unit" else None
-            item = row(db, "asset_items", unit["item_id"] if unit else identity)
-            records.append((
-                f"M:{item['id']}/U:{identity}" if unit else f"M:{identity}",
-                item["name"],
-                unit["serial"] if unit else "",
-                item["specification"],
-            ))
+        if kind == "spec":
+            items = [dict(record, available=0) for record in db.execute("SELECT * FROM asset_items ORDER BY name,specification,id")]
+            groups = {group["id"]: group for group in specification_groups(items, supplier_data(db))}
+            for identity in dict.fromkeys(ids):
+                group = groups.get(identity)
+                if group is None:
+                    raise Invalid("规格已变更或不存在，请刷新库存后重新选择")
+                records.append((f"S:{identity.upper()}", group["label"], "", group["unit"]))
+        else:
+            for identity in dict.fromkeys(map(int, ids)):
+                unit = row(db, "asset_units", identity) if kind == "unit" else None
+                item = row(db, "asset_items", unit["item_id"] if unit else identity)
+                records.append((
+                    f"M:{item['id']}/U:{identity}" if unit else f"M:{identity}",
+                    item["name"],
+                    unit["serial"] if unit else "",
+                    item["specification"],
+                ))
         output = build_labels_pdf(records, w, h, paper, layout, font, font_width, **settings)
         response = send_file(output, mimetype="application/pdf", as_attachment=True, download_name="asset-labels.pdf")
         response.headers["Cache-Control"] = "private, no-store"
