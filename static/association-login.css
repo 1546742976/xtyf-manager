@@ -176,6 +176,8 @@ html[data-page="login"][data-portal="association"] {
   --muted: #cbb186;
   --control-border: #b99760;
   --primary: #e8c88a;
+  --primary-dark: #c99d56;
+  --on-primary: #1f1106;
   --focus-color: #e8c88a;
 }
 
@@ -189,11 +191,21 @@ html[data-page="login"][data-portal="association"] .login-card {
     inset 0 0 0 1px rgba(240, 211, 148, .22),
     0 20px 55px rgba(0, 0, 0, .62) !important;
   color: #ffe8bf;
-  font-family: "Cloister Black", Tavern, "SimSun", serif;
+  font-family: "Tavern", "Noto Serif SC", "Songti SC", "SimSun", serif;
 }
 
 html[data-page="login"][data-portal="association"] .login-card :is(h1, h2, label, .sub, .ux-eyebrow, .login-footer, .dev-bypass-note) {
   color: #ffe8bf;
+}
+
+html[data-page="login"][data-portal="association"] .login-card :is(.ux-eyebrow, .sub, .login-footer, .dev-bypass-note, input, button) {
+  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+html[data-page="login"][data-portal="association"] .login-card .ux-eyebrow {
+  font-weight: 600;
+  letter-spacing: .16em;
+  color: #e6c68b;
 }
 
 html[data-page="login"][data-portal="association"] .login-card h1,
@@ -250,13 +262,20 @@ html[data-page="login"][data-portal="association"] .login-card .login-password-t
 
 html[data-page="login"][data-portal="association"] .login-card .btn.primary {
   position: relative;
-  border: 3px double #5c3817;
-  border-radius: 3px;
-  background: linear-gradient(115deg, #b18343, #e8c88a 40%, #cba05f 74%, #b38a4a);
-  color: #29170b;
+  border: 3px double #5c3817 !important;
+  border-radius: 3px !important;
+  background: linear-gradient(115deg, #b88a48, #efd396 42%, #d3a968 76%, #b88a48) !important;
+  color: #1f1106 !important;
   font-weight: 700;
   letter-spacing: .1em;
-  box-shadow: inset 0 0 0 1px #f1d59a, 0 3px 6px rgba(14, 7, 4, .75);
+  text-shadow: 0 1px 0 rgba(255, 245, 220, .45);
+  box-shadow: inset 0 0 0 1px #f6dea8, 0 3px 6px rgba(14, 7, 4, .75);
+}
+
+html[data-page="login"][data-portal="association"] .login-card .btn.primary:hover:not(:disabled) {
+  background: linear-gradient(115deg, #c69853, #f6dca3 42%, #dfb675 76%, #c69853) !important;
+  border-color: #6b431c !important;
+  color: #1a0d04 !important;
 }
 
 html[data-page="login"][data-portal="association"] .login-card .btn.primary::before,
@@ -268,8 +287,8 @@ html[data-page="login"][data-portal="association"] .login-card .btn.primary::aft
   height: 4px;
   margin-top: -2px;
   border-radius: 50%;
-  background: #9c763a;
-  box-shadow: inset 0 1px #ffe2a4, 0 1px #624418;
+  background: #8a642c;
+  box-shadow: inset 0 1px #ffe2a4, 0 1px #543813;
 }
 
 html[data-page="login"][data-portal="association"] .login-card .btn.primary::before { left: 10px; }
@@ -277,19 +296,19 @@ html[data-page="login"][data-portal="association"] .login-card .btn.primary::aft
 
 html[data-page="login"][data-portal="association"] .login-card .btn.ghost,
 html[data-page="login"][data-portal="association"] .login-card .btn:not(.primary) {
-  border: 3px double #ba9962;
-  border-radius: 3px;
-  background: #302118;
-  color: #ffe8bf;
+  border: 3px double #ba9962 !important;
+  border-radius: 3px !important;
+  background: #302118 !important;
+  color: #ffe8bf !important;
 }
 
 html[data-page="login"][data-portal="association"] .login-card .btn:hover {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
 }
 
 html[data-page="login"][data-portal="association"] .portal-switch {
   border-radius: 4px;
-  background: rgba(17, 10, 6, .82);
+  background: rgba(17, 10, 6, .88);
   border: 2px solid #9e7d4b;
 }
 
@@ -299,7 +318,14 @@ html[data-page="login"][data-portal="association"] .portal-tab {
 }
 
 html[data-page="login"][data-portal="association"] .portal-tab {
-  color: #e4c99d;
+  color: #f3ddb4 !important;
+  font-weight: 600;
+}
+
+html[data-page="login"][data-portal="association"] .portal-tab.is-active {
+  color: #1f1106 !important;
+  font-weight: 700;
+  text-shadow: 0 1px 0 rgba(255, 244, 214, .45);
 }
 
 html[data-page="login"][data-portal="association"] .site-icp-footer {

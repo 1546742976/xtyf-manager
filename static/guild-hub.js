@@ -324,13 +324,19 @@
       const detailText = Object.entries(item.details || {})
         .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`)
         .join('；');
+      const cell = (label, text, kind) => {
+        const td = el('td', '', text);
+        td.dataset.label = label;
+        if (kind) td.dataset.cell = kind;
+        return td;
+      };
       tr.append(
-        el('td', '', formatTime(item.created_at)),
-        el('td', '', CATEGORY_LABELS[item.category] || item.category),
-        el('td', '', item.actor_name || '—'),
-        el('td', '', item.action),
-        el('td', '', item.target || '—'),
-        el('td', '', detailText || '—'),
+        cell('时间', formatTime(item.created_at)),
+        cell('分类', CATEGORY_LABELS[item.category] || item.category),
+        cell('操作人', item.actor_name || '—'),
+        cell('动作', item.action),
+        cell('目标', item.target || '—'),
+        cell('详情', detailText || '—', 'detail'),
       );
       return tr;
     }));
@@ -363,7 +369,13 @@
     tbody.replaceChildren(...filtered.map(u => {
       const tr = el('tr');
       const nickLine = [u.nickname, u.real_name, u.student_id].filter(Boolean).join(' / ') || '—';
+      const cell = (label, text) => {
+        const td = el('td', '', text);
+        td.dataset.label = label;
+        return td;
+      };
       const roleCell = el('td');
+      roleCell.dataset.label = '角色';
       const roleSelect = el('select');
       for (const [val, label] of Object.entries(ROLE_LABELS)) {
         roleSelect.add(new Option(label, val));
@@ -382,6 +394,7 @@
       roleCell.append(roleSelect);
 
       const statusCell = el('td');
+      statusCell.dataset.label = '状态';
       statusCell.append(
         el('span', `guild-badge ${u.is_banned ? 'is-banned' : 'is-active'}`, u.is_banned ? '已封禁' : '正常'),
       );
@@ -390,6 +403,8 @@
       }
 
       const opsCell = el('td');
+      opsCell.dataset.label = '操作';
+      opsCell.dataset.cell = 'actions';
       const ops = el('div', 'guild-inline-actions');
       const addOp = (label, cls, handler) => {
         const btn = el('button', `btn sm ${cls}`, label);
@@ -413,11 +428,11 @@
       opsCell.append(ops);
 
       tr.append(
-        el('td', '', u.name),
-        el('td', '', nickLine),
-        el('td', '', u.email || '未绑定'),
+        cell('用户名', u.name),
+        cell('昵称 / 姓名 / 学号', nickLine),
+        cell('邮箱', u.email || '未绑定'),
         roleCell,
-        el('td', '', `${u.balance} 铜币 · 领${u.claimed_count}/交${u.done_count}`),
+        cell('铜币 / 任务', `${u.balance} 铜币 · 领${u.claimed_count}/交${u.done_count}`),
         statusCell,
         opsCell,
       );

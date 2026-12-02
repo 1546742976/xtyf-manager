@@ -146,3 +146,80 @@ class TestClientUIPublisher(unittest.TestCase):
                         build_ui_from_head({name: b'not written'}, 'e' * 40, Path(temporary) / 'key')
                     run.assert_not_called()
                     self.assertFalse((Path(temporary) / 'unsafe').exists())
+
+    def test_verified_vendor_cache_is_seeded_without_accepting_mismatched_files(self):
+        import hashlib
+        import json
+
+        valid_bytes = b'verified cached pdfjs module'
+        tampered_bytes = b'tampered cached bootstrap'
+        lock = json.dumps({
+            'files': {
+                'pdfjs/pdf.mjs': hashlib.sha256(valid_bytes).hexdigest(),
+                'bootstrap/bootstrap.min.css': hashlib.sha256(b'expected bootstrap').hexdigest(),
+            }
+        }).encode()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cache = root / 'clients/frontend/vendor'
+            (cache / 'pdfjs').mkdir(parents=True)
+            (cache / 'bootstrap').mkdir(parents=True)
+            (cache / 'pdfjs/pdf.mjs').write_bytes(valid_bytes)
+            (cache / 'bootstrap/bootstrap.min.css').write_bytes(tampered_bytes)
+            (cache / 'unlisted.txt').write_bytes(b'ignored')
+
+            def build(command, cwd, check):
+                self.assertEqual((cwd / 'clients/frontend/vendor/pdfjs/pdf.mjs').read_bytes(), valid_bytes)
+                self.assertFalse((cwd / 'clients/frontend/vendor/bootstrap/bootstrap.min.css').exists())
+                self.assertFalse((cwd / 'clients/frontend/vendor/unlisted.txt').exists())
+                (cwd / 'client-ui-release').mkdir()
+
+            with patch.object(package_release, 'ROOT', root), \
+                    patch('deploy.package_release.subprocess.run', side_effect=build):
+                generated = build_ui_from_head(
+                    {'clients/ui_release.py': b'', 'clients/frontend/vendor-lock.json': lock},
+                    'f' * 40,
+                    root / 'key',
+                )
+            self.assertEqual(generated, {'clients/frontend/vendor/pdfjs/pdf.mjs': valid_bytes})
+
+    def test_vendor_download_retries_transient_reset_but_fails_fast_on_404(self):
+        import urllib.error
+        from clients.frontend import vendor_dependencies
+
+        calls = []
+
+        class _FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n=-1):
+                return self.payload
+
+        def flaky_open(url, timeout=180):
+            calls.append(url)
+            if len(calls) < 3:
+                raise urllib.error.URLError(ConnectionResetError(10054, 'connection reset'))
+            return _FakeResponse(b'tarball-ok')
+
+        with patch('clients.frontend.vendor_dependencies.urllib.request.urlopen', side_effect=flaky_open), \
+                patch('clients.frontend.vendor_dependencies.time.sleep') as sleeper:
+            data = vendor_dependencies._download_bytes('https://example.invalid/pkg.tgz', attempts=4, backoff=0.5)
+        self.assertEqual(data, b'tarball-ok')
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([c.args[0] for c in sleeper.call_args_list], [0.5, 1.0])
+
+        not_found = urllib.error.HTTPError('https://example.invalid/missing.tgz', 404, 'Not Found', None, None)
+        with patch('clients.frontend.vendor_dependencies.urllib.request.urlopen', side_effect=not_found) as opener, \
+                patch('clients.frontend.vendor_dependencies.time.sleep') as sleeper2:
+            with self.assertRaises(urllib.error.HTTPError):
+                vendor_dependencies._download_bytes('https://example.invalid/missing.tgz', attempts=4, backoff=0.5)
+        self.assertEqual(opener.call_count, 1)
+        sleeper2.assert_not_called()

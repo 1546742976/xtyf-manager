@@ -31,6 +31,40 @@ def archive_head(commit):
     return subprocess.check_output(['git', '-c', 'core.autocrlf=false', 'archive', '--format=tar', commit], cwd=ROOT)
 
 
+def _seed_verified_vendor_cache(source, cache_root=None):
+    """Copy SHA-256 verified vendor files from the workspace cache into staging."""
+    lock_path = source / 'clients/frontend/vendor-lock.json'
+    if not lock_path.is_file():
+        return 0
+    local_cache = Path(cache_root) if cache_root is not None else (ROOT / 'clients/frontend/vendor')
+    if not local_cache.is_dir():
+        return 0
+    local_root = local_cache.resolve()
+    dest_root = (source / 'clients/frontend/vendor').resolve()
+    lock = json.loads(lock_path.read_text(encoding='utf-8'))
+    seeded = 0
+    for name, digest in (lock.get('files') or {}).items():
+        if not isinstance(name, str) or not isinstance(digest, str) or '\\' in name:
+            continue
+        cached = local_cache / name
+        if cached.is_symlink() or not cached.is_file():
+            continue
+        if not cached.resolve().is_relative_to(local_root):
+            continue
+        destination = source / 'clients/frontend/vendor' / name
+        if not destination.resolve().is_relative_to(dest_root):
+            raise RuntimeError('Unsafe vendor cache path: ' + name)
+        if destination.exists():
+            continue
+        content = cached.read_bytes()
+        if hashlib.sha256(content).hexdigest() != digest:
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+        seeded += 1
+    return seeded
+
+
 def build_ui_from_head(files, commit, private_key, installers=None):
     """Execute the archived builder so website and UI always represent one commit."""
     with tempfile.TemporaryDirectory(prefix='xtyf-release-head-') as temporary:
@@ -41,6 +75,7 @@ def build_ui_from_head(files, commit, private_key, installers=None):
                 raise RuntimeError('Unsafe source archive path: ' + name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
+        _seed_verified_vendor_cache(source)
         command = [sys.executable, str(source / 'clients/ui_release.py'),
                    '--private-key', str(private_key.resolve()), '--source-version', commit,
                    '--output-dir', str(source / 'client-ui-release')]

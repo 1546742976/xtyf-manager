@@ -6,23 +6,45 @@ Tar members are selected explicitly; archives are never extracted to disk.
 """
 import base64
 import hashlib
+import http.client
 import io
 import json
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 HERE=Path(__file__).resolve().parent
 PACKAGES={"bootstrap":"5.3.3","bootstrap-icons":"1.11.3","pdfjs-dist":"5.4.624"}
+RETRYABLE_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
+
+
+def _download_bytes(url, *, timeout=180, max_bytes=None, attempts=4, backoff=1.0):
+    """Fetch bytes from url with bounded exponential backoff on transient network errors."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response:
+                return response.read(max_bytes + 1) if max_bytes is not None else response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_STATUSES or attempt >= attempts:
+                raise
+            delay = backoff * (2 ** (attempt - 1))
+            print(f'Download HTTP {exc.code}, retrying in {delay:.1f}s ({attempt}/{attempts})...', flush=True)
+        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException, OSError) as exc:
+            if attempt >= attempts:
+                raise
+            delay = backoff * (2 ** (attempt - 1))
+            print(f'Download failed ({exc}), retrying in {delay:.1f}s ({attempt}/{attempts})...', flush=True)
+        time.sleep(delay)
 
 
 def vendor():
     lock={"packages":{},"files":{}}
     for package,version in PACKAGES.items():
-        with urllib.request.urlopen(f"https://registry.npmjs.org/{package}/{version}",timeout=90) as response:
-            metadata=json.load(response)
+        metadata=json.loads(_download_bytes(f"https://registry.npmjs.org/{package}/{version}",timeout=90).decode('utf-8'))
         dist=metadata['dist']
-        with urllib.request.urlopen(dist['tarball'],timeout=180) as response:data=response.read()
+        data=_download_bytes(dist['tarball'],timeout=180,max_bytes=128*1024*1024)
         algorithm,expected=dist['integrity'].split('-',1)
         if algorithm!='sha512' or base64.b64encode(hashlib.sha512(data).digest()).decode()!=expected:
             raise ValueError('npm tarball integrity mismatch: '+package)
@@ -105,8 +127,7 @@ def ensure_vendor_assets():
         if not source.startswith('https://registry.npmjs.org/' + package + '/-/'):
             raise ValueError('Vendor tarball origin must be npm registry: ' + package)
         print('Restoring verified vendor assets:', package, pinned['version'], flush=True)
-        with urllib.request.urlopen(source, timeout=180) as response:
-            data = response.read(128 * 1024 * 1024 + 1)
+        data = _download_bytes(source, timeout=180, max_bytes=128 * 1024 * 1024)
         if len(data) > 128 * 1024 * 1024:
             raise ValueError('Vendor tarball too large: ' + package)
         algorithm, expected = pinned['integrity'].split('-', 1)
