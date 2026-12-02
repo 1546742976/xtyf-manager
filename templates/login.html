@@ -4,15 +4,17 @@
 {% block content %}
 <div class="login-wrap" id="login-wrap" data-portal="{{ portal or 'internal' }}" data-dev-bypass="{{ '1' if dev_auth_bypass else '0' }}">
   <form id="login-form" class="login-card">
+    {% if association_web %}
     <div class="portal-switch" role="tablist" aria-label="登录入口切换">
       <span class="portal-switch-thumb" aria-hidden="true"></span>
       <button class="portal-tab{% if portal != 'association' %} is-active{% endif %}" type="button" role="tab" aria-selected="{{ 'true' if portal != 'association' else 'false' }}" data-portal-choice="internal">内部系统</button>
       <button class="portal-tab{% if portal == 'association' %} is-active{% endif %}" type="button" role="tab" aria-selected="{{ 'true' if portal == 'association' else 'false' }}" data-portal-choice="association">外部酒馆</button>
     </div>
+    {% endif %}
     <div class="login-mark" aria-hidden="true">{% include "_brand_mark.html" %}</div>
     <p class="ux-eyebrow" id="login-eyebrow">{{ 'ADVENTURERS GUILD' if portal == 'association' else 'TEAM WORKSPACE' }}</p>
     <h1 id="login-heading">{{ '巡天御风冒险家协会' if portal == 'association' else '巡天御风管理平台' }}</h1>
-    <div class="medieval-divider" aria-hidden="true"><i></i></div>
+    {% if association_web %}<div class="medieval-divider" aria-hidden="true"><i></i></div>{% endif %}
     <p class="sub" id="login-sub">{{ '巡天御风 · 外部酒馆与悬赏任务大厅' if portal == 'association' else '南京航空航天大学 · 巡天御风机甲战队' }}</p>
     <label>
       <span id="login-username-label">{{ '账号或绑定邮箱' if portal == 'association' else '用户名或绑定邮箱' }}</span>

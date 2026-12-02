@@ -103,11 +103,13 @@ def run():
             page.goto(f'http://127.0.0.1:{server.server_port}/index.html')
             wait_until(page,'window.XTYF?.compatible')
             frame=page.frame_locator('#page-host iframe')
+            assert frame.locator('[data-portal-choice="association"]').count() == 0
             frame.locator('input[name=username]').fill('admin')
             frame.locator('input[name=password]').fill('ci-test-password-only')
             frame.locator('button[type=submit]').click()
             wait_until(page,"window.XTYF.route==='/' && window.XTYF.bootstrap.authenticated")
             frame.locator('h1').first.wait_for();page.wait_for_timeout(500)
+            assert frame.locator('.ws-nav a[href="/guild"]').count() == 0
             results.append('JSON login and dashboard through native bridge')
             print(results[-1],flush=True)
             frame.locator('.ux-skip-link').evaluate('el=>el.click()')

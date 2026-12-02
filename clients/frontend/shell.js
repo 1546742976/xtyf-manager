@@ -149,7 +149,7 @@
     if(key.startsWith('/assets')&&!bootstrap.assets_enabled)return localError('服务器暂未启用资产管理','请联系管理员更新服务器；已有任务和其他业务仍可正常使用。');
     if(entry[2]&&!bootstrap.permissions[entry[2]])return localError('没有访问权限','当前账户不能访问此页面。');
     const taskType=url.searchParams.get('type')==='daily'?'daily':'vehicle',project=url.searchParams.get('project')||'';
-    const context={...bootstrap,page:entry[1],task_type:taskType,project_id:taskType==='daily'&&/^[1-9]\d{0,18}$/.test(project)?project:''};
+    const context={...bootstrap,packaged_client:true,page:entry[1],task_type:taskType,project_id:taskType==='daily'&&/^[1-9]\d{0,18}$/.test(project)?project:''};
     const html=XTYFTemplates.render(entry[0],context);
     cancelPage();generation++;locallyReady=false;
     if(frame)frame.remove();
