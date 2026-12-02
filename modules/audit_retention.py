@@ -39,12 +39,15 @@ def classify_action(action, outcome='pending'):
         category, level = 'assets', 'important'
     elif (action.startswith(('member_profiles.', 'member_avatars.', 'member_introductions.',
                               'members.', 'member.', 'api_member',
-                              'task_catalogs.member_', 'task_catalogs.members_'))):
+                              'task_catalogs.member_', 'task_catalogs.members_',
+                              'guild_hub.create_external_user', 'guild_hub.ban_external_user',
+                              'guild_hub.reset_external_password', 'guild_hub.update_external_',
+                              'guild_hub.rename_external_user', 'guild_hub.delete_external_user'))):
         category, level = 'members', 'important'
     elif (action.startswith(('collaboration_tasks.', 'task_progress.', 'task_attachments.',
                               'task_alerts.', 'task_', 'tasks.', 'task.',
                               'task_catalogs.', 'projects.', 'daily_projects.',
-                              'task_schedule.'))):
+                              'task_schedule.', 'guild_hub.'))):
         category, level = 'tasks', 'normal'
     elif action.startswith(('discussions.', 'item_topics.', 'email.', 'collaboration.',
                              'github_', 'mail_', 'notifications.')):

@@ -1,0 +1,306 @@
+"""Mount the guild in the Manager Flask application under /association/."""
+import hmac
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+from flask import Blueprint, abort, current_app, jsonify, redirect, request, send_from_directory, session, url_for
+
+from common import DB_PATH, current_user, get_db
+from modules import email_api, password_recovery
+from . import registration, rewards, server
+
+bp = Blueprint("association", __name__, url_prefix="/association")
+PUBLIC_FILES = {"index.html", "guild.js", "tavern.js", "tavern.css", "admin.html", "admin.js",
+                "profile.html", "profile.js", "rewards.html", "rewards.js"}
+ADMIN_ONLY_OPERATIONS = {"create-user", "role", "rewards/mail", "rewards/add", "rewards/stock", "rewards/remove"}
+
+
+def connect():
+    db = sqlite3.connect(current_app.config["ASSOCIATION_DB"], timeout=15)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def install(app):
+    folder = Path(os.environ.get("ASSOCIATION_DATA_DIR", Path(DB_PATH).resolve().parent / "data" / "association"))
+    path = server.initialize(folder)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS manager_identities(member_id INTEGER PRIMARY KEY, owner TEXT UNIQUE NOT NULL)")
+    app.config["ASSOCIATION_DB"] = str(path)
+    app.register_blueprint(bp)
+
+
+def start_mail_worker(app):
+    threading.Thread(
+        target=rewards.notify_loop,
+        args=(
+            app.config["ASSOCIATION_DB"],
+            lambda: app.config.get("MAIL_SETTINGS"),
+            lambda: bool(app.config.get("DEV_AUTH_BYPASS")),
+        ),
+        daemon=True,
+    ).start()
+
+
+def manager_identifier(identifier):
+    if not isinstance(identifier, str):
+        return False
+    ident = identifier.strip()
+    if not ident:
+        return False
+    db = get_db()
+    if db.execute("SELECT 1 FROM members WHERE username=?", (ident,)).fetchone() is not None:
+        return True
+    if "@" in ident:
+        return db.execute(
+            "SELECT 1 FROM member_email WHERE lower(address)=lower(?) AND verified=1",
+            (ident,),
+        ).fetchone() is not None
+    return False
+
+
+manager_name = manager_identifier
+
+
+def manager_email_taken(email):
+    if not isinstance(email, str) or not email.strip():
+        return False
+    return get_db().execute(
+        "SELECT 1 FROM member_email WHERE lower(address)=lower(?) AND verified=1",
+        (email.strip(),),
+    ).fetchone() is not None
+
+
+def revoke_local_session():
+    token = session.get("guild_token")
+    if token:
+        with closing(connect()) as db, db:
+            db.execute("DELETE FROM sessions WHERE token=?", (token,))
+
+
+def verify_local_credentials(identifier, password):
+    """Verify an external guild account's credentials without starting a session."""
+    with closing(connect()) as db:
+        row = server.find_user_by_identifier(db, identifier)
+        if not row or not hmac.compare_digest(row["hash"], server.password_hash(password, row["salt"])):
+            return None
+        return {"name": row["name"], "role": row["role"], "is_banned": bool(row["is_banned"])}
+
+
+def login_local(identifier, password):
+    """Called only after Manager's login gate and a negative Manager identifier lookup."""
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = server.find_user_by_identifier(db, identifier)
+        if not row or not hmac.compare_digest(row["hash"], server.password_hash(password, row["salt"])):
+            return None
+        name = row["name"]
+        if row["is_banned"]:
+            db.execute("DELETE FROM sessions WHERE name=?", (name,))
+            reason = f"（原因：{row['banned_reason']}）" if row["banned_reason"] else ""
+            return {"ok": False, "banned": True, "error": f"该账号已被暂时封禁{reason}"}
+        token = secrets.token_urlsafe(32)
+        db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (int(time.time()), session.get("guild_token", "")))
+        db.execute("INSERT INTO sessions VALUES(?,?,?)", (token, name, int(time.time()) + 86400))
+    session.clear()
+    session["guild_token"] = token
+    return {"ok": True, "name": name, "role": row["role"], "account_type": "external"}
+
+
+def has_valid_local_session():
+    token = session.get("guild_token")
+    if not token:
+        return False
+    with closing(connect()) as db:
+        row = db.execute(
+            """SELECT u.name, u.is_banned FROM sessions s JOIN users u ON u.name=s.name
+               WHERE s.token=? AND s.expires>?""",
+            (token, int(time.time())),
+        ).fetchone()
+    return bool(row and not row["is_banned"] and not manager_identifier(row["name"]))
+
+
+def principal(db):
+    manager = current_user()
+    if manager:
+        if manager["must_change_password"]:
+            raise server.Problem(403, "请先修改 Manager 初始密码")
+        row = db.execute("SELECT owner FROM manager_identities WHERE member_id=?", (manager["id"],)).fetchone()
+        if row:
+            return row[0], "admin"
+        owner = f"Manager#{manager['id']}"
+        while db.execute("SELECT 1 FROM users WHERE name=? UNION ALL SELECT 1 FROM manager_identities WHERE owner=?", (owner, owner)).fetchone():
+            owner += "-" + secrets.token_hex(3)
+        db.execute("INSERT INTO manager_identities VALUES(?,?)", (manager["id"], owner))
+        db.execute(
+            "INSERT INTO profiles(name,nickname,real_name,student_id,bio) VALUES(?,?,?,'','')",
+            (owner, manager["name"], manager["name"]),
+        )
+        return owner, "admin"
+    token = session.get("guild_token")
+    row = db.execute("""SELECT u.name,u.role,u.is_banned FROM sessions s JOIN users u ON u.name=s.name
+                        WHERE s.token=? AND s.expires>?""", (token, int(time.time()))).fetchone()
+    if not row or row["is_banned"] or manager_identifier(row["name"]):
+        raise server.Problem(401, "请先登录")
+    return row["name"], row["role"]
+
+
+@bp.get("/")
+@bp.get("/<file>")
+def page(file="index.html"):
+    if file not in PUBLIC_FILES:
+        abort(404)
+    if file in {"index.html", "profile.html", "rewards.html", "admin.html"}:
+        manager = current_user()
+        if manager:
+            if manager["must_change_password"]:
+                return redirect(url_for("account"))
+            if file == "admin.html":
+                return redirect(url_for("guild_hub.index"))
+        elif not has_valid_local_session():
+            return redirect(url_for("login", portal="association", next=request.path))
+    return send_from_directory(server.ROOT, file)
+
+
+@bp.get("/assets/<file>")
+def asset(file):
+    if (server.ROOT / "assets" / file).is_symlink():
+        abort(404)
+    return send_from_directory(server.ROOT / "assets", file)
+
+
+@bp.errorhandler(server.Problem)
+def problem_response(problem):
+    return jsonify(error=str(problem)), problem.status
+
+
+@bp.route("/api/<path:operation>", methods=["GET", "POST"])
+def api(operation):
+    body = None
+    if request.method == "POST":
+        limit = 7 * 1024 * 1024 if operation in ("action", "rewards/add") else 32768
+        if request.content_length and request.content_length > limit:
+            raise server.Problem(413, "请求内容过大")
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            raise server.Problem(400, "请求必须是 JSON 对象")
+    mgr_mail = current_app.config.get("MAIL_SETTINGS")
+    dev_bypass = bool(current_app.config.get("DEV_AUTH_BYPASS"))
+    if body is not None and operation in ("register", "register/code", "password-reset", "password-reset/code"):
+        identifier = body.get("account")
+        if identifier is None:
+            identifier = body.get("username") if body.get("username") is not None else body.get("student")
+        if operation.startswith("register") and manager_email_taken(body.get("email")):
+            raise server.Problem(409, "该邮箱已绑定内部账号")
+        if manager_identifier(identifier):
+            if operation.startswith("register"):
+                raise server.Problem(409, "账号已存在")
+            if operation.endswith("/code"):
+                return password_recovery.request_reset({"username": identifier})
+            response = current_app.make_response(password_recovery.confirm_reset({
+                "username": identifier, "new_password": body.get("password"), "code": body.get("code")}))
+            if response.status_code == 200:
+                return jsonify(name=identifier)
+            return response
+        if operation.endswith("/code"):
+            return registration.send_code(
+                current_app.config["ASSOCIATION_DB"],
+                body,
+                server.Problem,
+                reset=operation.startswith("password-reset"),
+                manager_settings=mgr_mail,
+                dev_bypass=dev_bypass,
+            )
+    if body is not None and operation == "profile/email/code":
+        with closing(connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            name, _role = principal(db)
+        manager = current_user()
+        if manager:
+            if manager["must_change_password"]:
+                raise server.Problem(403, "请先修改 Manager 初始密码")
+            return email_api.request_email()
+        return registration.send_email_change_code(
+            current_app.config["ASSOCIATION_DB"],
+            name,
+            body.get("email"),
+            server.Problem,
+            manager_settings=mgr_mail,
+            dev_bypass=dev_bypass,
+            manager_email_taken=manager_email_taken,
+        )
+    if body is not None and operation == "profile/email/confirm":
+        manager = current_user()
+        if manager:
+            if manager["must_change_password"]:
+                raise server.Problem(403, "请先修改 Manager 初始密码")
+            return email_api.verify()
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if body is not None and operation == "register":
+            result = registration.register(db, body, server.Problem, server.new_user, dev_bypass=dev_bypass)
+        elif body is not None and operation == "password-reset":
+            result = registration.reset_password(db, body, server.Problem, server.password_hash)
+        elif body is not None and operation == "logout":
+            db.execute("DELETE FROM sessions WHERE token=?", (session.get("guild_token", ""),))
+            session.clear()
+            result = {}
+        else:
+            name, role = principal(db)
+            manager = current_user()
+            if body is None and operation == "session-meta":
+                return jsonify(
+                    name=name,
+                    role=role,
+                    account_type="internal" if manager else "external",
+                    hub_url=url_for("guild_hub.index") if manager else None,
+                )
+            if manager and manager["role"] != "admin" and operation in ADMIN_ONLY_OPERATIONS:
+                raise server.Problem(403, "无权限，仅内部管理员可操作")
+            if body is not None and operation == "create-user" and role == "admin":
+                target = server.validate_username(body.get("name"))
+                if manager_identifier(target) or db.execute("SELECT 1 FROM manager_identities WHERE owner=?", (target,)).fetchone():
+                    raise server.Problem(409, "账号已存在")
+            if body is not None and operation == "profile/email/confirm":
+                result = registration.confirm_email_change(
+                    db,
+                    name,
+                    body.get("email"),
+                    body.get("code"),
+                    server.Problem,
+                    dev_bypass=dev_bypass,
+                    manager_email_taken=manager_email_taken,
+                    audit_fn=server.record_audit,
+                )
+            else:
+                result = server.member_action(
+                    db,
+                    "/api/" + operation,
+                    body,
+                    name,
+                    role,
+                    actor_id=manager["id"] if manager else None,
+                    actor_display=manager["name"] if manager else None,
+                )
+            if operation == "profile" and isinstance(result, dict):
+                result["account_type"] = "internal" if manager else "external"
+                result["dev_auth_bypass"] = dev_bypass
+                if manager:
+                    row = get_db().execute(
+                        "SELECT address, verified FROM member_email WHERE member_id=?",
+                        (manager["id"],),
+                    ).fetchone()
+                    result["email"] = row["address"] if row and row["address"] else ""
+                    result["email_verified"] = bool(row and row["verified"])
+                    result["account_url"] = url_for("account")
+                else:
+                    result["email_verified"] = bool(result.get("email"))
+                    result["account_url"] = None
+    if isinstance(result, server.Problem):
+        raise result
+    return result

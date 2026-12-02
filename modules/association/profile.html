@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>冒险家名册 · 巡天御风</title>
+  <link rel="stylesheet" href="tavern.css">
+  <link rel="preload" href="assets/door-left.webp" as="image">
+  <link rel="preload" href="assets/door-right.webp" as="image">
+  <script defer src="guild.js"></script>
+</head>
+<body class="ledger profile-page">
+  <div class="room-corners">
+    <a class="wood-sign return-sign" href="./">← 推门回吧台</a>
+    <div class="room-corner-tools">
+      <a class="wood-sign is-staff" id="back-manager" data-staff-link href="/guild" hidden>员工通道</a>
+      <button id="music" class="hud-sound" type="button" aria-label="声音" aria-pressed="false">声音</button>
+      <button type="button" class="wood-sign is-exit" data-action="logout">离店</button>
+    </div>
+  </div>
+  <main>
+    <h1 class="room-title">冒险家名册</h1>
+    <p id="notice" role="status"></p>
+    <div id="profile-content" hidden>
+      <section class="member-card">
+        <div class="member-heading">
+          <h2 id="display-name"></h2>
+          <div class="member-actions">
+            <button id="edit" type="button" aria-expanded="false" aria-controls="profile-form">编辑资料</button>
+            <button id="edit-email" type="button" aria-expanded="false" aria-controls="email-form">邮箱换绑</button>
+          </div>
+        </div>
+        <p id="identity"></p>
+        <dl class="member-meta" id="member-meta">
+          <div><dt>姓名</dt><dd id="meta-real-name">未填写</dd></div>
+          <div><dt>学号</dt><dd id="meta-student-id">未填写</dd></div>
+          <div><dt>绑定邮箱</dt><dd><span id="meta-email">未绑定</span> <span id="meta-email-badge" class="email-badge" hidden></span></dd></div>
+        </dl>
+        <p id="intro"></p>
+        <form id="profile-form" hidden>
+          <div class="profile-fields-grid">
+            <label>昵称<input name="nickname" maxlength="48" required></label>
+            <label>姓名（可选）<input name="real_name" maxlength="48" placeholder="真实姓名"></label>
+            <label>学号（可选）<input name="student_id" maxlength="32" placeholder="如 162310401"></label>
+          </div>
+          <label>个人简介<textarea name="bio" maxlength="300" rows="3" placeholder="最多 300 字"></textarea></label>
+          <div><button type="submit">保存资料</button> <button type="button" id="cancel">取消</button></div>
+        </form>
+        <form id="email-form" hidden>
+          <p id="email-hint" class="profile-hint"></p>
+          <p id="manager-account-link" class="profile-hint" hidden><a href="/account">前往内部账户设置维护邮箱 →</a></p>
+          <p class="profile-current-email">当前邮箱：<strong id="current-email-text">未绑定</strong></p>
+          <label>新邮箱地址<input name="email" type="email" maxlength="254" required placeholder="输入要绑定的新邮箱"></label>
+          <div class="email-verify-row">
+            <button type="button" id="send-email-code">发送换绑验证码</button>
+            <label>验证码<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字验证码"></label>
+          </div>
+          <p id="email-status" class="profile-hint" role="status"></p>
+          <div><button type="submit" id="confirm-email">确认换绑</button> <button type="button" id="cancel-email">取消</button></div>
+        </form>
+        <div class="purse"><strong id="balance"></strong><a href="rewards.html">前往珍宝柜台 →</a></div>
+      </section>
+      <section><h2>我的任务</h2><ul id="tasks"></ul></section>
+      <section><h2>我的兑换记录</h2><ul id="orders"></ul></section>
+    </div>
+  </main>
+</body></html>

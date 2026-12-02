@@ -7,7 +7,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, redirect, render_template, request
 from common import error_response, current_user, get_db, login_required, ROLE_NAMES
 from modules.daily_projects import failure, TZ
-from modules.mail_service import configured, settings, verification_code, verification_digest, queue
+from modules.mail_service import configured, dev_auth_bypass, settings, verification_code, verification_digest, queue
 
 bp = Blueprint('email', __name__)
 
@@ -114,7 +114,8 @@ def get_email():
 @bp.post('/api/account/email/request')
 @login_required
 def request_email():
-    if not configured():
+    bypass = dev_auth_bypass()
+    if not configured() and not bypass:
         return failure('邮件服务尚未配置，请联系管理员', 503)
     body = request.get_json(silent=True) or {}
     address = body.get('email', '')
@@ -134,16 +135,23 @@ def request_email():
         db.rollback()
         return jsonify(ok=True, message='该邮箱已验证，无需重复发送')
     count = db.execute("SELECT count(*) FROM mail_jobs WHERE member_id=? AND kind='verify' AND created_at>?", (mid, epoch-3600)).fetchone()[0]
-    if (old and epoch-old['requested_at'] < 60) or count >= 5:
+    if not bypass and ((old and epoch-old['requested_at'] < 60) or count >= 5):
         db.rollback(); return failure('请间隔 60 秒重试，每小时最多申请 5 次', 429)
     generation = secrets.token_hex(24)
-    code_hash = verification_digest(generation, verification_code(generation))
+    raw_code = verification_code(generation)
+    code_hash = verification_digest(generation, raw_code)
     db.execute('INSERT INTO member_email(member_id,address,generation,token_hash,expires_at,requested_at,verify_attempts) VALUES(?,?,?,?,?,?,0) '
                'ON CONFLICT(member_id) DO UPDATE SET address=excluded.address,generation=excluded.generation,token_hash=excluded.token_hash,expires_at=excluded.expires_at,requested_at=excluded.requested_at,verified=0,verify_attempts=0',
                (mid, address, generation, code_hash, epoch+1800, epoch))
     queue(db, mid, 'verify', datetime.now(TZ).date().isoformat(), generation, epoch, 'verify:'+generation)
     db.commit()
-    return jsonify(ok=True, message='6 位验证码已加入发送队列，请查看邮箱' if settings()['mode']=='smtp' else '验证码请求已受理（模拟模式，不会向真实邮箱发送）'), 202
+    payload = {
+        'ok': True,
+        'message': '6 位验证码已加入发送队列，请查看邮箱' if settings()['mode'] == 'smtp' else '验证码请求已受理（模拟模式，不会向真实邮箱发送）',
+    }
+    if bypass:
+        payload['dev_code'] = raw_code
+    return jsonify(**payload), 202
 
 
 @bp.get('/account/email/verify')

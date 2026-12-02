@@ -261,12 +261,43 @@ class PasswordRecoveryTest(unittest.TestCase):
         self.assertEqual(self.confirm(code, self.password).status_code, 400)
         self.assertEqual(self.confirm(code).status_code, 200)
 
+    def test_unified_form_resets_manager_password(self):
+        requested = self.anonymous.post('/association/api/password-reset/code', json={'account': self.username})
+        self.assertEqual(requested.status_code, 202)
+        password = 'new-test-password'
+        result = self.anonymous.post('/association/api/password-reset', json={
+            'account': self.username, 'code': self.code(), 'password': password})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json['name'], self.username)
+        login = self.anonymous.post('/login', json={'username': self.username, 'password': password})
+        self.assertTrue(login.json['ok'])
+
+    def test_email_identifier_resets_manager_password(self):
+        email = f'recover_{uuid4().hex[:8]}@example.invalid'
+        with self.connection() as db:
+            db.execute('UPDATE member_email SET address=? WHERE member_id=?', (email, self.mid))
+        requested = self.anonymous.post('/api/password-recovery/request', json={'username': email})
+        self.assertEqual(requested.status_code, 202)
+        password = 'email-recovery-password'
+        confirmed = self.anonymous.post('/api/password-recovery/confirm', json={
+            'username': email, 'code': self.code(), 'new_password': password})
+        self.assertEqual(confirmed.status_code, 200)
+        login = self.anonymous.post('/login', json={'username': email, 'password': password})
+        self.assertTrue(login.json['ok'])
+
     def test_login_contains_recovery_flow(self):
-        page = self.anonymous.get('/login')
-        self.assertEqual(page.status_code, 200)
-        for element in (b'id="open-recovery"', b'id="recovery-request-form"',
-                        b'id="recovery-confirm-form"'):
-            self.assertIn(element, page.data)
+        login = self.anonymous.get('/login')
+        self.assertEqual(login.status_code, 200)
+        for element in (
+            b'id="login-form"',
+            b'id="open-recovery"',
+            b'id="recovery-request-form"',
+            b'id="recovery-confirm-form"',
+            b'id="guild-signup-panel"',
+            b'id="guild-reset-panel"',
+        ):
+            self.assertIn(element, login.data)
+        self.assertNotIn(b'href="/association/?form=reset"', login.data)
 
 
 if __name__ == '__main__':

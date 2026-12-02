@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#231710">
+  <title>巡天御风冒险家协会</title>
+  <link rel="stylesheet" href="tavern.css">
+  <link rel="preload" href="assets/bar-panorama.webp" as="image">
+  <link rel="preload" href="assets/door-left.webp" as="image">
+  <link rel="preload" href="assets/door-right.webp" as="image">
+  <script src="guild.js" defer></script>
+
+</head>
+<body>
+  <main id="login" class="entrance">
+    <section class="register" aria-labelledby="guild">
+      <h1 id="guild">巡天御风<span>冒险家协会</span></h1>
+      <div class="divider" aria-hidden="true"><i></i></div>
+      <form id="signin">
+        <label for="account">账号</label>
+        <input id="account" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <p id="error" role="alert"></p>
+        <button class="brass" type="submit">进入酒馆</button>
+      </form>
+      <div id="account-actions" hidden>
+        <button id="open-signup" class="dark-button" type="button" aria-haspopup="dialog">注册</button>
+        <button id="open-reset" class="dark-button" type="button" aria-haspopup="dialog">忘记密码</button>
+      </div>
+      <p class="hint" id="login-hint">演示账号 <b>guest</b><span> / </span>密码 <b>tavern</b> · <a href="http://127.0.0.1:8765/">协会账号登录</a></p>
+      <p id="signup-success" role="status"></p>
+    </section>
+    <dialog id="signup" class="account-dialog" aria-labelledby="signup-title">
+      <h2 id="signup-title">注册协会账号</h2>
+      <form id="signup-form">
+        <label>用户名（2–48 位，不含空格与 @）
+          <input name="username" minlength="2" maxlength="48" autocomplete="username" required autofocus>
+        </label>
+        <label>昵称（可选，默认同用户名）
+          <input name="nickname" maxlength="48">
+        </label>
+        <label>姓名（可选）
+          <input name="real_name" maxlength="48" autocomplete="name">
+        </label>
+        <label>密码（至少 8 位）
+          <input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+        </label>
+        <label>邮箱
+          <input name="email" type="email" maxlength="254" autocomplete="email" required>
+        </label>
+        <button id="send-signup-code" class="dark-button" type="button" aria-controls="signup-code-field" aria-expanded="false">发送验证码</button>
+        <label id="signup-code-field" hidden>验证码（6 位数字）
+          <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required disabled>
+        </label>
+        <p id="signup-status" role="status"></p>
+        <div class="signup-actions">
+          <button class="brass" type="submit" disabled>完成注册</button>
+          <button id="close-signup" class="dark-button" type="button">返回登录</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="reset" class="account-dialog" aria-labelledby="reset-title">
+      <h2 id="reset-title">重置密码</h2>
+      <form id="reset-form">
+        <label>用户名或绑定邮箱
+          <input name="student" maxlength="254" autocomplete="username" required autofocus>
+        </label>
+        <button id="send-reset-code" class="dark-button" type="button">发送验证码到绑定邮箱</button>
+        <label>验证码（6 位数字）
+          <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+        </label>
+        <label>新密码（至少 8 位）
+          <input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+        </label>
+        <p id="reset-status" role="status"></p>
+        <div class="bar-controls">
+          <button class="brass" type="submit">重置密码</button>
+          <button id="close-reset" class="dark-button" type="button">返回登录</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+  <main id="hall" class="hall" hidden>
+    <button type="button" id="music" class="hud-sound" aria-label="声音" aria-pressed="false">声音</button>
+    <div class="counter">
+      <div class="wide-shot" aria-hidden="true"></div>
+      <div class="close-shot">
+        <div class="scene-stage">
+          <img class="scene-art" src="assets/bar-panorama.webp" alt="" draggable="false">
+          <nav class="scene-hotspots" aria-label="酒馆场景导航">
+            <a class="scene-spot is-exit" href="#logout" data-action="logout" data-scene-spot="logout" style="left:8.2%;top:35%;">
+              <span class="spot-beacon" aria-hidden="true"></span>
+              <span class="spot-plaque"><strong>推门离店</strong><small>退出登录</small></span>
+            </a>
+            <a class="scene-spot" href="profile.html" data-scene-spot="profile" style="left:17.8%;top:26%;">
+              <span class="spot-beacon" aria-hidden="true"></span>
+              <span class="spot-plaque"><strong>冒险家名册</strong><small>个人主页</small></span>
+            </a>
+            <a class="scene-spot is-staff" id="back-manager" data-staff-link href="/guild" data-scene-spot="staff" style="left:42.8%;top:28%;" hidden>
+              <span class="spot-beacon" aria-hidden="true"></span>
+              <span class="spot-plaque"><strong>员工通道</strong><small>内部工作台</small></span>
+            </a>
+            <a class="scene-spot" href="rewards.html" data-scene-spot="rewards" style="left:56.2%;top:37%;">
+              <span class="spot-beacon" aria-hidden="true"></span>
+              <span class="spot-plaque"><strong>珍宝柜台</strong><small>奖赏兑换</small></span>
+            </a>
+          </nav>
+        </div>
+      </div>
+    </div>
+    <section class="conversation" aria-labelledby="hall-title">
+      <h1 id="hall-title" tabindex="-1">酒馆老板</h1>
+      <p id="speech" aria-live="polite"></p>
+      <div class="choices">
+        <button id="take" type="button" class="brass" aria-haspopup="dialog">领取任务</button>
+        <button id="turn-in" type="button" class="dark-button" aria-haspopup="dialog">交付任务</button>
+      </div>
+      <nav class="mobile-scene-dock" aria-label="酒馆快捷去处">
+        <a href="profile.html">冒险家名册</a>
+        <a href="rewards.html">珍宝柜台</a>
+        <a data-staff-link href="/guild" hidden>员工通道</a>
+        <button type="button" data-action="logout">推门离店</button>
+      </nav>
+    </section>
+    <dialog id="board" aria-labelledby="board-title">
+      <div class="board-frame">
+        <div class="board-heading">
+          <h2 id="board-title" tabindex="-1"></h2>
+        </div>
+        <div id="entries"></div>
+        <button type="button" id="lower">收起</button>
+      </div>
+    </dialog>
+    <dialog id="contract" aria-labelledby="contract-title">
+      <div class="scroll-sheet">
+        <button id="contract-close" class="contract-close" type="button" aria-label="收起委托书" title="收起">
+          <svg viewBox="0 0 44 44" aria-hidden="true">
+            <defs>
+              <linearGradient id="close-gold" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#fff4d2"/>
+                <stop offset="50%" stop-color="#f0c46c"/>
+                <stop offset="100%" stop-color="#b98338"/>
+              </linearGradient>
+            </defs>
+            <circle cx="22" cy="22" r="19" fill="#25140b" fill-opacity=".92" stroke="url(#close-gold)" stroke-width="1.6"/>
+            <circle cx="22" cy="22" r="15.5" fill="none" stroke="url(#close-gold)" stroke-width=".75" stroke-opacity=".6"/>
+            <path d="M22 1.8 L23.8 4.4 L22 7 L20.2 4.4 Z M22 37 L23.8 39.6 L22 42.2 L20.2 39.6 Z M1.8 22 L4.4 20.2 L7 22 L4.4 23.8 Z M37 22 L39.6 20.2 L42.2 22 L39.6 23.8 Z" fill="url(#close-gold)"/>
+            <path d="M13.5 16.2 C11.8 13.6 15.2 11.4 17.6 14.2 C20.2 17.4 23.8 26.6 26.4 29.8 C28.8 32.6 32.2 30.4 30.5 27.8" fill="none" stroke="url(#close-gold)" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M30.5 16.2 C32.2 13.6 28.8 11.4 26.4 14.2 C23.8 17.4 20.2 26.6 17.6 29.8 C15.2 32.6 11.8 30.4 13.5 27.8" fill="none" stroke="url(#close-gold)" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <div class="scroll-writing" tabindex="0">
+          <span id="scroll-kind">协会委托书</span>
+          <h2 id="contract-title" tabindex="-1"></h2>
+          <p id="contract-detail"></p>
+          <p id="contract-reward"></p>
+          <p id="contract-review-note" class="contract-review-note" hidden></p>
+          <form id="delivery" class="delivery" hidden>
+            <label>完成图片<input name="picture" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="picture-hint" required></label>
+            <small id="picture-hint">JPG、PNG 或 WebP，最多 5 MB</small>
+            <label>完成备注<textarea name="note" maxlength="1000" rows="3" required placeholder="说明你完成了什么"></textarea></label>
+          </form>
+        </div>
+        <div class="signature" hidden>
+          <svg viewBox="0 0 160 38" aria-hidden="true"><path pathLength="1"/><path pathLength="1" transform="translate(160 0) scale(-1 1)"/></svg>
+          <span></span>
+        </div>
+        <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+          <symbol id="quill" viewBox="0 0 72 92"><defs>
+            <linearGradient id="plume" x2=".95" y2=".7"><stop stop-color="#fff5d6"/><stop offset=".45" stop-color="#f0c46c"/><stop offset=".8" stop-color="#d49c46"/><stop offset="1" stop-color="#a56c24"/></linearGradient>
+          </defs><path fill="url(#plume)" stroke="#3b200e" stroke-width="1.4" d="M14 70C12 49 23 31 38 17L36 25Q48 10 65 4Q64 19 57 30L48 35L55 33Q50 45 38 51L44 50Q33 63 14 70Z"/>
+          <path fill="none" stroke="#4f2c12" stroke-linecap="round" stroke-width="2" d="M8 82Q26 46 58 13M20 58l1-15m6 5 1-14m4 7 13-7m-23 22 14-6"/>
+          <path fill="#f7d58b" stroke="#3b200e" stroke-width="1.2" d="M17 64l3 2-7 13-7 8 3-11Z"/></symbol>
+        </svg>
+        <button id="send-delivery" class="quill-action" type="submit" form="delivery" aria-label="落款提交交付" title="落款提交交付" hidden>
+          <svg class="quill-icon" viewBox="0 0 72 92" aria-hidden="true"><use href="#quill"/></svg>
+          <span class="quill-label">落款提交交付</span>
+        </button>
+        <button id="sign" class="quill-action" type="button" aria-label="签字领取委托" title="签字领取委托">
+          <svg class="quill-icon" viewBox="0 0 72 92" aria-hidden="true"><use href="#quill"/></svg>
+          <span class="quill-label">签字领取委托</span>
+        </button>
+      </div>
+      <img class="wax" src="assets/moon-seal.webp" alt="月牙罗盘火漆印" hidden>
+      <p id="contract-status" role="status"></p>
+    </dialog>
+  </main>
+</body>
+</html>

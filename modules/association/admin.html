@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>协会管理 · 巡天御风</title>
+  <link rel="stylesheet" href="tavern.css">
+  <script defer src="guild.js"></script>
+</head>
+<body class="ledger">
+  <header><h1>协会管理</h1><div class="bar-controls"><button id="music" type="button" aria-label="声音" aria-pressed="false">声音</button><a href="rewards.html">奖赏管理</a><a href="./">返回吧台</a></div></header>
+  <main>
+    <p id="notice" role="status"></p>
+    <div id="administration" hidden>
+      <section id="delivered"><h2>已交付任务</h2><button id="refresh">刷新记录</button><div id="deliveries"></div>
+        <button id="toggle-deliveries" type="button" aria-controls="deliveries" aria-expanded="false" hidden>展开</button>
+      </section>
+      <section><h2>发布委托</h2>
+        <form id="publish">
+          <label>任务名<input name="name" maxlength="80" required></label>
+          <label>要求<textarea name="detail" maxlength="1200" required></textarea></label>
+          <label>分类<select name="mark"><option>视</option><option>机</option><option>控</option><option>宣</option><option>硬</option></select></label>
+          <label>铜币报酬<input name="coins" type="number" value="5" min="0" max="100000" required></label>
+          <label>最多领取人数<input name="capacity" type="number" min="1" step="1" value="1" required></label>
+          <button>发布任务</button>
+        </form>
+      </section>
+      <section><h2>任务完成情况</h2><div id="records"></div></section>
+      <section><h2>账号权限</h2><div id="users"></div>
+        <h3>创建账号</h3><form id="create">
+          <label>账号<input name="name" maxlength="48" required autocomplete="off"></label>
+          <label>初始密码<input type="password" name="password" minlength="8" maxlength="256" autocomplete="new-password" required></label>
+          <label>权限<select name="role"><option value="member">成员</option><option value="reader">只读</option><option value="admin">管理员</option></select></label>
+          <button>创建账号</button>
+        </form>
+      </section>
+    </div>
+  </main>
+  <dialog id="material-preview" aria-labelledby="material-title">
+    <div class="preview-heading"><h2 id="material-title"></h2><button type="button" autofocus>关闭预览</button></div>
+    <p id="material-owner"></p><p id="material-note"></p>
+    <p id="material-status" role="status"></p><div id="material-image"></div>
+  </dialog>
+</body>
+</html>

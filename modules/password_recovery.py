@@ -13,7 +13,7 @@ from common import get_db
 from modules.client_address import client_address
 from modules.daily_projects import TZ
 from modules.input_validation import valid_password
-from modules.mail_service import configured, queue, verification_code
+from modules.mail_service import configured, dev_auth_bypass, queue, verification_code
 
 bp = Blueprint("password_recovery", __name__)
 
@@ -49,23 +49,40 @@ def _consume_source_limit(db, now):
     return True
 
 
+def _find_active_verified_member(db, identifier):
+    row = db.execute(
+        "SELECT m.id,m.username,m.password_hash,m.session_version,e.generation,e.verified "
+        "FROM members m JOIN member_email e ON e.member_id=m.id "
+        "WHERE m.username=? AND m.is_active=1 AND m.deleted_at IS NULL",
+        (identifier,),
+    ).fetchone()
+    if row or "@" not in identifier:
+        return row
+    rows = db.execute(
+        "SELECT m.id,m.username,m.password_hash,m.session_version,e.generation,e.verified "
+        "FROM members m JOIN member_email e ON e.member_id=m.id "
+        "WHERE lower(e.address)=lower(?) AND e.verified=1 AND m.is_active=1 AND m.deleted_at IS NULL",
+        (identifier,),
+    ).fetchall()
+    return rows[0] if len(rows) == 1 else None
+
+
 @bp.post("/api/password-recovery/request")
-def request_reset():
-    body = request.get_json(silent=True) or {}
-    username = body.get("username")
+def request_reset(body=None):
+    if body is None:
+        body = request.get_json(silent=True) or {}
+    username = body.get("username") if body.get("username") is not None else body.get("account")
     username = username.strip() if isinstance(username, str) else ""
+    max_len = 254 if "@" in username else 64
     now = epoch_now()
     db = get_db()
+    issued_nonce = None
+    bypass = dev_auth_bypass()
     db.execute("BEGIN IMMEDIATE")
     try:
         allowed = _consume_source_limit(db, now)
-        if allowed and username and len(username) <= 64 and configured():
-            member = db.execute(
-                "SELECT m.id,m.session_version,e.generation,e.verified FROM members m "
-                "JOIN member_email e ON e.member_id=m.id "
-                "WHERE m.username=? AND m.is_active=1 AND m.deleted_at IS NULL",
-                (username,),
-            ).fetchone()
+        if allowed and username and len(username) <= max_len and (configured() or bypass):
+            member = _find_active_verified_member(db, username)
             if member and member["verified"] and member["generation"]:
                 # The active challenge is deleted after a successful reset, so it
                 # cannot be the source of truth for account cooldown. Mail-job history
@@ -92,36 +109,46 @@ def request_reset():
                     )
                     queue(db, member["id"], "password_recovery", datetime.now(TZ).date().isoformat(),
                           member["generation"], now, "password-recovery:" + nonce)
+                    issued_nonce = nonce
         db.commit()
     except Exception:
         db.rollback()
         raise
-    return jsonify(ok=True, message=ACCEPTED), 202
+    payload = {"ok": True, "message": ACCEPTED}
+    if bypass and issued_nonce:
+        payload["dev_code"] = verification_code("recovery:" + issued_nonce)
+    return jsonify(**payload), 202
 
 
 @bp.post("/api/password-recovery/confirm")
-def confirm_reset():
-    body = request.get_json(silent=True) or {}
-    username = body.get("username")
+def confirm_reset(body=None):
+    if body is None:
+        body = request.get_json(silent=True) or {}
+    username = body.get("username") if body.get("username") is not None else body.get("account")
+    username = username.strip() if isinstance(username, str) else ""
+    max_len = 254 if "@" in username else 64
     code = body.get("code")
     password = body.get("new_password")
     if not isinstance(password, str) or not valid_password(password):
         return jsonify(ok=False, error="新密码必须为 8 至 1024 位"), 400
-    if (not isinstance(username, str) or not username.strip() or len(username.strip()) > 64
+    if (not username or len(username) > max_len
             or not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code)):
         return jsonify(ok=False, error=INVALID), 400
     db = get_db()
     db.execute("BEGIN IMMEDIATE")
     try:
-        member = db.execute(
-            "SELECT m.id,m.password_hash,m.session_version,e.generation,e.verified,"
-            "r.nonce,r.email_generation,r.session_version AS issued_version,"
-            "r.expires_at,r.attempts "
-            "FROM members m JOIN member_email e ON e.member_id=m.id "
-            "JOIN password_recovery r ON r.member_id=m.id "
-            "WHERE m.username=? AND m.is_active=1 AND m.deleted_at IS NULL",
-            (username.strip(),),
-        ).fetchone()
+        candidate = _find_active_verified_member(db, username)
+        member = None
+        if candidate:
+            member = db.execute(
+                "SELECT m.id,m.password_hash,m.session_version,e.generation,e.verified,"
+                "r.nonce,r.email_generation,r.session_version AS issued_version,"
+                "r.expires_at,r.attempts "
+                "FROM members m JOIN member_email e ON e.member_id=m.id "
+                "JOIN password_recovery r ON r.member_id=m.id "
+                "WHERE m.id=? AND m.is_active=1 AND m.deleted_at IS NULL",
+                (candidate["id"],),
+            ).fetchone()
         if (not member or not member["verified"]
                 or member["generation"] != member["email_generation"]
                 or member["session_version"] != member["issued_version"]

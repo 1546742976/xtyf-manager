@@ -197,6 +197,7 @@ def favicon():
 
 
 # ---- 注册子模块蓝图（三个系统共用同一登录会话与页面风格）----
+from modules.association import manager_bridge as association
 from modules.assets import bp as assets_bp, migrate_assets
 
 app.register_blueprint(assets_bp)
@@ -434,6 +435,11 @@ def task_login_destination(candidate):
     """Only supported local task links can survive the login round trip."""
     if not isinstance(candidate, str):
         return '/'
+    if candidate == '/guild':
+        return '/guild'
+    if candidate in ('/association', '/association/', '/association/index.html',
+                     '/association/profile.html', '/association/rewards.html'):
+        return '/association/' if candidate in ('/association', '/association/index.html') else candidate
     if re.fullmatch(r'/assets(?:/detail\?id=[1-9]\d{0,18}|\?view=(?:mine|table))?', candidate):
         return candidate
     old_daily = re.fullmatch(r'/daily-projects(?:/([1-9]\d{0,18}))?', candidate)
@@ -444,6 +450,21 @@ def task_login_destination(candidate):
     return '/'
 
 
+def _find_internal_login_member(db, identifier):
+    row = db.execute(
+        "SELECT * FROM members WHERE username = ? AND is_active = 1 AND deleted_at IS NULL",
+        (identifier,),
+    ).fetchone()
+    if row is not None or "@" not in identifier:
+        return row
+    rows = db.execute(
+        "SELECT m.* FROM members m JOIN member_email e ON e.member_id=m.id "
+        "WHERE lower(e.address)=lower(?) AND e.verified=1 AND m.is_active=1 AND m.deleted_at IS NULL",
+        (identifier,),
+    ).fetchall()
+    return rows[0] if len(rows) == 1 else None
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     candidate = request.args.get('next', '') if request.method == 'GET' else (request.get_json(silent=True) or request.form).get('next', '')
@@ -451,55 +472,93 @@ def login():
     if request.method == "GET":
         if current_user():
             return redirect(destination)
-        return render_template("login.html", me=None, page="login", role_names=ROLE_NAMES)
+        portal_arg = request.args.get('portal', '')
+        portal = 'association' if (portal_arg == 'association' or destination.startswith('/association')) else 'internal'
+        if association.has_valid_local_session():
+            if portal == 'association' or (portal_arg != 'internal' and destination == '/'):
+                return redirect(destination if destination.startswith('/association') else '/association/')
+        return render_template(
+            "login.html",
+            me=None,
+            page="login",
+            association_web=True,
+            portal=portal,
+            dev_auth_bypass=bool(app.config.get("DEV_AUTH_BYPASS")),
+            mail_mode=app.config["MAIL_SETTINGS"]["mode"],
+        )
     data = request.get_json(silent=True) or request.form
-    return authenticate_login(data)
+    return authenticate_login(data, allow_association=True)
 
 
-def authenticate_login(data):
+def authenticate_login(data, *, allow_association=False):
     """One credential/rate-limit/session path for the website and native apps."""
     username = data.get("username") or ""
     password = data.get("password", "")
+    max_username = 254 if isinstance(username, str) and "@" in username else 64
     if (not isinstance(username, str) or not isinstance(password, str)
-            or len(username) > 64 or len(password) > 1024):
+            or len(username) > max_username or len(password) > 1024):
         return jsonify(ok=False, error="用户名或密码格式不正确", reason="invalid_payload"), 400
     username = username.strip()
+    portal_raw = data.get("portal")
+    portal = portal_raw.strip().lower() if isinstance(portal_raw, str) and portal_raw.strip().lower() in ("internal", "association", "auto") else "auto"
     destination = task_login_destination(data.get("next", ""))
     db = get_db()
-    keys = _login_counter_keys(username)
+    row = _find_internal_login_member(db, username)
+    keys = _login_counter_keys(row["username"]) if row else _login_counter_keys(username)
     now = int(time.time())
     wait = _login_gate(db, keys, now)
     if wait:
         return _retry_login(wait)
-    row = db.execute(
-        "SELECT * FROM members WHERE username = ? AND is_active = 1 AND deleted_at IS NULL", (username,)
-    ).fetchone()
-    if not valid_password(password) or row is None or not check_password_hash(row["password_hash"], password):
-        locked = _failed_login(db, keys, now)
-        if locked:
-            return _retry_login(locked)
-        return jsonify(ok=False, error="用户名或密码错误"), 400
-    db.execute("DELETE FROM login_attempts WHERE attempt_key=?", (keys[0],))
-    db.commit()
-    session.clear()
-    session.permanent = True
-    session["uid"] = row["id"]
-    session["session_version"] = row["session_version"]
-    return jsonify(ok=True, must_change_password=bool(row["must_change_password"]),
-                   redirect="/account" if row["must_change_password"] else destination)
+    if row is not None and valid_password(password) and check_password_hash(row["password_hash"], password):
+        db.execute("DELETE FROM login_attempts WHERE attempt_key=?", (keys[0],))
+        db.commit()
+        session.clear()
+        session.permanent = True
+        session["uid"] = row["id"]
+        session["session_version"] = row["session_version"]
+        target = "/account" if row["must_change_password"] else (
+            "/association/" if portal == "association" and destination == "/" else destination
+        )
+        return jsonify(ok=True, must_change_password=bool(row["must_change_password"]),
+                       account_type="internal", redirect=target)
+    if allow_association and valid_password(password) and not association.manager_identifier(username):
+        if portal == "internal":
+            if association.verify_local_credentials(username, password):
+                return jsonify(
+                    ok=False,
+                    error="该账号为外部酒馆账号，请切换到「外部酒馆」入口登录",
+                    portal_mismatch="association",
+                ), 403
+        else:
+            result = association.login_local(username, password)
+            if result:
+                db.execute("DELETE FROM login_attempts WHERE attempt_key=?", (keys[0],))
+                db.commit()
+                if result.get("banned"):
+                    return jsonify(**result), 403
+                return jsonify(**result, redirect="/association/")
+    locked = _failed_login(db, keys, now)
+    if locked:
+        return _retry_login(locked)
+    return jsonify(ok=False, error="用户名或密码错误"), 400
 
 
 @app.route("/logout", methods=["POST"])
 def logout():
+    association.revoke_local_session()
     session.clear()
     return redirect(url_for("login"))
 
 
 # ==================== 页面：看板（/）与任务管理（/manage）====================
 @app.route("/")
-@login_required
 def index():
-    return render_template("dashboard.html", me=current_user(), page="dashboard", role_names=ROLE_NAMES)
+    me = current_user()
+    if me is None:
+        if association.has_valid_local_session():
+            return redirect(url_for("association.page"))
+        return redirect(url_for("login", next="/"))
+    return render_template("dashboard.html", me=me, page="dashboard", role_names=ROLE_NAMES)
 
 
 @app.route("/tasks")
@@ -508,7 +567,7 @@ def tasks():
     task_type = 'daily' if request.args.get('type') == 'daily' else 'vehicle'
     project_id = request.args.get('project', '')
     project_id = project_id if re.fullmatch(r'[1-9]\d{0,18}', project_id) else ''
-    return render_template("board.html", me=current_user(), page="tasks", role_names=ROLE_NAMES,
+    return render_template("board.html", me=current_user(), page="tasks", role_names=ROLE_NAMES, association_web=True,
                            statuses=STATUSES, priorities=PRIORITIES, task_type=task_type,
                            project_id=project_id if task_type == 'daily' else '')
 
@@ -729,6 +788,9 @@ def export_csv():
 
 
 # ---- 模块导入即初始化（幂等）：gunicorn 启动时自动完成建表与兜底账号 ----
+association.install(app)
+from modules.association.guild_hub import bp as guild_hub_bp
+app.register_blueprint(guild_hub_bp)
 app.register_blueprint(create_client_blueprint(authenticate_login, STATUSES, PRIORITIES))
 app.register_blueprint(client_updates_bp)
 app.register_blueprint(site_updates_bp)
@@ -736,6 +798,7 @@ init_db()
 
 # ---- 本地调试入口（线上由 systemd 调用 gunicorn，不会走到这里）----
 if __name__ == "__main__":
+    association.start_mail_worker(app)
     start_invoice_worker()
     start_supplier_refresh_worker()
-    app.run(host="0.0.0.0", port=PORT)
+    app.run(host=os.environ.get("MANAGER_BIND_HOST", "0.0.0.0"), port=PORT)

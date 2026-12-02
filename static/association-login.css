@@ -1,0 +1,322 @@
+@font-face {
+  font-family: "Cloister Black";
+  src: url("/association/assets/CloisterBlack.ttf") format("truetype");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Tavern;
+  src: url("/association/assets/tavern-chinese.ttf") format("truetype");
+  font-display: swap;
+}
+
+.hidden,
+[hidden],
+.guild-actions.hidden,
+.guild-actions[hidden] {
+  display: none !important;
+}
+
+html[data-page="login"] body {
+  transition: background-color .35s ease, background-image .35s ease;
+}
+
+html[data-page="login"][data-portal="association"] body {
+  background:
+    linear-gradient(135deg, rgba(16, 10, 6, .58), rgba(24, 15, 9, .54)),
+    #21150e url("/association/assets/tavern.webp") center / cover fixed !important;
+}
+
+.login-card {
+  position: relative;
+  transition: background-color .32s ease, border-color .32s ease, box-shadow .32s ease, color .25s ease;
+}
+
+.portal-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset, rgba(127, 127, 127, .08));
+  margin-bottom: 4px;
+}
+
+.portal-switch-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  border-radius: 999px;
+  background: var(--accent, #2563eb);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+  transition: transform .26s cubic-bezier(.22, 1, .36, 1), background-color .28s ease;
+  pointer-events: none;
+}
+
+html[data-portal="association"] .portal-switch-thumb {
+  transform: translateX(100%);
+  background: linear-gradient(120deg, #b88a48, #e8c88a 52%, #c4944f);
+  box-shadow: inset 0 0 0 1px rgba(92, 56, 23, .65), 0 2px 8px rgba(0, 0, 0, .35);
+}
+
+.portal-tab {
+  position: relative;
+  z-index: 1;
+  min-height: 36px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color .2s ease;
+}
+
+.portal-tab.is-active {
+  color: #fff;
+}
+
+html[data-portal="association"] .portal-tab.is-active {
+  color: #24150a;
+}
+
+.login-card .login-mark {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 2px;
+}
+
+.medieval-divider {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 4px;
+}
+
+.medieval-divider::before,
+.medieval-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: linear-gradient(90deg, transparent, #d4ae6c);
+}
+
+.medieval-divider::after {
+  transform: rotate(180deg);
+}
+
+.medieval-divider i {
+  width: 8px;
+  height: 8px;
+  border: 1px solid #d4ae6c;
+  transform: rotate(45deg);
+}
+
+html[data-page="login"][data-portal="association"] .medieval-divider {
+  display: flex;
+}
+
+.guild-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.guild-actions .btn {
+  flex: 1 1 130px;
+}
+
+.guild-signup-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 480px) {
+  .guild-signup-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dev-bypass-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px dashed rgba(212, 174, 108, .7);
+  background: rgba(212, 174, 108, .12);
+}
+
+.login-card form:not(.hidden),
+#recovery-panel:not(.hidden),
+#guild-signup-panel:not(.hidden),
+#guild-reset-panel:not(.hidden) {
+  animation: loginPanelIn .24s cubic-bezier(.22, 1, .36, 1) both;
+}
+
+@keyframes loginPanelIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Medieval tavern skin for External Guild portal + signup/reset cards */
+html[data-page="login"][data-portal="association"] {
+  color-scheme: dark;
+  --card: #1d140e;
+  --surface-inset: #1d140e;
+  --surface-hover: #2d1e14;
+  --text: #fff2d6;
+  --muted: #cbb186;
+  --control-border: #b99760;
+  --primary: #e8c88a;
+  --focus-color: #e8c88a;
+}
+
+html[data-page="login"][data-portal="association"] .login-card {
+  background:
+    linear-gradient(168deg, rgba(38, 22, 13, .88), rgba(24, 14, 9, .94)),
+    url("/association/assets/oak-plank.webp") center / cover !important;
+  border: 3px double #c89d54 !important;
+  border-radius: 6px !important;
+  box-shadow:
+    inset 0 0 0 1px rgba(240, 211, 148, .22),
+    0 20px 55px rgba(0, 0, 0, .62) !important;
+  color: #ffe8bf;
+  font-family: "Cloister Black", Tavern, "SimSun", serif;
+}
+
+html[data-page="login"][data-portal="association"] .login-card :is(h1, h2, label, .sub, .ux-eyebrow, .login-footer, .dev-bypass-note) {
+  color: #ffe8bf;
+}
+
+html[data-page="login"][data-portal="association"] .login-card h1,
+html[data-page="login"][data-portal="association"] .login-card h2 {
+  letter-spacing: .06em;
+  text-shadow: 0 2px 3px #140905;
+}
+
+html[data-page="login"][data-portal="association"] .login-card input {
+  background: #1d140ee8 !important;
+  background-color: #1d140ee8 !important;
+  color: #fff2d6 !important;
+  -webkit-text-fill-color: #fff2d6 !important;
+  caret-color: #ffe8bf !important;
+  border: 1px solid #b99760 !important;
+  border-radius: 3px !important;
+  box-shadow: inset 1px 2px 6px rgba(10, 5, 2, .72), 0 1px 2px rgba(9, 5, 3, .6) !important;
+}
+
+html[data-page="login"][data-portal="association"] .login-card input::placeholder {
+  color: #bfa57a !important;
+  -webkit-text-fill-color: #bfa57a !important;
+}
+
+html[data-page="login"][data-portal="association"] .login-card input:hover,
+html[data-page="login"][data-portal="association"] .login-card input:focus,
+html[data-page="login"][data-portal="association"] .login-card input:focus-visible {
+  background: #241911f2 !important;
+  background-color: #241911f2 !important;
+  color: #fff5de !important;
+  -webkit-text-fill-color: #fff5de !important;
+  border-color: #e8c88a !important;
+  outline-color: #e8c88a;
+  box-shadow: inset 1px 2px 6px rgba(10, 5, 2, .76), 0 0 0 2px rgba(232, 200, 138, .28) !important;
+}
+
+html[data-page="login"][data-portal="association"] .login-card input:-webkit-autofill,
+html[data-page="login"][data-portal="association"] .login-card input:-webkit-autofill:hover,
+html[data-page="login"][data-portal="association"] .login-card input:-webkit-autofill:focus,
+html[data-page="login"][data-portal="association"] .login-card input:-webkit-autofill:active,
+html[data-page="login"][data-portal="association"] .login-card input:autofill {
+  -webkit-text-fill-color: #fff2d6 !important;
+  color: #fff2d6 !important;
+  caret-color: #ffe8bf !important;
+  background-color: #1d140e !important;
+  border: 1px solid #b99760 !important;
+  box-shadow: 0 0 0 1000px #1d140e inset !important;
+  transition: background-color 99999s ease-in-out 0s;
+}
+
+html[data-page="login"][data-portal="association"] .login-card .login-password-toggle {
+  color: #e6c68b;
+}
+
+html[data-page="login"][data-portal="association"] .login-card .btn.primary {
+  position: relative;
+  border: 3px double #5c3817;
+  border-radius: 3px;
+  background: linear-gradient(115deg, #b18343, #e8c88a 40%, #cba05f 74%, #b38a4a);
+  color: #29170b;
+  font-weight: 700;
+  letter-spacing: .1em;
+  box-shadow: inset 0 0 0 1px #f1d59a, 0 3px 6px rgba(14, 7, 4, .75);
+}
+
+html[data-page="login"][data-portal="association"] .login-card .btn.primary::before,
+html[data-page="login"][data-portal="association"] .login-card .btn.primary::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 50%;
+  background: #9c763a;
+  box-shadow: inset 0 1px #ffe2a4, 0 1px #624418;
+}
+
+html[data-page="login"][data-portal="association"] .login-card .btn.primary::before { left: 10px; }
+html[data-page="login"][data-portal="association"] .login-card .btn.primary::after { right: 10px; }
+
+html[data-page="login"][data-portal="association"] .login-card .btn.ghost,
+html[data-page="login"][data-portal="association"] .login-card .btn:not(.primary) {
+  border: 3px double #ba9962;
+  border-radius: 3px;
+  background: #302118;
+  color: #ffe8bf;
+}
+
+html[data-page="login"][data-portal="association"] .login-card .btn:hover {
+  filter: brightness(1.1);
+}
+
+html[data-page="login"][data-portal="association"] .portal-switch {
+  border-radius: 4px;
+  background: rgba(17, 10, 6, .82);
+  border: 2px solid #9e7d4b;
+}
+
+html[data-page="login"][data-portal="association"] .portal-switch-thumb,
+html[data-page="login"][data-portal="association"] .portal-tab {
+  border-radius: 2px;
+}
+
+html[data-page="login"][data-portal="association"] .portal-tab {
+  color: #e4c99d;
+}
+
+html[data-page="login"][data-portal="association"] .site-icp-footer {
+  background: rgba(20, 13, 9, .86);
+  color: #d6bd93;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-page="login"] body,
+  .login-card,
+  .portal-switch-thumb,
+  .portal-tab,
+  .login-card form:not(.hidden),
+  #recovery-panel:not(.hidden),
+  #guild-signup-panel:not(.hidden),
+  #guild-reset-panel:not(.hidden) {
+    transition: none;
+    animation: none;
+  }
+}

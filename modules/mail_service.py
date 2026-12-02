@@ -22,16 +22,25 @@ def settings():
     return current_app.config['MAIL_SETTINGS']
 
 
+def dev_auth_bypass():
+    return bool(current_app.config.get('DEV_AUTH_BYPASS'))
+
+
 def configure(app):
+    mode = os.environ.get('MAIL_MODE', 'off')
+    base_url = os.environ.get('PUBLIC_BASE_URL', '').rstrip('/')
+    if mode == 'preview' and not base_url:
+        base_url = f"http://127.0.0.1:{os.environ.get('PORT', '8520')}"
+    app.config['DEV_AUTH_BYPASS'] = os.environ.get('DEV_AUTH_BYPASS') == '1'
     app.config['MAIL_SETTINGS'] = {
-        'mode': os.environ.get('MAIL_MODE', 'off'),
+        'mode': mode,
         'host': os.environ.get('SMTP_HOST', ''),
         'port': int(os.environ.get('SMTP_PORT', '465')),
         'tls': os.environ.get('SMTP_TLS', 'ssl'),
         'username': os.environ.get('SMTP_USERNAME', ''),
         'password': os.environ.get('SMTP_PASSWORD', ''),
         'sender': os.environ.get('SMTP_FROM', ''),
-        'base_url': os.environ.get('PUBLIC_BASE_URL', '').rstrip('/'),
+        'base_url': base_url,
         'preview_dir': os.environ.get('MAIL_PREVIEW_DIR', str(Path(app.config['TASK_ATTACHMENTS_DIR']).parent / 'mail-preview')),
     }
 

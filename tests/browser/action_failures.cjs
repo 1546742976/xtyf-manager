@@ -20,7 +20,7 @@ async function api(page,url,data,method='POST') {
       server.once('exit',code=>{clearTimeout(timer);reject(new Error('server exit '+code));});
     });
     browser=await chromium.launch({headless:true});
-    const context=await browser.newContext({viewport:{width:1280,height:900}}), page=await context.newPage();
+    const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'}), page=await context.newPage();
     page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push(error.message));
     page.on('dialog',async d=>{alerts.push(d.message());await d.accept();});
@@ -52,8 +52,8 @@ async function api(page,url,data,method='POST') {
     await page.locator('#create-form .form-message').filter({hasText:'模拟创建失败'}).waitFor();
     assert.equal(await page.locator('#create-form [name=title]').inputValue(),'保留任务输入');await idle('#create-form button[type=submit]');
     await page.unroute('**/api/task');checks.push('duplicate task submit sends one request; failure restores controls and draft');
-    await page.goto(base+'/manage');
     await reject(`**/api/task/${task.id}/delete`);
+    await page.goto(base+'/manage');
     await page.locator(`[data-delete-task="${task.id}"]`).click();await idle(`[data-delete-task="${task.id}"]`);
     assert.ok((await api(page,'/api/data')).body.tasks.some(t=>t.id===task.id));await page.unroute(`**/api/task/${task.id}/delete`);
     await page.locator(`[data-edit-task="${task.id}"]`).click();

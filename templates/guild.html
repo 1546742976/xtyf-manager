@@ -1,0 +1,311 @@
+{% extends "base.html" %}
+{% block title %}冒险家协会{% endblock %}
+{% block content %}
+<div class="ux-page-head">
+  <div>
+    <p class="ux-eyebrow">TEAM / GUILD</p>
+    <h1>冒险家协会</h1>
+    <p>统一发布、修改与撤回酒馆委托；{% if me.role == 'admin' %}管理员可集中管理外部冒险家账号、奖赏柜台与邮件服务。{% else %}所有内部成员均可管理委托并查阅操作记录。{% endif %}</p>
+  </div>
+  <div class="ux-page-actions">
+    <button class="btn primary" id="guild-open-publish" type="button">+ 发布委托</button>
+    <a class="btn" href="{{ url_for('association.page') }}">打开酒馆视角 ↗</a>
+    <button class="btn" id="guild-refresh" type="button">刷新</button>
+  </div>
+</div>
+
+<p id="guild-feedback" class="form-message guild-feedback" role="status" aria-live="polite" hidden></p>
+
+<section class="guild-stats" id="guild-stats" aria-label="协会概览"></section>
+
+<nav class="guild-tabs" id="guild-tabs" role="tablist" aria-label="协会管理模块">
+  <button class="guild-tab is-active" type="button" role="tab" aria-selected="true" data-tab="quests">委托任务</button>
+  <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="deliveries" id="guild-tab-deliveries">交付审核</button>
+  <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="logs">操作日志</button>
+  {% if me.role == 'admin' %}
+  <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="users">外部用户管理</button>
+  <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="rewards">奖赏与邮件</button>
+  {% endif %}
+</nav>
+
+<section class="panel guild-pane" data-pane="quests" role="tabpanel">
+  <div class="guild-toolbar">
+    <input type="search" id="quest-filter-q" placeholder="搜索委托名称、详情或发布人">
+    <label class="toolbar-field"><span>状态</span>
+      <select id="quest-filter-status">
+        <option value="">全部状态</option>
+        <option value="active">发布中</option>
+        <option value="withdrawn">已撤回</option>
+      </select>
+    </label>
+    <label class="toolbar-field"><span>分类</span>
+      <select id="quest-filter-mark">
+        <option value="">全部分类</option>
+        <option value="视">视（视觉）</option>
+        <option value="机">机（机械）</option>
+        <option value="控">控（电控）</option>
+        <option value="宣">宣（运营/宣传）</option>
+        <option value="硬">硬（硬件）</option>
+      </select>
+    </label>
+    <span class="hint" id="quest-match-count"></span>
+  </div>
+  <div id="guild-quests-list" class="guild-card-list"></div>
+</section>
+
+<section class="panel guild-pane" data-pane="deliveries" role="tabpanel" hidden>
+  <div class="guild-toolbar">
+    <input type="search" id="delivery-filter-q" placeholder="搜索委托名、交付成员或备注">
+    <label class="toolbar-field"><span>审核状态</span>
+      <select id="delivery-filter-status">
+        <option value="">全部</option>
+        <option value="pending">待审核</option>
+        <option value="approved">已通过</option>
+        <option value="rejected">已打回</option>
+      </select>
+    </label>
+    <span class="hint" id="delivery-match-count"></span>
+  </div>
+  <div id="guild-deliveries-list" class="guild-card-list"></div>
+</section>
+
+<section class="panel guild-pane" data-pane="logs" role="tabpanel" hidden>
+  <div class="guild-toolbar">
+    <label class="toolbar-field"><span>分类</span>
+      <select id="log-filter-category">
+        <option value="">全部分类</option>
+        <option value="quests">委托任务</option>
+        <option value="deliveries">交付审核</option>
+        <option value="users">外部用户</option>
+        <option value="rewards">奖赏柜台</option>
+        <option value="mail">邮件配置</option>
+      </select>
+    </label>
+    <input type="search" id="log-filter-q" placeholder="搜索操作人、对象或摘要">
+  </div>
+  <div class="table-wrap">
+    <table class="guild-table">
+      <thead>
+        <tr><th>时间</th><th>分类</th><th>操作人</th><th>动作</th><th>目标</th><th>详情</th></tr>
+      </thead>
+      <tbody id="guild-logs-body"></tbody>
+    </table>
+  </div>
+</section>
+
+{% if me.role == 'admin' %}
+<section class="panel guild-pane" data-pane="users" role="tabpanel" hidden>
+  <div class="guild-section-head">
+    <div>
+      <h2>外部冒险家账号管理</h2>
+      <p class="ux-note">外部账号与内部成员完全隔离。可对外部账号执行封禁/解封、重置密码、修改邮箱、级联修改用户名或彻底删除全部关联数据。</p>
+    </div>
+    <button class="btn primary" id="guild-open-create-user" type="button">+ 创建外部账号</button>
+  </div>
+  <div class="guild-toolbar">
+    <input type="search" id="user-filter-q" placeholder="搜索用户名、昵称、姓名或邮箱">
+    <label class="toolbar-field"><span>状态</span>
+      <select id="user-filter-status">
+        <option value="">全部</option>
+        <option value="active">正常</option>
+        <option value="banned">已封禁</option>
+      </select>
+    </label>
+    <span class="hint" id="user-match-count"></span>
+  </div>
+  <div class="table-wrap">
+    <table class="guild-table">
+      <thead>
+        <tr><th>用户名</th><th>昵称 / 姓名 / 学号</th><th>邮箱</th><th>角色</th><th>铜币 / 任务</th><th>状态</th><th>操作</th></tr>
+      </thead>
+      <tbody id="guild-users-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel guild-pane" data-pane="rewards" role="tabpanel" hidden>
+  <div class="guild-split">
+    <div class="guild-subpanel">
+      <h2>奖赏柜台管理</h2>
+      <form id="guild-reward-form" class="form-grid">
+        <label>物品名称<input name="title" maxlength="80" required placeholder="例如：定制徽章"></label>
+        <label>价格（铜币，上架后固定）<input name="price" type="number" min="1" max="1000000" required value="10"></label>
+        <label>库存（件）<input name="stock" type="number" min="0" step="1" required value="1"></label>
+        <label class="span-2">奖赏图片（JPG/PNG/WebP ≤ 5MB）<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+        <div class="span-2"><button class="btn primary" type="submit">上架奖赏</button></div>
+      </form>
+      <div id="guild-rewards-grid" class="guild-rewards-grid"></div>
+    </div>
+
+    <div class="guild-subpanel">
+      <h2>协会邮件配置</h2>
+      <p id="guild-mail-status" class="ux-note"></p>
+      <form id="guild-mail-form" class="form-grid">
+        <label class="span-2 guild-check">
+          <input type="checkbox" name="use_override" id="guild-mail-override-toggle">
+          <span>启用独立 SMTP 覆盖主系统邮件服务（默认关闭，直接继承主系统配置）</span>
+        </label>
+        <label class="span-2">兑换通知收件邮箱（可选；继承主系统时默认发给主系统发件箱）
+          <input name="recipient" type="email" maxlength="254" placeholder="admin@example.com">
+        </label>
+        <div id="guild-mail-override-fields" class="span-2 guild-mail-fields" hidden>
+          <label>发件邮箱<input name="sender" type="email" maxlength="254" placeholder="guild@example.com"></label>
+          <label>SMTP 主机<input name="host" maxlength="253" placeholder="smtp.example.com"></label>
+          <label>加密方式
+            <select name="mode">
+              <option value="ssl">SSL/TLS</option>
+              <option value="starttls">STARTTLS</option>
+            </select>
+          </label>
+          <label>端口<input name="port" type="number" min="1" max="65535" value="465"></label>
+          <label>SMTP 登录账号<input name="username" maxlength="254" autocomplete="off"></label>
+          <label>邮箱授权码（留空则保留原授权码）<input name="password" type="password" maxlength="512" autocomplete="new-password"></label>
+        </div>
+        <div class="span-2"><button class="btn primary" type="submit">保存邮件设置</button></div>
+      </form>
+
+      <h3 class="guild-subheading">最近兑换记录</h3>
+      <div id="guild-redemptions-list" class="guild-mini-list"></div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<dialog id="guild-quest-dialog" class="guild-dialog" aria-labelledby="guild-quest-dialog-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-quest-dialog-title">发布委托</h2>
+    <button class="btn" type="button" data-close-dialog="guild-quest-dialog">关闭</button>
+  </div>
+  <form id="guild-quest-form" class="form-grid">
+    <input type="hidden" name="id">
+    <label class="span-2">委托标题<input name="name" maxlength="80" required placeholder="输入委托名称"></label>
+    <label>分类
+      <select name="mark" required>
+        <option value="视">视（视觉）</option>
+        <option value="机">机（机械）</option>
+        <option value="控">控（电控）</option>
+        <option value="宣">宣（宣传）</option>
+        <option value="硬">硬（硬件）</option>
+      </select>
+    </label>
+    <label>铜币报酬<input name="coins" type="number" min="0" max="100000" value="5" required></label>
+    <label class="span-2">最多领取人数<input name="capacity" type="number" min="1" step="1" value="1" required></label>
+    <label class="span-2">任务要求<textarea name="detail" rows="4" maxlength="1200" required placeholder="描述任务内容、验收标准与交付要求"></textarea></label>
+    <p id="guild-quest-form-error" class="error span-2" role="alert" hidden></p>
+    <div class="span-2 guild-dialog-actions">
+      <button class="btn" type="button" data-close-dialog="guild-quest-dialog">取消</button>
+      <button class="btn primary" type="submit">保存委托</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="guild-withdraw-dialog" class="guild-dialog" aria-labelledby="guild-withdraw-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-withdraw-title">撤回委托</h2>
+    <button class="btn" type="button" data-close-dialog="guild-withdraw-dialog">关闭</button>
+  </div>
+  <form id="guild-withdraw-form" class="form-grid">
+    <input type="hidden" name="id">
+    <p class="span-2 ux-note" id="guild-withdraw-desc"></p>
+    <label class="span-2">撤回原因（可选，将记入历史记录）
+      <textarea name="reason" rows="3" maxlength="300" placeholder="例如：需求变更、已改由内部任务承接"></textarea>
+    </label>
+    <p id="guild-withdraw-error" class="error span-2" role="alert" hidden></p>
+    <div class="span-2 guild-dialog-actions">
+      <button class="btn" type="button" data-close-dialog="guild-withdraw-dialog">取消</button>
+      <button class="btn danger" type="submit">确认撤回</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="guild-history-dialog" class="guild-dialog guild-dialog-wide" aria-labelledby="guild-history-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-history-title">委托变更历史</h2>
+    <button class="btn" type="button" data-close-dialog="guild-history-dialog">关闭</button>
+  </div>
+  <div id="guild-history-body" class="guild-history-body"></div>
+</dialog>
+
+<dialog id="guild-image-dialog" class="guild-dialog guild-dialog-wide" aria-labelledby="guild-image-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-image-title">交付图片预览</h2>
+    <button class="btn" type="button" data-close-dialog="guild-image-dialog">关闭</button>
+  </div>
+  <p id="guild-image-meta" class="ux-note"></p>
+  <p id="guild-image-note"></p>
+  <div id="guild-image-host" class="guild-image-host"></div>
+</dialog>
+
+<dialog id="guild-reject-dialog" class="guild-dialog" aria-labelledby="guild-reject-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-reject-title">打回交付并邮件通知</h2>
+    <button class="btn" type="button" data-close-dialog="guild-reject-dialog">关闭</button>
+  </div>
+  <form id="guild-reject-form" class="form-grid">
+    <input type="hidden" name="submission_id">
+    <p class="span-2 ux-note" id="guild-reject-desc"></p>
+    <label class="span-2">打回原因（必填，将随邮件发送给提交人并在酒馆提示）
+      <textarea name="reason" rows="3" maxlength="300" required placeholder="例如：验收图片不清晰、缺少关键步骤截图等"></textarea>
+    </label>
+    <p id="guild-reject-error" class="error span-2" role="alert" hidden></p>
+    <div class="span-2 guild-dialog-actions">
+      <button class="btn" type="button" data-close-dialog="guild-reject-dialog">取消</button>
+      <button class="btn danger" type="submit">确认打回并通知</button>
+    </div>
+  </form>
+</dialog>
+
+{% if me.role == 'admin' %}
+<dialog id="guild-user-create-dialog" class="guild-dialog" aria-labelledby="guild-user-create-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-user-create-title">创建外部冒险家账号</h2>
+    <button class="btn" type="button" data-close-dialog="guild-user-create-dialog">关闭</button>
+  </div>
+  <form id="guild-user-create-form" class="form-grid">
+    <label>用户名（2–48 位，不含空格与 @）<input name="username" minlength="2" maxlength="48" required></label>
+    <label>角色
+      <select name="role">
+        <option value="member">成员</option>
+        <option value="reader">只读</option>
+        <option value="admin">协会管理员</option>
+      </select>
+    </label>
+    <label>邮箱（可选，支持邮箱登录与找回密码）<input name="email" type="email" maxlength="254"></label>
+    <label>昵称（可选，默认同用户名）<input name="nickname" maxlength="48"></label>
+    <label>姓名（可选）<input name="real_name" maxlength="48"></label>
+    <label>学号（可选）<input name="student_id" maxlength="32"></label>
+    <label class="span-2">初始密码（留空自动生成）<input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"></label>
+    <p id="guild-user-create-error" class="error span-2" role="alert" hidden></p>
+    <div class="span-2 guild-dialog-actions">
+      <button class="btn" type="button" data-close-dialog="guild-user-create-dialog">取消</button>
+      <button class="btn primary" type="submit">创建账号</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="guild-user-action-dialog" class="guild-dialog" aria-labelledby="guild-user-action-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-user-action-title">账号操作</h2>
+    <button class="btn" type="button" data-close-dialog="guild-user-action-dialog">关闭</button>
+  </div>
+  <form id="guild-user-action-form" class="form-grid">
+    <input type="hidden" name="mode">
+    <input type="hidden" name="target">
+    <p id="guild-user-action-desc" class="span-2 ux-note"></p>
+    <label class="span-2" id="guild-user-action-field">
+      <span id="guild-user-action-label">输入</span>
+      <input name="value" maxlength="256">
+    </label>
+    <p id="guild-user-action-error" class="error span-2" role="alert" hidden></p>
+    <div class="span-2 guild-dialog-actions">
+      <button class="btn" type="button" data-close-dialog="guild-user-action-dialog">取消</button>
+      <button class="btn primary" id="guild-user-action-submit" type="submit">确认</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='guild-hub.js') }}"></script>
+{% endblock %}

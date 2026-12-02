@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>珍宝柜台 · 巡天御风</title>
+  <link rel="stylesheet" href="tavern.css">
+  <link rel="preload" href="assets/door-left.webp" as="image">
+  <link rel="preload" href="assets/door-right.webp" as="image">
+  <script defer src="guild.js"></script>
+</head>
+<body class="ledger">
+  <div class="room-corners">
+    <a class="wood-sign return-sign" href="./">← 推门回吧台</a>
+    <div class="room-corner-tools">
+      <a class="wood-sign is-staff" id="back-manager" data-staff-link href="/guild" hidden>员工通道</a>
+      <button id="music" class="hud-sound" type="button" aria-label="声音" aria-pressed="false">声音</button>
+      <button type="button" class="wood-sign is-exit" data-action="logout">离店</button>
+    </div>
+  </div>
+  <main>
+    <h1 class="room-title">珍宝柜台</h1>
+    <p id="notice" role="status"></p>
+    <div id="shop" hidden>
+      <section>
+        <div class="room-section-head">
+          <h2>奖赏柜台</h2>
+          <a class="room-inline-link" href="profile.html">翻阅冒险家名册 →</a>
+        </div>
+        <p id="balance"></p>
+        <div id="catalogue"></div>
+      </section>
+      <section><h2>兑换记录</h2><button type="button" id="refresh">刷新记录</button><div id="history"></div></section>
+    </div>
+  </main>
+</body></html>
