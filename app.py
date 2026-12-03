@@ -25,7 +25,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from flask import (Flask, Response, g, jsonify, redirect, render_template,
-                   request, session, url_for, abort, send_from_directory)
+                   request, session, url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
 
 # ---- 本项目的公共模块与子模块（子模块的蓝图注册见下方 app.register_blueprint）----
@@ -63,6 +63,7 @@ from modules.client_api import create_client_blueprint
 from modules.client_updates import bp as client_updates_bp
 from modules.site_updates import bp as site_updates_bp
 from modules.pwa import init_pwa
+from modules.asset_cache import init_asset_cache, serve_vendor
 
 # ---- 关键路径与端口（secret.key 用于会话签名，首次运行自动生成）----
 SECRET_PATH = os.environ.get("PROGRESS_SECRET_PATH", os.path.join(BASE_DIR, "secret.key"))
@@ -186,14 +187,12 @@ _WEB_VENDOR_FILES = {
 
 @app.get('/vendor/<path:rel>')
 def web_vendor(rel):
-    if rel not in _WEB_VENDOR_FILES:
-        abort(404)
-    return send_from_directory(os.path.join(BASE_DIR, 'static', 'vendor'), rel, max_age=604800)
+    return serve_vendor(os.path.join(app.static_folder, 'vendor'), rel, _WEB_VENDOR_FILES)
 
 
 @app.get('/favicon.ico')
 def favicon():
-    return redirect(url_for('static', filename='brand/app-icon-256.png'))
+    return redirect(url_for('static', filename='pwa/icon-192.png'))
 
 
 # ---- 注册子模块蓝图（三个系统共用同一登录会话与页面风格）----
@@ -227,6 +226,7 @@ app.register_blueprint(email_bp)
 app.register_blueprint(password_recovery_bp)
 app.register_blueprint(workspace_settings_bp)
 app.context_processor(theme_context)
+init_asset_cache(app, _WEB_VENDOR_FILES)
 init_pwa(app)
 init_security(app)
 

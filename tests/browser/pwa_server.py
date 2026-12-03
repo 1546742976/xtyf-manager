@@ -19,8 +19,9 @@ with tempfile.TemporaryDirectory(prefix='xtyf-pwa-browser-') as directory:
     os.environ['PROGRESS_PWA_ENABLED'] = '1'
     os.environ['PROGRESS_COOKIE_SECURE'] = '0'
     from app import app
-    from flask import jsonify, request, send_from_directory
+    from flask import jsonify, request
     from modules import invoices
+    from modules.asset_cache import file_version, send_public_file
     from modules.pwa import PUBLIC_FILES, WORKER_SCRIPTS, refresh_public_resources
     from werkzeug.serving import WSGIRequestHandler, make_server
     invoices.start_invoice_worker = lambda: None
@@ -40,8 +41,8 @@ with tempfile.TemporaryDirectory(prefix='xtyf-pwa-browser-') as directory:
     original_static = app.view_functions['static']
 
     def static(filename):
-        if filename in PUBLIC_FILES:
-            return send_from_directory(root / 'static', filename)
+        if filename == 'pwa.css':
+            return send_public_file(root / 'static', filename, file_version(root / 'static', filename))
         return original_static(filename=filename)
     app.view_functions['static'] = static
 

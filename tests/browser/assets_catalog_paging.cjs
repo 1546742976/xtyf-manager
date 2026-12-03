@@ -134,16 +134,20 @@ async function main(){
       finally{clearTimeout(timeout);saveResolve=null;}
     }else downloaded=await ui.locator('#asset-label-download').evaluate(async a=>Array.from(new Uint8Array(await(await fetch(a.href)).arrayBuffer())));
     assert.deepEqual(Buffer.from(downloaded),await labelResponse.body,'download retains the generated preview bytes');
-    const metadata=await ui.locator('#asset-label-download').evaluate(async (_a,downloaded)=>{
-      const pdf=await import('/vendor/pdfjs/pdf.mjs');
-      // Match the product: static CMaps load in the worker, not the native business fetch adapter.
-      const doc=await pdf.getDocument({data:new Uint8Array(downloaded),isEvalSupported:false,useWorkerFetch:true,cMapUrl:new URL('/vendor/pdfjs/cmaps/',window.XTYFLocation?.href||location.href).href,cMapPacked:true}).promise;
-      try{
-        let text='';for(let p=1;p<=doc.numPages;p++)text+=(await(await doc.getPage(p)).getTextContent()).items.map(i=>i.str).join(' ');
-        return {pages:doc.numPages,text};
-      }finally{await doc.destroy();}
-    },downloaded);
-    for(const id of selected)assert(metadata.text.includes('M:'+id),'PDF includes selected identity '+id);
+    // Check the actual downloaded PDF independently of the preview worker.
+    const metadata=JSON.parse(execFileSync(python,['-B','-c',String.raw`
+import io
+import json
+import re
+import sys
+
+import pdfplumber
+
+with pdfplumber.open(io.BytesIO(sys.stdin.buffer.read())) as pdf:
+    text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+    print(json.dumps({"pages": len(pdf.pages), "text": text, "ids": re.findall(r"M:\s*(\d+)", text)}))
+`],{cwd:root,input:Buffer.from(downloaded),encoding:'utf8'}));
+    assert.deepEqual(metadata.ids.map(Number).sort((a,b)=>a-b),[...selected].sort((a,b)=>a-b),'PDF includes all selected identities');
     assert(metadata.text.includes('分页合成'),'Chinese item text remains in PDF');
     if(query.get('paper')==='thermal')assert.equal(metadata.pages,selected.length,'labels after the twelfth remain previewable');
     if(metadata.pages>1){await ui.locator('#asset-label-next').click();await ui.locator('#asset-label-page').filter({hasText:`第 2 / ${metadata.pages} 页`}).waitFor();}

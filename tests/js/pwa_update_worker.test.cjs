@@ -16,7 +16,7 @@ test('verified updates wait for an explicit activation request from a same-origi
       addEventListener: (name, handler) => listeners.set(name, handler),
       skipWaiting: async () => { activations++; },
     },
-    caches: {open: async () => ({put: async () => {}})},
+    caches: {keys: async () => [], open: async () => ({put: async () => {}})},
   });
   async function dispatch(name, data = {}) {
     const pending = [];

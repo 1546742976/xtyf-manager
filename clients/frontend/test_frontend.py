@@ -35,6 +35,7 @@ class FrontendTests(unittest.TestCase):
         from urllib.parse import urlencode
         def url_for(name,**options):
             if name=='static':return '/static/'+options['filename']
+            if name=='web_vendor':return '/vendor/'+options['rel']
             return urls[name]+('?' + urlencode(options) if options else '')
         env=Environment(loader=DictLoader(self.templates),autoescape=True)
         env.policies['json.dumps_kwargs']={'ensure_ascii':False,'sort_keys':True}
@@ -80,7 +81,7 @@ class FrontendTests(unittest.TestCase):
         self.assertNotIn('security.js',self.templates['_security_head.html'])
         self.assertNotIn('new EventSource',(self.dist/'static/invoices.js').read_text(encoding='utf-8'))
         self.assertIn('InvoiceJobPolling.create',(self.dist/'static/invoices.js').read_text(encoding='utf-8'))
-        self.assertIn('static/invoice-polling.js', self.templates['invoices.html'])
+        self.assertIn("url_for('static', filename='invoice-polling.js')", self.templates['invoices.html'])
         self.assertTrue((self.dist/'static/invoice-polling.js').is_file())
 
     def test_navigation_adaptation_preserves_unrelated_identifiers(self):

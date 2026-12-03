@@ -2,10 +2,7 @@
  * This worker receives only transferable RGBA pixel buffers, never network data.
  */
 'use strict';
-// A precached response gives the worker the versioned cache URL as its location.
-const query = self.location?.search || '';
-const offline = query === '?offline=1' || query.startsWith('?v=');
-importScripts('./vendor/asset-tools/zxing.js' + (offline ? '?offline=1' : ''));
+importScripts('./vendor/asset-tools/zxing.js');
 const reader=new self.ZXing.MultiFormatReader();
 self.onmessage=event=>{
   const {generation,width,height,rgba}=event.data||{};

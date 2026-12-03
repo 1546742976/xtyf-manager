@@ -5,12 +5,12 @@ append the stable U: identity to their M: model code, independently of vendor SN
 """
 from io import BytesIO
 from math import floor, isfinite
-import json
 from pathlib import Path
 import re
 
 from flask import Blueprint, request, send_file, jsonify, abort
 from common import BASE_DIR, get_db, login_required
+from modules.asset_cache import file_version, pdf_vendor_lock, send_public_file
 from modules.assets import Invalid, row
 from modules.asset_specs import specification_groups, supplier_data, supplier_rows
 
@@ -20,16 +20,20 @@ TEXT_FIELDS = {"name": True, "spec": True, "manufacturer": False, "supplier": Fa
 
 
 @bp.get("/vendor/pdfjs/<path:resource>")
-def pdf_resource(resource):
+@bp.get("/vendor/pdfjs/v/<version>/<path:resource>")
+def pdf_resource(resource, version=None):
     """Expose only pinned public PDF.js assets, never the client source tree."""
     frontend = Path(BASE_DIR) / "clients" / "frontend"
-    locked = json.loads((frontend / "vendor-lock.json").read_text(encoding="utf-8"))["files"]
-    name = "pdfjs/" + resource
+    revision, locked = pdf_vendor_lock(frontend)
     root = (frontend / "vendor" / "pdfjs").resolve()
     target = (root / resource).resolve()
-    if name not in locked or not target.is_relative_to(root) or not target.is_file():
+    if resource not in locked or not target.is_relative_to(root) or (version is not None and version != revision):
         abort(404)
-    return send_file(target, mimetype="text/javascript" if resource.endswith(".mjs") else None, max_age=86400)
+    actual = file_version(root, resource)
+    if actual != locked[resource]:
+        abort(404)
+    return send_public_file(root, resource, actual, legacy_max_age=86400, pinned_path=version is not None,
+                            mime="text/javascript" if resource.endswith(".mjs") else None)
 
 
 def _clamp(value, low, high):

@@ -168,8 +168,8 @@
       }
       if(own!==generation)return;
       if(content.length>20*1024*1024||new TextDecoder().decode(content.subarray(0,5))!=='%PDF-')throw Error('服务器没有返回有效 PDF');
-      pdfjs??=await import('/vendor/pdfjs/pdf.mjs');if(own!==generation)return;
       const vendor=new URL('/vendor/pdfjs/',location.href).href;
+      pdfjs??=await import(vendor+'pdf.mjs');if(own!==generation)return;
       pdfjs.GlobalWorkerOptions.workerSrc=vendor+'pdf.worker.mjs';
       // Fetch fonts in the local worker, not the business frame's native API adapter.
       const loading=pdfjs.getDocument({data:content.slice(),isEvalSupported:false,enableXfa:false,useSystemFonts:true,useWorkerFetch:true,

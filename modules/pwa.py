@@ -8,11 +8,12 @@ from pathlib import Path
 from flask import Blueprint, Response, abort, current_app, jsonify, redirect, request, session
 
 from common import current_user
+from modules.asset_cache import static_bytes
 
 bp = Blueprint('pwa', __name__)
 PUBLIC_ENDPOINTS = frozenset({'pwa.manifest', 'pwa.worker', 'pwa.public_resource'})
-# Deliberately narrow: business JS/CSS, API responses, avatars, PDFs and uploads
-# remain network-only. Adding a resource requires reviewing its bytes and MIME.
+# Resources required for offline startup are preinstalled. Other public UI
+# resources are loaded on demand through the browser's HTTP cache.
 PUBLIC_FILES = {
     'pwa/offline.html': 'text/html',
     'pwa/icon-192.png': 'image/png',
@@ -50,7 +51,7 @@ def build_config(root, *, public_bytes=None):
     root = Path(root)
     resources = {}
     for name, mime in PUBLIC_FILES.items():
-        data = (root / 'static' / name).read_bytes()
+        data = static_bytes(root / 'static', name)
         if len(data) > MAX_FILE_BYTES:
             raise RuntimeError('PWA resource exceeds cache limit: ' + name)
         if public_bytes is not None:
@@ -80,7 +81,6 @@ def init_pwa(app):
 
     app.register_blueprint(bp)
     app.context_processor(lambda: {
-        'pwa_version': app.extensions['pwa']['version'],
         'pwa_enabled': app.config['PWA_ENABLED'],
         'pwa_local_owner': local_owner,
     })
@@ -136,7 +136,12 @@ def share():
 
 @bp.get('/manifest.webmanifest')
 def manifest():
-    version = current_app.extensions['pwa']['version']
+    resources = current_app.extensions['pwa']['resources']
+
+    def icon(name):
+        path = f'/static/pwa/{name}.png'
+        return f'{path}?v={resources[path]["sha256"]}'
+
     data = {
         'id': '/', 'name': '巡天御风管理系统', 'short_name': '巡天御风',
         'lang': 'zh-CN', 'start_url': '/', 'scope': '/', 'display': 'standalone',
@@ -153,13 +158,15 @@ def manifest():
             'params': {'files': [{'name': 'images', 'accept': ['image/jpeg', 'image/png', 'image/webp']}]},
         },
         'icons': [
-            {'src': f'/static/pwa/icon-{size}.png?v={version}', 'sizes': f'{size}x{size}',
+            {'src': icon(f'icon-{size}'), 'sizes': f'{size}x{size}',
              'type': 'image/png', 'purpose': 'any'} for size in (192, 512)
-        ] + [{'src': f'/static/pwa/maskable-512.png?v={version}', 'sizes': '512x512',
+        ] + [{'src': icon('maskable-512'), 'sizes': '512x512',
               'type': 'image/png', 'purpose': 'maskable'}],
     }
-    return Response(json.dumps(data, ensure_ascii=False), content_type='application/manifest+json; charset=utf-8',
-                    headers={'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
+    response = Response(json.dumps(data, ensure_ascii=False), content_type='application/manifest+json; charset=utf-8',
+                        headers={'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
+    response.add_etag()
+    return response.make_conditional(request)
 
 
 @bp.get('/pwa/resources/<version>/<path:name>')
@@ -176,6 +183,8 @@ def public_resource(version, name):
 @bp.get('/sw.js')
 def worker():
     source = current_app.extensions['pwa']['worker'] if current_app.config['PWA_ENABLED'] else RETIRE_WORKER
-    return Response(source, content_type='text/javascript; charset=utf-8',
-                    headers={'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/',
-                             'X-Content-Type-Options': 'nosniff'})
+    response = Response(source, content_type='text/javascript; charset=utf-8',
+                        headers={'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/',
+                                 'X-Content-Type-Options': 'nosniff'})
+    response.add_etag()
+    return response.make_conditional(request)

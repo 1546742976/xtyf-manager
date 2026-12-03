@@ -1,8 +1,9 @@
 """Install metadata, privacy headers, deployment contents and content revisions."""
 import hashlib
 import io
+import re
 from contextlib import closing
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 from uuid import uuid4
 import json
 import os
@@ -110,6 +111,43 @@ class TestPWA(unittest.TestCase):
         client.post('/logout')
         self.assertIn(client.get('/tasks').status_code, (302, 401))
         self.assertEqual(client.get('/api/data').status_code, 401)
+
+    def test_ui_files_and_their_dependencies_use_byte_stable_urls(self):
+        client = app_module.app.test_client()
+        client.post('/login', json={'username': 'admin', 'password': 'ci-test-password-only'})
+
+        def cached(url):
+            with client.get(url) as response:
+                self.assertEqual(response.status_code, 200, url)
+                self.assertRegex(url, r'\?v=[0-9a-f]{64}$')
+                self.assertEqual(url.rsplit('=', 1)[1], hashlib.sha256(response.data).hexdigest())
+                self.assertEqual(response.cache_control.max_age, 365 * 24 * 60 * 60)
+                self.assertTrue(response.cache_control.immutable)
+                self.assertFalse({'Cookie', 'Authorization'} & set(response.vary))
+                self.assertNotIn('Set-Cookie', response.headers)
+                self.assertNotIn('X-CSRF-Token', response.headers)
+                return response.data.decode() if response.mimetype.startswith('text/') else None
+
+        for page, path, dependency in (
+            ('/', '/static/themes.css', 'theme-assets/xueli-atlas.webp'),
+            ('/assets', '/static/asset-camera.js', 'asset-zxing-worker.js'),
+            ('/funds/', '/vendor/bootstrap-icons/bootstrap-icons.min.css', 'fonts/bootstrap-icons.woff2'),
+            ('/association/', 'tavern.css', 'assets/tavern.webp'),
+        ):
+            html = client.get(page).text
+            reference = re.search(re.escape(path) + r'\?v=[0-9a-f]+', html)[0]
+            url = urljoin(page, reference)
+            source = cached(url)
+            subresource = re.search(re.escape(dependency) + r'\?v=[0-9a-f]+', source)[0]
+            cached(urljoin(url, subresource))
+            unpinned = client.get(url.split('?')[0] + '?v=stale')
+            self.assertTrue(unpinned.cache_control.no_cache)
+            self.assertFalse(unpinned.cache_control.immutable)
+            unpinned.close()
+
+        for path in ('/sw.js', '/manifest.webmanifest'):
+            current = client.get(path)
+            self.assertEqual(client.get(path, headers={'If-None-Match': current.headers['ETag']}).status_code, 304)
 
     def test_workflow_shortcuts_and_share_target(self):
         client = app_module.app.test_client()

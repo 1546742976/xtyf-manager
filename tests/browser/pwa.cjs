@@ -67,6 +67,18 @@ async function cacheSnapshot(target) {
   assert.equal((await page.evaluate(async()=>{const r=await navigator.serviceWorker.getRegistration();return r.scope;})),base+'/');
   passed.push('manifest, real icons, secure loopback and root service-worker registration');
 
+  phase='public UI CSS is reused on the next page';
+  await page.goto(base+'/tasks');
+  const css = await page.evaluate(() => {
+   const url = document.querySelector('link[href^="/static/ui.css?v="]').href;
+   const entry = performance.getEntriesByName(url).at(-1);
+   return {size:entry.decodedBodySize, transferred:entry.transferSize};
+  });
+  assert.ok(css.size > 0);
+  assert.equal(css.transferred,0);
+  await page.goto(base+'/');
+  passed.push('a second page reuses the public stylesheet without transferring bytes');
+
   phase='share target adds an image to a selected delivery draft only';
   const shareTarget=manifest.data.share_target;
   assert.deepEqual([shareTarget.action,shareTarget.method,shareTarget.enctype,shareTarget.params.files[0].name],

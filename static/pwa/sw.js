@@ -14,13 +14,13 @@ const WORKSPACE_RESOURCES = new Map([
 const PAGES = new Set(['/', '/login', '/account', '/tasks', '/manage', '/members',
   '/assets', '/assets/detail', '/funds/', '/invoices/', '/discussions', '/discussions/', '/updates', '/admin/security', '/guild',
   '/association', '/association/', '/association/index.html', '/association/profile.html', '/association/rewards.html']);
-const resourceURL = path => path + '?v=' + CONFIG.version;
+const resourceURL = path => path + '?v=' + CONFIG.resources[path].sha256;
 
 function publicPath(request) {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin ||
       request.headers.has('Range') || request.headers.has('Authorization') || !Object.hasOwn(CONFIG.resources, url.pathname) ||
-      url.search !== '?v=' + CONFIG.version) return null;
+      url.search !== '?v=' + CONFIG.resources[url.pathname].sha256) return null;
   return url.pathname;
 }
 
@@ -65,7 +65,18 @@ async function verified(response, path) {
 
 function fetchPublic(path) {
   // Never send session cookies to this public-resource-only cache path.
-  return fetch(resourceURL(path), {credentials: 'omit', cache: 'no-cache', redirect: 'error'});
+  return fetch(resourceURL(path), {credentials: 'omit', redirect: 'error'});
+}
+
+async function reuseResource(path, previousCaches) {
+  for (const cacheName of previousCaches) {
+    const response = await caches.match(resourceURL(path), {cacheName});
+    if (await verified(response, path)) return response;
+    // Older deployments stored the same files under the whole worker version.
+    const legacy = await caches.match(path + '?v=' + cacheName.slice(PREFIX.length), {cacheName});
+    if (await verified(legacy, path)) return legacy;
+  }
+  return null;
 }
 
 async function fetchBundleResource(path) {
@@ -87,8 +98,10 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     try {
       const responses = [];
+      const previous = (await caches.keys()).filter(name => name.startsWith(PREFIX) && name !== CACHE);
       for (const path of Object.keys(CONFIG.resources)) {
-        responses.push([path, await fetchBundleResource(path)]);
+        const saved = await reuseResource(path, previous);
+        responses.push([path, saved || await fetchBundleResource(path)]);
       }
       const cache = await caches.open(CACHE);
       for (const [path, response] of responses) await cache.put(resourceURL(path), response);
@@ -121,30 +134,29 @@ async function navigation(request) {
     // HTTP errors and redirects retain their original meaning.
     return await fetch(request, {cache: 'no-store'});
   } catch (error) {
-    const response = await caches.match(resourceURL(OFFLINE), {cacheName: CACHE});
-    if (await verified(response, OFFLINE)) return response;
+    const response = await cachedResource(OFFLINE);
+    if (response) return response;
     // Browser's offline error is safer than an old private page.
     throw error;
   }
 }
 
-async function publicResource(path) {
+async function cachedResource(path) {
   try {
-    return await fetchPublic(path);
-  } catch (error) {
-    // Runtime is read-only. In-flight old requests can never recreate a cache
-    // removed by an upgrade/retirement. The public allowlist is installed
-    // atomically and contains the offline workspace and its dependencies.
     const response = await caches.match(resourceURL(path), {cacheName: CACHE});
     if (await verified(response, path)) return response;
-    throw error;
-  }
+  } catch (_) { /* A failed local read can still use the network. */ }
+  return null;
+}
+
+async function publicResource(path) {
+  // Runtime stays read-only so a retired worker cannot recreate its cache.
+  return await cachedResource(path) || fetchPublic(path);
 }
 
 async function offlineResource(path) {
-  const saved = await caches.match(resourceURL(path), {cacheName: CACHE});
-  if (await verified(saved, path)) return saved;
-  return fetchBundleResource(path);
+  const saved = await cachedResource(path);
+  return saved || fetchBundleResource(path);
 }
 
 self.addEventListener('fetch', event => {

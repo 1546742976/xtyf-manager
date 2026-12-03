@@ -129,7 +129,7 @@ async function main(){
     // Delay the final extension while the base ledger script is registered.
     // Initial data loading must wait for all classic scripts to finish, so
     // lifecycle controls cannot disappear when catalog responses are fast.
-    const lifecycleRoute='**/static/asset-lifecycle.js';
+    const lifecycleRoute=url=>url.pathname==='/static/asset-lifecycle.js';
     let catalogBeforeExtensions=null;
     await page.route(lifecycleRoute,async route=>{
       await page.waitForFunction(()=>Boolean(window.AssetLedger));

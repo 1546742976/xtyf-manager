@@ -11,6 +11,7 @@ from functools import wraps
 
 from flask import (Blueprint, current_app, g, jsonify, redirect, render_template,
                    request, session, url_for)
+from flask.sessions import SecureCookieSessionInterface
 
 from common import DB_PATH, ROLE_NAMES, current_user, get_db, login_required, now_str, error_response
 from modules.client_address import client_address
@@ -22,6 +23,8 @@ from modules.audit_retention import (ROUTINE_ACTIONS, migrate_classification,
 from modules.audit_retention import cleanup_audit_rows as cleanup_audit_rows  # compat re-export
 
 bp = Blueprint("security", __name__)
+CACHEABLE_UI_ENDPOINTS = {"association.asset", "association.ui_asset", "asset_labels.pdf_resource", "web_vendor"}
+PUBLIC_READ_ENDPOINTS = PUBLIC_ENDPOINTS | CACHEABLE_UI_ENDPOINTS | {"static"}
 PERMISSIONS = {"funds.review": "资金审核", "invoices.manage": "发票管理", "assets.manage": "资产管理"}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 AUDITED_READS = {"funds.export_csv", "invoices.api_export_download", "invoices.api_export_zip"}
@@ -231,7 +234,16 @@ def audit_background_finish(audit_id, outcome, result, db=None):
                    (outcome, json.dumps(details, ensure_ascii=False), now_str(), audit_id))
 
 
+class PublicAssetSessionInterface(SecureCookieSessionInterface):
+    def save_session(self, app, session, response):
+        # Flask normally refreshes permanent session cookies even on static reads.
+        if request.endpoint in PUBLIC_READ_ENDPOINTS and request.method in SAFE_METHODS and response.status_code < 400:
+            return
+        super().save_session(app, session, response)
+
+
 def init_security(app):
+    app.session_interface = PublicAssetSessionInterface()
     app.register_blueprint(bp)
     app.context_processor(lambda: {"csrf_token": csrf_token,
                                     "can_manage_invoices": has_permission("invoices.manage")})
@@ -254,8 +266,8 @@ def init_security(app):
                 if len(raw) > limit:
                     return jsonify(ok=False, error="资产请求体超过大小限制", reason="request_too_large", not_applied=True), 413
                 request._cached_data = raw  # Retain the bounded body for get_json/audit.
-        public_read = request.endpoint in (PUBLIC_ENDPOINTS | {"association.asset"}) and request.method in SAFE_METHODS
-        user = current_user() if request.endpoint != "static" and not public_read else None
+        public_read = request.endpoint in PUBLIC_READ_ENDPOINTS and request.method in SAFE_METHODS
+        user = current_user() if not public_read else None
         unsafe = request.method not in SAFE_METHODS
         if user and (unsafe or request.endpoint in AUDITED_READS) and request.endpoint not in ROUTINE_ACTIONS:
             _start_request_audit(user)
@@ -276,7 +288,7 @@ def init_security(app):
         if native_client and user is None and request.endpoint not in {
             "client_api.bootstrap", "client_api.login", "client_api.logout", "security.get_csrf",
             "password_recovery.request_reset", "password_recovery.confirm_reset",
-            "client_updates.updates", "client_updates.bundle_download", "association.asset",
+            "client_updates.updates", "client_updates.bundle_download", *CACHEABLE_UI_ENDPOINTS,
         }:
             return _error("未登录", "authentication_required", 401)
         if user and user["must_change_password"] and request.endpoint not in {
@@ -292,11 +304,11 @@ def init_security(app):
     def finish_request(response):
         if request.endpoint == 'pwa.share' and request.method == 'POST':
             return response
-        if request.endpoint == "association.asset":
+        if request.endpoint in CACHEABLE_UI_ENDPOINTS:
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             if response.status_code >= 400:
                 response.headers["Cache-Control"] = "no-store"
-        elif request.endpoint not in {"static", "web_vendor"} | PUBLIC_ENDPOINTS:
+        elif request.endpoint != "static" and request.endpoint not in PUBLIC_ENDPOINTS:
             if not getattr(g, "guild_reward_photo", False):
                 response.headers["Cache-Control"] = "no-store"
                 response.headers["X-CSRF-Token"] = csrf_token()

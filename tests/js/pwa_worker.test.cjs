@@ -5,10 +5,11 @@ const origin = 'https://manager.example.invalid';
 const offline = '/static/pwa/offline.html', publicJS = '/static/pwa.js', camera = '/static/asset-camera.js';
 const bundleURL = path => '/pwa/resources/test-one' + path.slice('/static'.length);
 const assetPath = url => new URL(url, origin).pathname.replace(/^\/pwa\/resources\/test-one\//, '/static/');
-
-function fixture(offlineCamera = false) {
-  const bodies = {[offline]: fs.readFileSync('static/pwa/offline.html'), [publicJS]: fs.readFileSync('static/pwa.js')};
-  const types = {[offline]:'text/html', [publicJS]:'text/javascript'};
+const icon = '/static/pwa/icon-192.png';
+function fixture(offlineCamera = false, previousStores = new Map()) {
+  const bodies = {[offline]: fs.readFileSync('static/pwa/offline.html'), [publicJS]: fs.readFileSync('static/pwa.js'),
+    [icon]:fs.readFileSync('static/pwa/icon-192.png')};
+  const types = {[offline]:'text/html', [publicJS]:'text/javascript', [icon]:'image/png'};
   if(offlineCamera){
     bodies[camera]=fs.readFileSync('static/asset-camera.js');
     types[camera]='text/javascript';
@@ -16,7 +17,7 @@ function fixture(offlineCamera = false) {
   const config = {version:'test-one', resources:Object.fromEntries(Object.entries(bodies).map(([name,data])=>[name,{
     sha256:crypto.createHash('sha256').update(data).digest('hex'),size:data.length,type:types[name],
   }]))};
-  const handlers = {}, stores = new Map(), deleted = [], calls = [], notifications = [], opened = [];
+  const handlers = {}, stores = previousStores, deleted = [], calls = [], notifications = [], opened = [];
   const key = url => new URL(typeof url==='string'?url:url.url, origin).href;
   const caches = {
     async open(name) {
@@ -44,16 +45,16 @@ function fixture(offlineCamera = false) {
   };
   const request = (path,options={})=>({url:new URL(path,origin).href,method:'GET',mode:'cors',destination:'',headers:new Headers(),...options});
   return {caches,stores,deleted,calls,config,request,dispatch,notifications,opened,setNetwork:fn=>network=fn,
-    read:async (path,options)=>dispatch('fetch',request(path,options)),url:path=>path+'?v=test-one'};
+    read:async (path,options)=>dispatch('fetch',request(path,options)),url:path=>path+'?v='+config.resources[path].sha256};
 }
 test('only exact revisioned public GETs enter the finite cache; credentials are omitted',async()=>{
  const f=fixture();await f.dispatch('install');
- assert.deepEqual(f.calls.map(call=>call.input),[bundleURL(offline),bundleURL(publicJS)]);
- assert.ok(f.calls.every(c=>c.options.credentials==='omit'&&c.options.cache==='no-store'));
+ assert.deepEqual(f.calls.map(call=>call.input),[bundleURL(offline),bundleURL(publicJS),bundleURL(icon)]);
+ assert.ok(f.calls.every(c=>c.options.credentials==='omit'&&c.options.cache==='no-store'&&c.options.redirect==='error'));
+ const before=f.calls.length;
  const response=await f.read(f.url(publicJS));assert.equal(response.status,200);
- assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,2);
- assert.equal(f.calls.at(-1).options.credentials,'omit');
- assert.equal(f.calls.at(-1).options.cache,'no-cache');
+ assert.equal(f.calls.length,before);
+ assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,3);
  for(const [path,options] of [
   ['/',{}],['/login',{}],['/api/data',{}],['/api/account/preferences',{}],['/logout',{}],
   ['/invoices/api/preview/1',{}],['/api/task/1/attachments/1',{}],['/static/avatars/1.png',{}],
@@ -65,14 +66,14 @@ test('only exact revisioned public GETs enter the finite cache; credentials are 
   ['/association/api/push',{mode:'navigate',destination:'document'}],
   ['/invoices/api/export/download/1',{mode:'navigate',destination:'document'}],
  ]) assert.equal(await f.read(path,options),undefined,path);
- assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,2);
+ assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,3);
 });
 test('dynamic navigation never caches HTML and offline navigation has no account data; APIs fail normally',async()=>{
  const f=fixture();await f.dispatch('install');
  f.setNetwork(async()=>new Response('PRIVATE ACCOUNT A',{headers:{'Content-Type':'text/html','Cache-Control':'no-store'}}));
  assert.equal(await (await f.read('/tasks',{mode:'navigate',destination:'document'})).text(),'PRIVATE ACCOUNT A');
  assert.equal(f.calls.at(-1).options.cache,'no-store');
- assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,2);
+ assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,3);
  f.setNetwork(async()=>{throw new TypeError('offline');});
  const fallback=await f.read('/tasks?private=account-A',{mode:'navigate',destination:'document'});
  assert.match(await fallback.text(),/离线工作台/);
@@ -110,21 +111,41 @@ test('compressed transport lengths do not reject correct decoded public bytes',a
  f.setNetwork(async url=>{
   const name=assetPath(url);
   return new Response(fs.readFileSync('static/'+name.slice('/static/'.length)),{headers:{
-   'Content-Type':name===offline?'text/html':'application/javascript','Content-Encoding':'gzip','Content-Length':'1',
+   'Content-Type':name===publicJS?'application/javascript':f.config.resources[name].type,
+   'Content-Encoding':'gzip','Content-Length':'1',
   }});
  });
- await f.dispatch('install');assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,2);
+ await f.dispatch('install');assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,3);
 });
-test('offline public fallback is revision-bound, HTTP failures are preserved, cache quota failures keep online reads usable',async()=>{
+test('public reads reuse verified local bytes and fall back to HTTP on a cache miss',async()=>{
  const f=fixture();await f.dispatch('install');await f.read(f.url(publicJS));
  f.setNetwork(async()=>{throw new TypeError('offline');});
  assert.match(await (await f.read(f.url(publicJS))).text(),/Installation uses/);
  assert.equal(await f.read(publicJS+'?v=another-deployment'),undefined);
+ await f.caches.delete('xtyf-pwa-public-test-one');
  f.setNetwork(async()=>new Response('unavailable',{status:503}));
  assert.equal((await f.read(f.url(publicJS))).status,503);
- f.caches.open=async()=>{throw Error('quota');};
+ f.caches.match=async()=>{throw Error('storage unavailable');};
  f.setNetwork(async()=>new Response(fs.readFileSync('static/pwa.js'),{headers:{'Content-Type':'text/javascript'}}));
  assert.equal((await f.read(f.url(publicJS))).status,200);
+});
+test('install reuses validated existing bytes and downloads only missing or changed paths',async()=>{
+ const previous=fixture();await previous.dispatch('install');
+ const old=previous.stores.get('xtyf-pwa-public-test-one');
+ const legacyKey=path=>new URL(path+'?v=legacy-version',origin).href;
+ const offlineURL=new URL(previous.url(offline),origin).href;
+ const iconURL=new URL(previous.url(icon),origin).href;
+ const bad=new Response('old javascript',{headers:{'Content-Type':'text/javascript'}});
+ const stores=new Map([
+  ['xtyf-pwa-public-legacy-version',new Map([[legacyKey(offline),old.get(offlineURL)],
+   [legacyKey(publicJS),bad],[iconURL,old.get(iconURL)]])],
+  ['unrelated',old],
+ ]);
+ const current=fixture(false,stores);await current.dispatch('install');
+ assert.deepEqual(current.calls.map(call=>call.input),[bundleURL(publicJS)]);
+ assert.equal(current.stores.get('xtyf-pwa-public-test-one').size,3);
+ await current.dispatch('activate');
+ assert.deepEqual(await current.caches.keys(),['unrelated','xtyf-pwa-public-test-one']);
 });
 test('failed installation removes partial cache; activation removes only owned previous versions',async()=>{
  const f=fixture();f.setNetwork(async()=>new Response('bad offline shell',{headers:{'Content-Type':'text/html'}}));
@@ -136,6 +157,7 @@ test('failed installation removes partial cache; activation removes only owned p
 });
 test('an in-flight public read cannot recreate a named cache deleted during worker retirement',async()=>{
  const f=fixture();await f.dispatch('install');
+ f.stores.get('xtyf-pwa-public-test-one').delete(new URL(f.url(publicJS),origin).href);
  let release,started;
  const began=new Promise(resolve=>started=resolve),hold=new Promise(resolve=>release=resolve);
  f.setNetwork(async()=>{started();await hold;return new Response(fs.readFileSync('static/pwa.js'),{headers:{'Content-Type':'text/javascript'}});});

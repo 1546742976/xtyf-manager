@@ -17,7 +17,9 @@ module.exports=async function({page,api,post,campus,label}){
   const download=await downloadPromise;assert.deepEqual(fs.readFileSync(await download.path()),generated);
   await page.screenshot({path:path.resolve(__dirname,`../../.build-tools/assets-review-fixes/pdf-${label}.png`)});
   const metadata=await page.locator('#asset-label-download').evaluate(async a=>{
-    const pdf=await import('/vendor/pdfjs/pdf.mjs');const doc=await pdf.getDocument({data:new Uint8Array(await(await fetch(a.href)).arrayBuffer()),cMapUrl:'/vendor/pdfjs/cmaps/',cMapPacked:true}).promise;
+    const pdf=await import('/vendor/pdfjs/pdf.mjs');
+    pdf.GlobalWorkerOptions.workerSrc='/vendor/pdfjs/pdf.worker.mjs';
+    const doc=await pdf.getDocument({data:new Uint8Array(await(await fetch(a.href)).arrayBuffer()),cMapUrl:'/vendor/pdfjs/cmaps/',cMapPacked:true}).promise;
     const first=await doc.getPage(1);const text=(await first.getTextContent()).items.map(i=>i.str).join('');const result={pages:doc.numPages,text,view:first.view};await doc.destroy();return result;
   });
   assert.equal(metadata.pages,13);assert(metadata.text.includes('中文标签测试'));assert(metadata.text.includes('U:'+units[0].id));
@@ -69,6 +71,7 @@ module.exports=async function({page,api,post,campus,label}){
     assert.equal(result,`M:${id}/U:${units[0].id}`);
     const text=await page.locator('#asset-label-download').evaluate(async a=>{
       const pdf=await import('/vendor/pdfjs/pdf.mjs');
+      pdf.GlobalWorkerOptions.workerSrc='/vendor/pdfjs/pdf.worker.mjs';
       const doc=await pdf.getDocument({data:new Uint8Array(await(await fetch(a.href)).arrayBuffer())}).promise;
       const first=await doc.getPage(1),text=(await first.getTextContent()).items.map(i=>i.str).join('');await doc.destroy();return text;
     });

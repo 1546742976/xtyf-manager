@@ -14,13 +14,13 @@ Cache Storage 由公共资源许可表控制。
 - `/static/pwa/icon-192.png`、`icon-512.png`、`maskable-512.png`、`apple-touch-icon.png`。
 - `/static/pwa.js`、`/static/pwa.css`：安装引导及断网提示。
 
-缓存键携带当前版本的 `?v=…` 查询串。直达离线收藏页和加载本机存储、收藏脚本时可使用精确的无查询路径。离线工作台其余依赖使用精确的 `?offline=1` 查询串，并按请求的资源类型读取经过校验的版本缓存。业务页面、API、附件和 PDF 继续通过网络获取。
+缓存键携带文件内容的 SHA-256 版本 `?v=…`。直达离线收藏页和加载本机存储、收藏脚本时可使用精确的无查询路径。离线工作台的入口依赖使用精确的 `?offline=1` 查询串，并按请求的资源类型读取经过校验的版本缓存。业务页面、API、附件和生成的 PDF 继续通过网络获取。
 
-酒馆自带的背景、图案、字体和声音用各文件的 SHA-256 作为 URL 版本。匹配当前内容的版本 URL 可在浏览器 HTTP 缓存中保留一年，重新发布同样的文件不会换版本。旧版无版本 URL 或已失配的版本仍可访问，会按 ETag 复验。柜台奖赏图使用私有、每次复验的 HTTP 缓存。浏览器校验图片前，服务器会先核对登录状态和奖赏可见性。替换图片更新图片版本，调库存或价格沿用已有图片。奖赏图片及酒馆美术资源均不进入 Service Worker 的 Cache Storage。
+公共 JS、CSS、图片、字体、酒馆的背景和音频，以及 PDF.js 依赖均按内容生成版本 URL，浏览器按需下载，并通过 `public, max-age=31536000, immutable` 复用缓存。未变化的资源跨部署沿用相同 URL。CSS、解码脚本和酒馆脚本引用的资源发生变化时，引用文件的版本同步变化。柜台奖赏图使用私有 HTTP 缓存，复验前服务器核对登录状态和奖赏可见性。替换图片更新图片版本，调库存或价格沿用已有图片。
 
-缓存采用网络优先，仅网络异常时对许可的精确版本读取缓存；HTTP 4xx/5xx 原样返回。写入前检查 200、无重定向、许可 MIME（脚本兼容 text/javascript 与 application/javascript）、无 `no-store/private`、无 Cookie/认证 Vary、无 CSRF 响应头，并逐字节校验受限长度和 SHA-256。公共读取使用 `credentials: omit`；浏览器可能过滤 Set-Cookie，因此安全性同时依赖精确路径、无凭据请求与内容校验，不能只依赖该头的可见性。gzip/br 传输长度与解码后长度分别处理。缓存配额错误不会破坏成功的网络响应。
+离线依赖优先读取本地 Cache Storage，缺少有效条目时才走 HTTP。写入前检查 200、无重定向、许可 MIME（脚本兼容 text/javascript 与 application/javascript）、无 `no-store/private`、无 Cookie/认证 Vary、无 CSRF 响应头，并逐字节校验受限长度和 SHA-256。公共读取使用 `credentials: omit`。gzip/br 传输长度与解码后长度分别处理。
 
-缓存上限为每项 512 KiB、总计 2 MiB。缓存名 `xtyf-pwa-public-<内容哈希>` 随公共资源或 Worker 源码变更。安装阶段校验整组资源再写入缓存。运行时读取已有缓存，激活时清理同一前缀的旧缓存。显式点击「立即更新」时，等待中的 Worker 接收同源窗口的激活请求。
+离线预缓存上限为每项 512 KiB、总计 2 MiB。缓存名 `xtyf-pwa-public-<内容哈希>` 随预缓存资源或 Worker 源码变更。安装新版本时先校验并复用旧缓存中内容一致的文件，其余文件通过 HTTP 下载。激活时清理旧版本缓存。点击「立即更新」时，等待中的 Worker 接收同源窗口的激活请求。
 
 列入许可表的页面断网时会打开离线工作台。工作台从本机 IndexedDB 读取用户主动保存的收藏、表单草稿和扫码清单。扫码仅暂存原始标签，联网重新匹配后由用户核对并提交。动态 HTML、API、附件和 PDF 仍按业务接口的 HTTP 响应处理。
 
@@ -35,7 +35,7 @@ Cache Storage 由公共资源许可表控制。
 
 不根据任意客户端 `X-Forwarded-Proto` 自动开启安全开关，不引入宽泛 ProxyFix。现有 `TRUSTED_PROXY_CIDRS` 用于来源 IP 判断，不等于信任协议/Host；仅配置实际代理地址。Manifest/资源链接使用同源相对路径，不依赖 Flask 推断外部 HTTPS 协议。
 
-沿用公网入口 Nginx → FRP → Debian 树莓派 Gunicorn 的现有链路。后端监听 HTTP 不影响浏览器看到的 HTTPS，但入口应重定向 HTTP、正确传递现有 Host/代理头且无 mixed content。Nginx 不应把 `/sw.js` 或 `/manifest.webmanifest` 重写成首页、登录页或静态 404，也不要长期缓存它们；有独立 static location 时必须同步同一提交的 `static/pwa*`。
+沿用公网入口 Nginx → FRP → Debian 树莓派 Gunicorn 的现有链路。入口应将 HTTP 重定向到 HTTPS，并传递现有 Host 和代理头。将 `/sw.js`、`/manifest.webmanifest`、`/static/`、`/vendor/` 与 `/association/` 转发给 Gunicorn，保留后端的 `Cache-Control` 和 `ETag`。Gunicorn 会为引用的样式、字体和脚本生成内容版本。
 
 以下为**上线后由维护者执行**的只读检查，本次没有改生产配置：
 
