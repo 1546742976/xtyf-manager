@@ -3,6 +3,9 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), vm = require('node:vm'), crypto = require('node:crypto');
 const origin = 'https://manager.example.invalid';
 const offline = '/static/pwa/offline.html', publicJS = '/static/pwa.js', camera = '/static/asset-camera.js';
+const bundleURL = path => '/pwa/resources/test-one' + path.slice('/static'.length);
+const assetPath = url => new URL(url, origin).pathname.replace(/^\/pwa\/resources\/test-one\//, '/static/');
+
 function fixture(offlineCamera = false) {
   const bodies = {[offline]: fs.readFileSync('static/pwa/offline.html'), [publicJS]: fs.readFileSync('static/pwa.js')};
   const types = {[offline]:'text/html', [publicJS]:'text/javascript'};
@@ -25,7 +28,7 @@ function fixture(offlineCamera = false) {
     async match(url,{cacheName}) { return stores.get(cacheName)?.get(key(url))?.clone(); },
     async delete(name) { deleted.push(name); return stores.delete(name); },
   };
-  let network = async url => new Response(bodies[new URL(url,origin).pathname],{headers:{'Content-Type':types[new URL(url,origin).pathname]}});
+  let network = async url => new Response(bodies[assetPath(url)],{headers:{'Content-Type':types[assetPath(url)]}});
   vm.runInNewContext(fs.readFileSync('static/pwa/sw.js','utf8').replace('__PWA_CONFIG__',JSON.stringify(config)),{
     self:{location:{origin},addEventListener:(name,fn)=>handlers[name]=fn,
       registration:{showNotification:async (title, options)=>notifications.push({title,options})},
@@ -45,9 +48,12 @@ function fixture(offlineCamera = false) {
 }
 test('only exact revisioned public GETs enter the finite cache; credentials are omitted',async()=>{
  const f=fixture();await f.dispatch('install');
+ assert.deepEqual(f.calls.map(call=>call.input),[bundleURL(offline),bundleURL(publicJS)]);
+ assert.ok(f.calls.every(c=>c.options.credentials==='omit'&&c.options.cache==='no-store'));
  const response=await f.read(f.url(publicJS));assert.equal(response.status,200);
  assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,2);
- assert.ok(f.calls.every(c=>c.options.credentials==='omit'&&c.options.cache==='no-cache'));
+ assert.equal(f.calls.at(-1).options.credentials,'omit');
+ assert.equal(f.calls.at(-1).options.cache,'no-cache');
  for(const [path,options] of [
   ['/',{}],['/login',{}],['/api/data',{}],['/api/account/preferences',{}],['/logout',{}],
   ['/invoices/api/preview/1',{}],['/api/task/1/attachments/1',{}],['/static/avatars/1.png',{}],
@@ -92,17 +98,17 @@ test('wrong hash, MIME, cookies, privacy directives, errors and oversized respon
   {body:Buffer.alloc(1024*1024)},{headers:{'Content-Length':'9999999'}},{status:503}];
  for(const item of cases){
   const f=fixture();
-  f.setNetwork(async url=>new URL(url,origin).pathname===offline
+  f.setNetwork(async url=>assetPath(url)===offline
    ?new Response(fs.readFileSync('static/pwa/offline.html'),{headers:{'Content-Type':'text/html'}})
    :new Response(item.body||fs.readFileSync('static/pwa.js'),{status:item.status||200,headers:{'Content-Type':'text/javascript',...item.headers}}));
-  await assert.rejects(f.dispatch('install'),/Invalid public install resource/);
+  await assert.rejects(f.dispatch('install'), /Invalid public install resource: \/static\/pwa\.js/);
   assert.equal(f.stores.size,0,JSON.stringify(item.headers||item.status||'bytes'));
  }
 });
 test('compressed transport lengths do not reject correct decoded public bytes',async()=>{
  const f=fixture();
  f.setNetwork(async url=>{
-  const name=new URL(url,origin).pathname;
+  const name=assetPath(url);
   return new Response(fs.readFileSync('static/'+name.slice('/static/'.length)),{headers:{
    'Content-Type':name===offline?'text/html':'application/javascript','Content-Encoding':'gzip','Content-Length':'1',
   }});

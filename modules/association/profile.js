@@ -183,7 +183,7 @@ function mountProfile(page, signal) {
     if (pwa) {
       const settings = page.querySelector('#app-settings');
       pwa.mountGuildInstall(settings.querySelector('[data-guild-install-settings]'), signal);
-      mountGuildPush(settings.querySelector('[data-guild-push]'), pwa, signal);
+      pwa.mountPushSettings(settings.querySelector('[data-guild-push]'), signal);
       settings.hidden = false;
       if (location.hash === '#app-settings') {
         settings.querySelector('h2').focus({preventScroll: true});
@@ -197,102 +197,4 @@ function mountProfile(page, signal) {
     }
     if (page.isConnected) startGuildMusic();
   }).catch(failed);
-}
-
-function mountGuildPush(panel, pwa, signal) {
-  const toggle = panel.querySelector('[data-push-toggle]');
-  const test = panel.querySelector('[data-push-test]');
-  const message = panel.querySelector('[data-push-status]');
-  let settings, manager, subscription;
-  let busy = false;
-
-  function render() {
-    const permitted = window.Notification?.permission !== 'denied';
-    toggle.hidden = !settings?.endpoint && (!settings?.public_key || !manager || !permitted);
-    toggle.textContent = settings?.endpoint ? '关闭此设备通知' : '开启此设备通知';
-    test.hidden = !settings?.endpoint || !permitted || subscription?.endpoint !== settings.endpoint;
-    toggle.disabled = test.disabled = busy;
-  }
-
-  async function refresh() {
-    settings = await guildRequest('push');
-    if (signal.aborted) return;
-    manager = null;
-    subscription = null;
-    if (!settings.public_key) {
-      message.textContent = '酒馆暂未启用消息推送。';
-      return;
-    }
-    if (pwa.appleMobile && !pwa.standalone()) {
-      message.textContent = '先添加到主屏幕，再从主屏幕打开酒馆来开启通知。';
-      return;
-    }
-    if (!('PushManager' in window) || !('Notification' in window)) {
-      message.textContent = '当前浏览器不支持消息推送。';
-      return;
-    }
-    const registration = await pwa.registration;
-    if (registration?.waiting) {
-      message.textContent = '酒馆有新版待启用，请保存工作并关闭本站所有窗口，再重新打开。';
-      return;
-    }
-    if (!registration?.active) {
-      message.textContent = '通知服务正在准备，请稍后重新打开设置。';
-      return;
-    }
-    manager = registration.pushManager;
-    subscription = await manager.getSubscription();
-    if (Notification.permission === 'denied') {
-      message.textContent = '浏览器已屏蔽通知，可在站点权限里调整。';
-    } else if (settings.endpoint && subscription?.endpoint !== settings.endpoint) {
-      message.textContent = '原有通知订阅已失效，请关闭后重新开启。';
-    } else {
-      message.textContent = settings.endpoint ? '已开启此设备的应用通知。' : '开启后可在设备上收到委托、审核和兑换提醒。';
-    }
-  }
-
-  async function run(operation) {
-    if (busy || signal.aborted) return;
-    busy = true;
-    render();
-    try { await operation(); }
-    catch (error) { message.textContent = error.status ? error.message : '操作未完成，请稍后重试。'; }
-    finally { busy = false; render(); }
-  }
-
-  panel.addEventListener('toggle', () => { if (panel.open) run(refresh); }, {signal});
-  toggle.addEventListener('click', () => run(async () => {
-    if (settings.endpoint) {
-      await guildRequest('push', {action: 'disable'});
-      settings.endpoint = null;
-      await subscription?.unsubscribe().catch(() => {});
-      await refresh();
-      return;
-    }
-    const key = settings.public_key;
-    const applicationServerKey = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')),
-      char => char.charCodeAt(0));
-    if (subscription) {
-      const oldKey = new Uint8Array(subscription.options.applicationServerKey);
-      if (oldKey.length !== applicationServerKey.length ||
-          oldKey.some((value, index) => value !== applicationServerKey[index])) {
-        await subscription.unsubscribe();
-        subscription = null;
-      }
-    }
-    // subscribe() requests the browser permission directly from this user gesture.
-    try {
-      subscription ??= await manager.subscribe({userVisibleOnly: true, applicationServerKey});
-    } catch (problem) {
-      if (problem.name !== 'NotAllowedError') throw problem;
-      message.textContent = '尚未授予通知权限，可在浏览器的站点设置里调整。';
-      return;
-    }
-    await guildRequest('push', {action: 'enable', public_key: key, ...subscription.toJSON()});
-    await refresh();
-  }), {signal});
-  test.addEventListener('click', () => run(async () => {
-    await guildRequest('push', {action: 'test'});
-    message.textContent = '测试通知已排队，请查看设备的通知中心。';
-  }), {signal});
 }

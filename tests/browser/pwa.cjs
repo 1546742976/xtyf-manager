@@ -157,10 +157,13 @@ async function cacheSnapshot(target) {
   assert.equal(await page.evaluate(()=>window.pwaSyntheticPromptCalls),0,'installation is never prompted automatically');
   await page.locator('#pwa-install').click();
   await page.locator('#pwa-status').filter({hasText:'已取消安装'}).waitFor();
+  const accountPush = page.locator('[data-account-push]');
+  await accountPush.getByText('应用通知', {exact:true}).click();
+  await accountPush.locator('[data-push-status]').filter({hasText:'服务器尚未启用应用通知'}).waitFor();
   assert.equal(await page.evaluate(()=>window.pwaSyntheticPromptCalls),1);
   assert.equal(await page.locator('#pwa-install').isVisible(),false);
   await page.screenshot({path:path.join(output,'account-mobile.png'),fullPage:true});
-  passed.push('persistent-profile close/reopen preserves session; independent login refresh receives account theme; mobile account UI');
+  passed.push('persistent-profile close/reopen preserves session; independent login refresh receives account theme; mobile account installation and notification settings');
 
   phase='tavern install hint leads to installation and notifications in the profile';
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -198,7 +201,7 @@ async function cacheSnapshot(target) {
   await appSettings.locator('[data-install-status]').filter({hasText:'已取消安装'}).waitFor();
   assert.equal(await page.evaluate(()=>window.guildInstallPromptCalls),1);
   await appSettings.locator('summary').filter({hasText:'酒馆通知'}).click();
-  await appSettings.locator('[data-push-status]').filter({hasText:'酒馆暂未启用消息推送'}).waitFor();
+  await appSettings.locator('[data-push-status]').filter({hasText:'服务器尚未启用应用通知'}).waitFor();
   await page.evaluate(()=>window.dispatchEvent(new Event('appinstalled')));
   await appSettings.locator('[data-install-status]').filter({hasText:'酒馆应用已安装'}).waitFor();
   assert.equal(await appSettings.locator('[data-install-action]').isVisible(),false);

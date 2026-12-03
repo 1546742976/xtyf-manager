@@ -233,6 +233,138 @@
     return show => { eligible = show; render(); };
   }
 
+  function mountPushSettings(panel, signal) {
+    const toggle = panel.querySelector('[data-push-toggle]');
+    const test = panel.querySelector('[data-push-test]');
+    const message = panel.querySelector('[data-push-status]');
+    let settings, manager, subscription, csrf, observedWorker;
+    let busy = false;
+
+    async function pushRequest(data) {
+      const response = await fetch('/association/api/push', {
+        ...(data && {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
+          body: JSON.stringify(data)}),
+        credentials: 'same-origin',
+        signal,
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        const error = new Error(payload.error || '操作未完成，请稍后重试。');
+        error.status = response.status;
+        throw error;
+      }
+      csrf = response.headers.get('X-CSRF-Token') || csrf;
+      return payload;
+    }
+
+    function render() {
+      const permitted = window.Notification?.permission !== 'denied';
+      toggle.hidden = !settings?.endpoint && (!settings?.public_key || !manager || !permitted);
+      toggle.textContent = settings?.endpoint ? '关闭此设备通知' : '开启此设备通知';
+      test.hidden = !settings?.endpoint || !permitted || subscription?.endpoint !== settings.endpoint;
+      toggle.disabled = test.disabled = busy;
+    }
+
+    async function refresh() {
+      manager = null;
+      subscription = null;
+      settings = await pushRequest();
+      if (signal?.aborted) return;
+      if (!settings.public_key) {
+        message.textContent = '服务器尚未启用应用通知。';
+        return;
+      }
+      if (appleMobile && !standalone()) {
+        message.textContent = '先添加到主屏幕，再从主屏幕打开应用来开启通知。';
+        return;
+      }
+      if (!secure) {
+        message.textContent = '请使用支持 Service Worker 的浏览器，并通过 HTTPS 打开网站。';
+        return;
+      }
+      if (!('PushManager' in window) || !('Notification' in window)) {
+        message.textContent = '当前浏览器不支持消息推送。';
+        return;
+      }
+      const registration = await window.XTYFPWA.registration;
+      if (signal?.aborted) return;
+      if (registration?.waiting) {
+        message.textContent = '应用有新版待启用。请先保存工作，再应用更新或关闭本站所有窗口后重新打开。';
+        return;
+      }
+      if (registration?.active?.state !== 'activated') {
+        const worker = registration?.installing || registration?.active;
+        if (!worker || worker.state === 'redundant') {
+          message.textContent = '通知服务安装失败，请刷新页面重试。';
+          return;
+        }
+        message.textContent = '通知服务正在准备…';
+        if (worker !== observedWorker) {
+          observedWorker = worker;
+          worker.addEventListener('statechange', () => {
+            if (panel.open && ['activated', 'redundant'].includes(worker.state)) run(refresh);
+          }, {signal});
+        }
+        return;
+      }
+      manager = registration.pushManager;
+      subscription = await manager.getSubscription();
+      if (Notification.permission === 'denied') {
+        message.textContent = '浏览器已屏蔽通知，可在站点权限里调整。';
+      } else if (settings.endpoint && subscription?.endpoint !== settings.endpoint) {
+        message.textContent = '原有通知订阅已失效，请关闭后重新开启。';
+      } else {
+        message.textContent = settings.endpoint ? '已开启此设备的应用通知。' : '开启后可在设备上收到任务、审核和兑换等提醒。';
+      }
+    }
+
+    async function run(operation) {
+      if (busy || signal?.aborted) return;
+      busy = true;
+      render();
+      try { await operation(); }
+      catch (error) { message.textContent = error.status ? error.message : '操作未完成，请稍后重试。'; }
+      finally { busy = false; render(); }
+    }
+
+    panel.addEventListener('toggle', () => { if (panel.open) run(refresh); }, {signal});
+    toggle.addEventListener('click', () => run(async () => {
+      if (settings.endpoint) {
+        await pushRequest({action: 'disable'});
+        settings.endpoint = null;
+        await subscription?.unsubscribe().catch(() => {});
+        await refresh();
+        return;
+      }
+      const key = settings.public_key;
+      const applicationServerKey = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')),
+        char => char.charCodeAt(0));
+      if (subscription) {
+        const oldKey = new Uint8Array(subscription.options.applicationServerKey);
+        if (oldKey.length !== applicationServerKey.length ||
+            oldKey.some((value, index) => value !== applicationServerKey[index])) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+      }
+      // subscribe() requests the browser permission directly from this user gesture.
+      try {
+        subscription ??= await manager.subscribe({userVisibleOnly: true, applicationServerKey});
+      } catch (problem) {
+        if (problem.name !== 'NotAllowedError') throw problem;
+        message.textContent = '尚未授予通知权限，可在浏览器的站点设置里调整。';
+        return;
+      }
+      await pushRequest({action: 'enable', public_key: key, ...subscription.toJSON()});
+      await refresh();
+    }), {signal});
+    test.addEventListener('click', () => run(async () => {
+      await pushRequest({action: 'test'});
+      message.textContent = '测试通知已排队，请查看设备的通知中心。';
+    }), {signal});
+    if (panel.open) run(refresh);
+  }
+
   let notice;
   const connection = () => {
     if (!notice && !navigator.onLine) {
@@ -248,7 +380,9 @@
   window.addEventListener('offline', connection);
   connection();
 
-  window.XTYFPWA = {mountGuildInstall, mountGuildInstallHint, standalone, appleMobile, registration: Promise.resolve(null)};
+  window.XTYFPWA = {mountGuildInstall, mountGuildInstallHint, mountPushSettings, standalone, appleMobile, registration: Promise.resolve(null)};
+  const accountPush = document.querySelector('[data-account-push]');
+  if (accountPush) mountPushSettings(accountPush);
   if (!secure) {
     say('当前环境不支持安装；请使用受信任的 HTTPS 地址及支持的浏览器。仍可直接使用网页。');
     return;

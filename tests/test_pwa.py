@@ -1,4 +1,5 @@
 """Install metadata, privacy headers, deployment contents and content revisions."""
+import hashlib
 import io
 from contextlib import closing
 from urllib.parse import parse_qs, urlsplit
@@ -50,6 +51,27 @@ class TestPWA(unittest.TestCase):
         client.post('/login', json={'username': username, 'password': 'pwa-initial-password'})
         self.assertEqual(client.get('/tasks').status_code, 302)
         self.assertEqual(client.get('/sw.js').headers['Service-Worker-Allowed'], '/')
+
+    def test_install_bundle_serves_only_verified_public_bytes(self):
+        app = app_module.app
+        bundle = app.extensions['pwa']
+        version = bundle['version']
+        client = app.test_client()
+        for path, item in bundle['resources'].items():
+            name = path.removeprefix('/static/')
+            with self.subTest(path=path):
+                response = client.get(f'/pwa/resources/{version}/{name}')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, item['type'])
+                self.assertIn('immutable', response.headers['Cache-Control'])
+                self.assertEqual(len(response.data), item['size'])
+                self.assertEqual(hashlib.sha256(response.data).hexdigest(), item['sha256'])
+                for header in ('Set-Cookie', 'X-CSRF-Token', 'Vary'):
+                    self.assertNotIn(header, response.headers)
+        self.assertEqual(client.get(f'/pwa/resources/{version}/avatars/private.png').status_code, 404)
+        self.assertEqual(client.get('/pwa/resources/old/pwa.js').status_code, 404)
+        with patch.dict(app.config, PWA_ENABLED=False):
+            self.assertEqual(client.get(f'/pwa/resources/{version}/pwa.js').status_code, 404)
 
     def test_manifest_and_real_icons_are_same_origin_with_safe_mask(self):
         data = app_module.app.test_client().get('/manifest.webmanifest').get_json()
@@ -272,7 +294,10 @@ class TestPWA(unittest.TestCase):
             self.assertEqual(device.post(url, json=dict(request, endpoint=expected + '#fragment')).status_code, 400)
             self.assertEqual(device.post(url, json=dict(request, keys={'p256dh': 'invalid'})).status_code, 400)
             self.assertEqual(device.post(url, json=dict(request, extra='x' * 9000)).status_code, 413)
-            self.assertEqual(admin.post(url, json=dict(request, endpoint=expected + '-admin')).status_code, 200)
+            csrf = admin.get(url).headers['X-CSRF-Token']
+            self.assertEqual(admin.post(url, json=dict(request, endpoint=expected + '-admin'),
+                                        headers={'X-CSRF-Token': csrf}).status_code, 200)
+            self.assertEqual(admin.get(url).json['endpoint'], expected + '-admin')
             self.assertEqual(device.post(url, json=request).status_code, 200)
             self.assertEqual(device.get(url).json, {'public_key': public, 'endpoint': expected})
             other_session = app.test_client()

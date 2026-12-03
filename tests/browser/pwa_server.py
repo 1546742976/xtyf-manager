@@ -1,5 +1,4 @@
 """Loopback-only PWA deployment fixture; never imports production data."""
-import json
 import os
 from pathlib import Path
 import shutil
@@ -22,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='xtyf-pwa-browser-') as directory:
     from app import app
     from flask import jsonify, request, send_from_directory
     from modules import invoices
-    from modules.pwa import PUBLIC_FILES, WORKER_SCRIPTS, build_config
+    from modules.pwa import PUBLIC_FILES, WORKER_SCRIPTS, refresh_public_resources
     from werkzeug.serving import WSGIRequestHandler, make_server
     invoices.start_invoice_worker = lambda: None
     client = app.test_client()
@@ -51,10 +50,8 @@ with tempfile.TemporaryDirectory(prefix='xtyf-pwa-browser-') as directory:
         # Simulate a new HEAD deployment without touching the checkout or its DB.
         with (root / 'static/pwa.css').open('ab') as stream:
             stream.write(b'\n/* next isolated deployment */\n')
-        config, source = build_config(root)
-        app.extensions['pwa'] = config
-        app.extensions['pwa_worker'] = source.replace('__PWA_CONFIG__', json.dumps(config, sort_keys=True))
-        return jsonify(ok=True, version=config['version'])
+        refresh_public_resources(app, root)
+        return jsonify(ok=True, version=app.extensions['pwa']['version'])
 
     @app.post('/__pwa_fixture__/retire')
     def retire():

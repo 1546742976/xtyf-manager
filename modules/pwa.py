@@ -5,12 +5,12 @@ import json
 import os
 from pathlib import Path
 
-from flask import Blueprint, Response, current_app, jsonify, redirect, request, session
+from flask import Blueprint, Response, abort, current_app, jsonify, redirect, request, session
 
 from common import current_user
 
 bp = Blueprint('pwa', __name__)
-PUBLIC_ENDPOINTS = frozenset({'pwa.manifest', 'pwa.worker'})
+PUBLIC_ENDPOINTS = frozenset({'pwa.manifest', 'pwa.worker', 'pwa.public_resource'})
 # Deliberately narrow: business JS/CSS, API responses, avatars, PDFs and uploads
 # remain network-only. Adding a resource requires reviewing its bytes and MIME.
 PUBLIC_FILES = {
@@ -45,7 +45,7 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 """
 
 
-def build_config(root):
+def build_config(root, *, public_bytes=None):
     """Content version works in a git checkout and a HEAD source deployment."""
     root = Path(root)
     resources = {}
@@ -53,6 +53,8 @@ def build_config(root):
         data = (root / 'static' / name).read_bytes()
         if len(data) > MAX_FILE_BYTES:
             raise RuntimeError('PWA resource exceeds cache limit: ' + name)
+        if public_bytes is not None:
+            public_bytes[name] = data
         resources['/static/' + name] = {
             'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'type': mime,
         }
@@ -64,9 +66,7 @@ def build_config(root):
 
 
 def init_pwa(app):
-    config, source = build_config(app.root_path)
-    app.extensions['pwa'] = config
-    app.extensions['pwa_worker'] = source.replace('__PWA_CONFIG__', json.dumps(config, sort_keys=True))
+    refresh_public_resources(app, app.root_path)
     app.config['PWA_ENABLED'] = os.environ.get('PROGRESS_PWA_ENABLED', '1').lower() not in {'0', 'false', 'no'}
     @app.before_request
     def bound_push_payload():
@@ -84,6 +84,16 @@ def init_pwa(app):
         'pwa_enabled': app.config['PWA_ENABLED'],
         'pwa_local_owner': local_owner,
     })
+
+
+def refresh_public_resources(app, root):
+    # Resolve the worker manifest and its public resources from the same snapshot.
+    public_bytes = {}
+    config, source = build_config(root, public_bytes=public_bytes)
+    app.extensions['pwa'] = config | {
+        'public_bytes': public_bytes,
+        'worker': source.replace('__PWA_CONFIG__', json.dumps(config, sort_keys=True)),
+    }
 
 
 def local_account():
@@ -152,9 +162,20 @@ def manifest():
                     headers={'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
 
 
+@bp.get('/pwa/resources/<version>/<path:name>')
+def public_resource(version, name):
+    bundle = current_app.extensions['pwa']
+    payload = bundle['public_bytes'].get(name)
+    if not current_app.config['PWA_ENABLED'] or version != bundle['version'] or payload is None:
+        abort(404)
+    return Response(payload, mimetype=PUBLIC_FILES[name],
+                    headers={'Cache-Control': 'public, max-age=31536000, immutable, no-transform',
+                             'X-Content-Type-Options': 'nosniff'})
+
+
 @bp.get('/sw.js')
 def worker():
-    source = current_app.extensions['pwa_worker'] if current_app.config['PWA_ENABLED'] else RETIRE_WORKER
+    source = current_app.extensions['pwa']['worker'] if current_app.config['PWA_ENABLED'] else RETIRE_WORKER
     return Response(source, content_type='text/javascript; charset=utf-8',
                     headers={'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/',
                              'X-Content-Type-Options': 'nosniff'})

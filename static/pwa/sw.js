@@ -24,34 +24,43 @@ function publicPath(request) {
   return url.pathname;
 }
 
-async function verified(response, path) {
+async function validationError(response, path) {
   const expected = CONFIG.resources[path];
   const mime = (response?.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
-  if (!response || response.status !== 200 || response.type === 'opaque' || response.redirected ||
-      response.headers.has('Set-Cookie') || response.headers.has('X-CSRF-Token') ||
+  if (!response || response.status !== 200 || response.type === 'opaque' || response.redirected) {
+    return `HTTP ${response?.status ?? 'missing response'}`;
+  }
+  if (response.headers.has('Set-Cookie') || response.headers.has('X-CSRF-Token') ||
       /(?:no-store|private)/i.test(response.headers.get('Cache-Control') || '') ||
-      response.headers.get('Vary')?.split(',').some(value => ['*', 'cookie', 'authorization'].includes(value.trim().toLowerCase())) ||
-      (mime !== expected.type && !(expected.type === 'text/javascript' && mime === 'application/javascript'))) return false;
+      response.headers.get('Vary')?.split(',').some(value => ['*', 'cookie', 'authorization'].includes(value.trim().toLowerCase()))) return 'non-public response headers';
+  if (mime !== expected.type && !(expected.type === 'text/javascript' && mime === 'application/javascript')) {
+    return `unexpected content type ${mime || '(missing)'}`;
+  }
   const length = response.headers.get('Content-Length');
   // Fetch decodes gzip/br; Content-Length may describe the compressed transfer.
-  if (length !== null && !response.headers.has('Content-Encoding') && Number(length) !== expected.size) return false;
+  if (length !== null && !response.headers.has('Content-Encoding') && Number(length) !== expected.size) return 'unexpected Content-Length';
   const reader = response.clone().body?.getReader();
-  if (!reader) return false;
+  if (!reader) return 'missing response body';
   const chunks = [];
   let size = 0;
   while (true) {
     const {done, value} = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > expected.size) { reader.cancel().catch(() => {}); return false; }
+    if (size > expected.size) { reader.cancel().catch(() => {}); return 'unexpected body size'; }
     chunks.push(value);
   }
-  if (size !== expected.size) return false;
+  if (size !== expected.size) return 'unexpected body size';
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('') === expected.sha256;
+  const actual = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
+  return actual === expected.sha256 ? null : 'checksum mismatch';
+}
+
+async function verified(response, path) {
+  return (await validationError(response, path)) === null;
 }
 
 function fetchPublic(path) {
@@ -59,14 +68,27 @@ function fetchPublic(path) {
   return fetch(resourceURL(path), {credentials: 'omit', cache: 'no-cache', redirect: 'error'});
 }
 
+async function fetchBundleResource(path) {
+  const url = '/pwa/resources/' + CONFIG.version + path.slice('/static'.length);
+  let response;
+  let issue;
+  try {
+    response = await fetch(url, {credentials: 'omit', cache: 'no-store', redirect: 'error'});
+    issue = await validationError(response, path);
+  } catch (error) {
+    throw new Error('Failed to read public install resource: ' + path, {cause: error});
+  }
+  if (issue) throw new Error('Invalid public install resource: ' + path + ' (' + issue + ')');
+  // Cache under the normal static URL, which also resolves relative resource URLs.
+  return new Response(response.body, {headers: {'Content-Type': response.headers.get('Content-Type')}});
+}
+
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     try {
       const responses = [];
       for (const path of Object.keys(CONFIG.resources)) {
-        const response = await fetchPublic(path);
-        if (!await verified(response, path)) throw new Error('Invalid public install resource');
-        responses.push([path, response]);
+        responses.push([path, await fetchBundleResource(path)]);
       }
       const cache = await caches.open(CACHE);
       for (const [path, response] of responses) await cache.put(resourceURL(path), response);
@@ -122,9 +144,7 @@ async function publicResource(path) {
 async function offlineResource(path) {
   const saved = await caches.match(resourceURL(path), {cacheName: CACHE});
   if (await verified(saved, path)) return saved;
-  const response = await fetchPublic(path);
-  if (await verified(response, path)) return response;
-  throw new Error('Invalid offline resource');
+  return fetchBundleResource(path);
 }
 
 self.addEventListener('fetch', event => {
