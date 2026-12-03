@@ -23,7 +23,7 @@ async function main(){
     await page.goto(base+'/assets');await page.locator('#asset-status').filter({hasText:'数据已更新'}).waitFor();
     await page.locator('#asset-create').click();
     await page.locator('#asset-add-manual').click();
-    await page.getByLabel('名称',{exact:true}).fill('不应提交的草稿');
+    await page.locator('#asset-form').getByRole('textbox',{name:'名称',exact:true}).fill('不应提交的草稿');
     await page.locator('#asset-dialog-title').click();
     const bounds=await page.locator('#asset-dialog').boundingBox();
     await page.mouse.move(bounds.x+30,bounds.y+30);await page.mouse.down();await page.mouse.move(2,2);await page.mouse.up();

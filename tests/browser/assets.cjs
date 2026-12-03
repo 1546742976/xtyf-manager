@@ -203,9 +203,10 @@ async function main(){
     page=await managerContext.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>{errors.push(e.message);console.error('Asset page error ['+engineName+']',e.stack);});
     await page.goto(base+'/assets');await page.locator('#asset-categories').waitFor();
     await page.locator('#asset-categories').click();await page.getByRole('button',{name:'新增类别',exact:true}).click();
-    await page.getByLabel('名称',{exact:true}).fill('登记分类 '+label);await page.locator('#asset-save').click();
+    await page.locator('#asset-form').getByRole('textbox',{name:'名称',exact:true}).fill('登记分类 '+label);await page.locator('#asset-save').click();
     await page.locator('#asset-dialog').waitFor({state:'hidden'});
-    await page.locator('#asset-directory-close').click();await page.locator('#asset-create').click();await page.locator('#asset-add-manual').click();await page.getByLabel('名称',{exact:true}).fill('自助耗材 '+label);
+    await page.locator('#asset-directory-close').click();await page.locator('#asset-create').click();await page.locator('#asset-add-manual').click();
+    await page.locator('#asset-form').getByRole('textbox',{name:'名称',exact:true}).fill('自助耗材 '+label);
     await page.locator('#asset-form [name=category]').selectOption('登记分类 '+label);
     await page.locator('#asset-form [name=kind]').selectOption('consumable');
     await page.locator('#asset-form [name=consumable_mode]').selectOption('quantity');

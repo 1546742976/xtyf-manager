@@ -4,11 +4,18 @@
   const $=id=>document.getElementById(id),form=$('asset-label-form'),link=$('asset-label-download');
   const Layout=window.AssetLabelLayout,print=$('asset-label-print'),retry=$('asset-label-retry');
   const presets=$('asset-label-size'),previewButton=$('asset-label-show-preview'),sheetKeys=['margin_x','margin_y','gap_x','gap_y'];
+  const textFields=[...form.querySelectorAll('[data-label-text-field]')];
+  const specTitles=form.querySelectorAll('[data-label-spec-title]');
   const SETTINGS_KEY='xtyf.asset.labels.v3',defaults={paper:'thermal',width:50,height:30,layout:'auto',font:11,font_width:88,
-    show_text:true,show_qr:true,show_barcode:false,auto_fit:true,name_font:11,spec_font:8.5,serial_font:8.5,code_font:8.5,
-    name_overflow:'wrap',spec_overflow:'wrap',serial_overflow:'truncate',code_overflow:'truncate',
+    show_text:true,show_qr:true,show_barcode:false,auto_fit:true,
     margin_x:10,margin_y:10,gap_x:0,gap_y:0};
-  let customSize=false;
+  for(const input of textFields){
+    const key=input.dataset.labelTextField;
+    defaults[input.name]=input.defaultChecked;
+    defaults[key+'_font']=Number(form.elements[key+'_font'].defaultValue);
+    defaults[key+'_overflow']=form.elements[key+'_overflow'].value;
+  }
+  let customSize=false,labelKind='item';
   function setValues(values){
     for(const [key,value] of Object.entries(values)){
       const input=form.elements[key];
@@ -17,23 +24,46 @@
     }
   }
   function syncTextControls(){
-    const fieldset=$('asset-label-text-settings');
-    fieldset.disabled=fieldset.hidden=!form.elements.show_text.checked;
+    const enabled=form.elements.show_text.checked;
+    const fields=$('asset-label-text-fields'),settings=$('asset-label-text-settings');
+    fields.disabled=fields.hidden=!enabled;
+    for(const input of textFields){
+      const {labelTextField,labelKinds}=input.dataset;
+      const available=!labelKinds||labelKinds.split(' ').includes(labelKind);
+      input.disabled=input.parentElement.hidden=!available;
+      const row=$('asset-label-text-'+labelTextField);
+      row.hidden=!available||!input.checked;
+      for(const control of row.querySelectorAll('input, select'))control.disabled=row.hidden;
+    }
+    settings.disabled=settings.hidden=!enabled||!textFields.some(input=>!input.disabled&&input.checked);
+  }
+  function layoutOptions(opts){
+    return {...opts,show_text:opts.show_text&&textFields.some(input=>!input.disabled&&opts[input.name])};
+  }
+  function setFontSizes(size){
+    const secondary=Math.round(Math.max(4,size*.77)*2)/2;
+    for(const input of textFields){
+      const key=input.dataset.labelTextField;
+      form.elements[key+'_font'].value=key==='name'?size:secondary;
+    }
   }
   function settings(){
     const o={};
     for(const [key,value] of Object.entries(defaults)){
       const input=form.elements[key];
       if(typeof value==='number'){
-        const hidden=(input.closest('#asset-label-text-settings')&&!form.elements.show_text.checked)||
+        const hidden=input.matches(':disabled')||
           (sheetKeys.includes(key)&&form.elements.paper.value==='thermal');
-        o[key]=hidden&&!input.validity.valid?value:input.valueAsNumber;
+        const number=input.valueAsNumber;
+        const invalid=!Number.isFinite(number)||number<Number(input.min)||number>Number(input.max);
+        o[key]=hidden&&invalid?value:number;
       }else o[key]=typeof value==='boolean'?input.checked:input.value;
     }
     Layout.compute(o.width,o.height,o.layout,o);
     if(!['thermal','a4'].includes(o.paper))throw Error('纸张类型无效');
     if(!Number.isFinite(o.font)||o.font<6||o.font>18||!Number.isFinite(o.font_width)||o.font_width<70||o.font_width>110)throw Error('字体参数无效');
-    for(const key of ['name','spec','serial','code']){
+    for(const input of textFields){
+      const key=input.dataset.labelTextField;
       if(!Number.isFinite(o[key+'_font'])||o[key+'_font']<4||o[key+'_font']>36)throw Error('各项文字字号须为 4–36 pt');
       if(!['wrap','truncate'].includes(o[key+'_overflow']))throw Error('过长文字处理方式无效');
     }
@@ -86,10 +116,7 @@
       else if(Number.isFinite(Number(v)))f.elements[key].value=String(v);
     }
     if(saved.show_barcode===undefined)f.elements.show_barcode.checked=true;
-    if(saved.name_font===undefined&&Number.isFinite(Number(saved.font))){
-      const secondary=Math.round(Math.max(4,Number(saved.font)*.77)*2)/2;
-      setValues({name_font:Number(saved.font),spec_font:secondary,serial_font:secondary,code_font:secondary});
-    }
+    if(saved.name_font===undefined&&Number.isFinite(Number(saved.font)))setFontSizes(Number(saved.font));
     try{settings();}catch(_){setValues(defaults);}
   }
   let records=[],generation=0,controller=null,task=null,documentPdf=null,renderTask=null,url=null,bytes=null,page=1,pdfjs=null,renderTimer=null;
@@ -122,8 +149,9 @@
     syncControls();clear();const own=generation;status('正在生成打印预览…');
     $('asset-label-layout-info').textContent='';
     try{
-      const opts=settings(),job=printOptions(opts);remember(opts);
-      const geometry=Layout.compute(opts.width,opts.height,opts.layout,opts);
+      const opts=settings(),job=printOptions(opts);
+      const geometry=Layout.compute(opts.width,opts.height,opts.layout,layoutOptions(opts));
+      remember(opts);
       $('asset-label-layout-info').textContent=Layout.warnings(geometry).join('；');
       const path='/api/assets/labels.pdf?'+new URLSearchParams({
         ids:records.map(record=>record.id).join(','),kind:labelKind,...opts,...job
@@ -178,8 +206,7 @@
     if(!key)return;
     if(key==='font'){
       const size=Number(e.target.value);
-      if(Number.isFinite(size)&&size>=6&&size<=18)setValues({name_font:size,spec_font:Math.round(size*.77*2)/2,
-        serial_font:Math.round(size*.77*2)/2,code_font:Math.round(size*.77*2)/2});
+      if(Number.isFinite(size)&&size>=6&&size<=18)setFontSizes(size);
     }
     if(['paper','width','height',...sheetKeys].includes(key))setValues({start_slot:1});
     syncControls();updateSoon();
@@ -191,7 +218,10 @@
     panel.focus({preventScroll:true});
   };
   $('asset-label-recommend').onclick=()=>{
-    try{const opts=settings();setValues({...Layout.recommend(opts.width,opts.height,opts.layout,opts),auto_fit:true});render();}
+    try{
+      const opts=settings(),sizes=Layout.recommend(opts.width,opts.height,opts.layout,layoutOptions(opts));
+      setValues({...sizes,manufacturer_font:sizes.code_font,supplier_font:sizes.code_font,auto_fit:true});render();
+    }
     catch(e){previewFailed(e);}
   };
   for(const [id,delta] of [['asset-label-prev',-1],['asset-label-next',1]])$(id).onclick=()=>{
@@ -208,10 +238,10 @@
   $('asset-label-close').onclick=()=>$('asset-label-dialog').close();
   $('asset-label-dialog').addEventListener('close',()=>{if(!$('asset-label-dialog').open)clear();});window.addEventListener('pagehide',clear);
   restore();syncControls();
-  let labelKind='item';
   function open(values,kind){
     records=values;
     labelKind=kind||(records[0].item_id?'unit':'item');
+    for(const title of specTitles)title.textContent=labelKind==='spec'?'计量单位':'型号 / 规格';
     const unit=!!records[0].item_id;
     const name=records.length===1&&(records[0].name||records[0].item_name);
     $('asset-label-summary').textContent=(name?name+' · ':'')+(unit?(records.length===1?'U:'+records[0].id:`${values.length} 件实物`):`${values.length} 种${labelKind==='spec'?'规格':'物料'}`);

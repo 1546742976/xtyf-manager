@@ -101,8 +101,11 @@ def passive_spec(item, product=None):
     return (kind, case, nominal), (tolerance, rating, material, *extras), " · ".join(label)
 
 
-def supplier_rows(db):
-    return db.execute("""
+def supplier_rows(db, item_ids=None):
+    if item_ids is not None and not item_ids:
+        return []
+    where = "WHERE bindings.item_id IN (" + ",".join("?" for _ in item_ids) + ")" if item_ids else ""
+    return db.execute(f"""
         WITH bindings AS (
             SELECT item_id,code FROM asset_identifiers WHERE supplier='lcsc-cn'
             UNION
@@ -110,8 +113,9 @@ def supplier_rows(db):
         )
         SELECT bindings.item_id,bindings.code,p.metadata FROM bindings
         LEFT JOIN asset_supplier_products p USING(code)
+        {where}
         ORDER BY bindings.code,bindings.item_id
-    """)
+    """, item_ids or ())
 
 
 def supplier_data(db):

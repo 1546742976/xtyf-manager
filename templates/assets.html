@@ -193,6 +193,14 @@
 <header class="asset-heading"><h2 id="asset-label-title">打印标签</h2><button class="btn" id="asset-label-close" type="button">关闭</button></header>
 <p id="asset-label-summary" class="asset-muted"></p>
 <div class="asset-label-layout">
+{% set label_text_fields = [
+  ('name','名称',11,'wrap',true,''),
+  ('spec','型号 / 规格',8.5,'wrap',true,''),
+  ('manufacturer','厂家原码',8.5,'truncate',false,'item unit'),
+  ('supplier','嘉立创 C 编号',8.5,'truncate',false,'item unit'),
+  ('serial','厂家 SN',8.5,'truncate',true,'unit'),
+  ('code','内部编号',8.5,'truncate',true,'')
+] %}
 <form id="asset-label-form" class="asset-fields">
   <div class="asset-form-grid asset-label-grid">
     <label>纸张<select name="paper"><option value="thermal">热敏标签纸</option><option value="a4">A4 标签纸</option></select></label>
@@ -200,6 +208,12 @@
   </div>
   <div class="asset-form-grid asset-label-grid" id="asset-label-dimensions" hidden><label>宽（mm）<input name="width" type="number" min="6" max="190" value="50" step="any" required></label><label>高（mm）<input name="height" type="number" min="6" max="270" value="30" step="any" required></label></div>
   <fieldset class="asset-label-parts"><legend>标签内容</legend><label><input name="show_text" type="checkbox" checked>文字</label><label><input name="show_qr" type="checkbox" checked>二维码</label><label><input name="show_barcode" type="checkbox">条形码</label></fieldset>
+  <fieldset id="asset-label-text-fields" class="asset-label-parts">
+    <legend>显示的文字</legend>
+    {% for key,title,size,overflow,enabled,kinds in label_text_fields %}
+    <label><input name="show_{{ key }}" type="checkbox" data-label-text-field="{{ key }}" data-label-kinds="{{ kinds }}" {% if enabled %}checked{% endif %}><span {% if key == 'spec' %}data-label-spec-title{% endif %}>{{ title }}</span></label>
+    {% endfor %}
+  </fieldset>
   <div class="asset-form-grid asset-label-grid">
     <label>每种标签打印几张<input name="copies" type="number" inputmode="numeric" min="1" max="100" step="1" value="1" required></label>
     <label id="asset-label-start-field" hidden>首页从第几格开始<input name="start_slot" type="number" inputmode="numeric" min="1" step="1" value="1" required></label>
@@ -222,8 +236,8 @@
       <label><input name="auto_fit" type="checkbox" checked>自动缩小文字以适应区域</label>
       <div class="asset-form-grid asset-label-grid"><label>统一字号（pt）<input name="font" type="number" min="6" max="18" step="any" value="11" required></label><label>字宽（%）<input name="font_width" type="number" min="70" max="110" step="any" value="88" required></label></div>
       <button class="btn" id="asset-label-recommend" type="button">按当前尺寸推荐字号</button>
-      {% for key,title,size,overflow in [('name','名称',11,'wrap'),('spec','型号 / 规格',8.5,'wrap'),('serial','厂家 SN',8.5,'truncate'),('code','内部编号',8.5,'truncate')] %}
-      <div class="asset-form-grid asset-label-grid asset-label-text-row"><label>{{ title }}字号（pt）<input name="{{ key }}_font" type="number" min="4" max="36" step="any" value="{{ size }}" required></label><label>{{ title }}过长时<select name="{{ key }}_overflow"><option value="wrap" {% if overflow == 'wrap' %}selected{% endif %}>换行</option><option value="truncate" {% if overflow == 'truncate' %}selected{% endif %}>单行省略</option></select></label></div>
+      {% for key,title,size,overflow,enabled,kinds in label_text_fields %}
+      <div class="asset-form-grid asset-label-grid asset-label-text-row" id="asset-label-text-{{ key }}"><label><span><span {% if key == 'spec' %}data-label-spec-title{% endif %}>{{ title }}</span>字号（pt）</span><input name="{{ key }}_font" type="number" min="4" max="36" step="any" value="{{ size }}" required></label><label><span><span {% if key == 'spec' %}data-label-spec-title{% endif %}>{{ title }}</span>过长时</span><select name="{{ key }}_overflow"><option value="wrap" {% if overflow == 'wrap' %}selected{% endif %}>换行</option><option value="truncate" {% if overflow == 'truncate' %}selected{% endif %}>单行省略</option></select></label></div>
       {% endfor %}
     </fieldset>
   </details>

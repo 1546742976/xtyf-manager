@@ -12,9 +12,11 @@ import re
 from flask import Blueprint, request, send_file, jsonify, abort
 from common import BASE_DIR, get_db, login_required
 from modules.assets import Invalid, row
-from modules.asset_specs import specification_groups, supplier_data
+from modules.asset_specs import specification_groups, supplier_data, supplier_rows
 
 bp = Blueprint("asset_labels", __name__)
+TEXT_FIELDS = {"name": True, "spec": True, "manufacturer": False, "supplier": False,
+               "serial": True, "code": True}
 
 
 @bp.get("/vendor/pdfjs/<path:resource>")
@@ -157,28 +159,22 @@ def _text_lines(fields, width, height, stretch, auto_fit, metrics, font):
     return result
 
 
-def draw_label(doc, record, w, h, layout, font_width, options):
+def draw_label(doc, code, fields, h, boxes, font_width, auto_fit):
     """Draw text, QR and vector Code128 without stretching the overall design."""
     from reportlab.lib.units import mm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.graphics.barcode import code128, qr
 
-    code, name, serial = record[:3]
-    specification = record[3] if len(record) > 3 else ""
-    boxes = label_geometry(w, h, layout, **options["visibility"])
     horizontal = font_width / 100
     font_name = "STSong-Light"
     if boxes["text"]:
         tx, ty, tw, th = boxes["text"]
-        fields = [(value, options[key + "_font"], options[key + "_overflow"]) for key, value in (
-            ("name", name), ("spec", specification), ("serial", "SN " + serial if serial else ""), ("code", code)
-        )]
         doc.saveState()
         clip = doc.beginPath()
         clip.rect(tx * mm, (h - ty - th) * mm, tw * mm, th * mm)
         doc.clipPath(clip, stroke=0)
         for value, size, baseline in _text_lines(fields, tw * mm, th * mm, horizontal,
-                                                options["auto_fit"], pdfmetrics, font_name):
+                                                auto_fit, pdfmetrics, font_name):
             doc.saveState()
             doc.translate(tx * mm, (h - ty) * mm - baseline)
             doc.scale(horizontal, 1)
@@ -253,17 +249,24 @@ def build_labels_pdf(records, w, h, paper="thermal", layout="auto", font=11, fon
         raise Invalid("纸张类型无效")
     if not isfinite(font) or not 6 <= font <= 18 or not isfinite(font_width) or not 70 <= font_width <= 110:
         raise Invalid("字体参数无效")
-    options = {"visibility": visibility, "auto_fit": settings.get("auto_fit", True)}
-    if type(options["auto_fit"]) is not bool:
+    auto_fit = settings.get("auto_fit", True)
+    if type(auto_fit) is not bool:
         raise Invalid("自动字号设置无效")
-    for key in ("name", "spec", "serial", "code"):
+    styles = {}
+    for key, default_on in TEXT_FIELDS.items():
+        enabled = settings.get("show_" + key, default_on)
+        if type(enabled) is not bool:
+            raise Invalid("标签文字显示设置无效")
         size = settings.get(key + "_font", font if key == "name" else max(4, font * .77))
         overflow = settings.get(key + "_overflow", "wrap" if key in ("name", "spec") else "truncate")
         if not isinstance(size, (int, float)) or not isfinite(size) or not 4 <= size <= 36:
             raise Invalid("各项文字字号须为 4–36 pt")
         if overflow not in ("wrap", "truncate"):
             raise Invalid("过长文字处理方式无效")
-        options[key + "_font"], options[key + "_overflow"] = size, overflow
+        if visibility["show_text"] and enabled:
+            styles[key] = (size, overflow)
+    if not any((styles, visibility["show_qr"], visibility["show_barcode"])):
+        raise Invalid("文字、二维码和条形码至少保留一项")
     if type(copies) is not int or not 1 <= copies <= 100 or len(records) * copies > 100:
         raise Invalid("每次最多打印 100 张标签，请减少份数或分批打印")
     if paper == "a4":
@@ -278,6 +281,15 @@ def build_labels_pdf(records, w, h, paper="thermal", layout="auto", font=11, fon
     count = cols * rows
     index = start_slot - 1
     for record in records:
+        code, name, serial, specification, manufacturer, supplier = (*record, "", "", "")[:6]
+        values = {
+            "name": name, "spec": specification, "manufacturer": manufacturer, "supplier": supplier,
+            "serial": "SN " + serial.strip() if serial.strip() else "", "code": code,
+        }
+        fields = [(values[key], *style) for key, style in styles.items() if values[key].strip()]
+        if not any((fields, visibility["show_qr"], visibility["show_barcode"])):
+            raise Invalid("有标签缺少所选文字，请勾选其他文字、二维码或条形码")
+        boxes = label_geometry(w, h, layout, **{**visibility, "show_text": bool(fields)})
         for _ in range(copies):
             position = index % count
             if index and position == 0:
@@ -286,12 +298,28 @@ def build_labels_pdf(records, w, h, paper="thermal", layout="auto", font=11, fon
             y = page_h - margin_y - (position // cols) * (h + gap_y) - h
             doc.saveState()
             doc.translate(x * mm, y * mm)
-            draw_label(doc, record, w, h, layout, font_width, options)
+            draw_label(doc, code, fields, h, boxes, font_width, auto_fit)
             doc.restoreState()
             index += 1
     doc.save()
     output.seek(0)
     return output
+
+
+def _manufacturer_codes(db, item_ids, unit_ids):
+    item_marks = ",".join("?" for _ in item_ids)
+    unit_marks = ",".join("?" for _ in unit_ids) or "NULL"
+    by_item, by_unit = {}, {}
+    for record in db.execute(
+        f"SELECT item_id,unit_id,code FROM asset_code_aliases WHERE namespace='raw' "
+        f"AND (item_id IN ({item_marks}) OR unit_id IN ({unit_marks})) ORDER BY id",
+        (*item_ids, *unit_ids),
+    ):
+        if record["unit_id"] is not None:
+            by_unit.setdefault(record["unit_id"], []).append(record["code"])
+        else:
+            by_item.setdefault(record["item_id"], []).append(record["code"])
+    return by_item, by_unit
 
 
 @bp.get("/api/assets/labels.pdf")
@@ -312,14 +340,16 @@ def labels():
             font = float(request.args.get("font", "11"))
             font_width = float(request.args.get("font_width", "88"))
             settings = {key + "_font": float(request.args[key + "_font"])
-                        for key in ("name", "spec", "serial", "code") if key + "_font" in request.args}
+                        for key in TEXT_FIELDS if key + "_font" in request.args}
         except ValueError:
             raise Invalid("标签尺寸或字体参数无效") from None
-        for key in ("name", "spec", "serial", "code"):
+        for key in TEXT_FIELDS:
             if key + "_overflow" in request.args:
                 settings[key + "_overflow"] = request.args[key + "_overflow"]
-        for key in ("show_text", "show_qr", "show_barcode", "auto_fit"):
-            value = request.args.get(key, "true")
+        switches = dict.fromkeys(("show_text", "show_qr", "show_barcode", "auto_fit"), True)
+        switches.update(("show_" + key, enabled) for key, enabled in TEXT_FIELDS.items())
+        for key, default in switches.items():
+            value = request.args.get(key, "true" if default else "false")
             if value not in ("true", "false", "1", "0"):
                 raise Invalid("标签显示或自动字号设置无效")
             settings[key] = value in ("true", "1")
@@ -345,14 +375,32 @@ def labels():
                     raise Invalid("规格已变更或不存在，请刷新库存后重新选择")
                 records.append((f"S:{identity.upper()}", group["label"], "", group["unit"]))
         else:
-            for identity in dict.fromkeys(map(int, ids)):
+            identities = list(dict.fromkeys(map(int, ids)))
+            entries = []
+            for identity in identities:
                 unit = row(db, "asset_units", identity) if kind == "unit" else None
                 item = row(db, "asset_items", unit["item_id"] if unit else identity)
+                entries.append((identity, unit, item))
+            item_ids = list(dict.fromkeys(item["id"] for _, _, item in entries))
+            raw_items, raw_units, suppliers = {}, {}, {}
+            if settings["show_text"] and settings["show_manufacturer"]:
+                raw_items, raw_units = _manufacturer_codes(db, item_ids, identities if kind == "unit" else [])
+            if settings["show_text"] and settings["show_supplier"]:
+                for source in supplier_rows(db, item_ids):
+                    suppliers.setdefault(source["item_id"], []).append(source["code"])
+            for identity, unit, item in entries:
+                serial = unit["serial"] if unit else ""
+                raw_codes = raw_items.get(item["id"], []) + (raw_units.get(identity, []) if unit else [])
+                # A scanned unit SN is also stored as a raw alias. Print it through the SN switch.
+                if unit and serial:
+                    raw_codes = [code for code in raw_codes if code[:120] != serial]
                 records.append((
                     f"M:{item['id']}/U:{identity}" if unit else f"M:{identity}",
                     item["name"],
-                    unit["serial"] if unit else "",
+                    serial,
                     item["specification"],
+                    " / ".join(dict.fromkeys(raw_codes)),
+                    " / ".join(suppliers.get(item["id"], [])),
                 ))
         output = build_labels_pdf(records, w, h, paper, layout, font, font_width, **settings)
         response = send_file(output, mimetype="application/pdf", as_attachment=True, download_name="asset-labels.pdf")

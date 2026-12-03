@@ -33,6 +33,22 @@ module.exports=async function({page,api,post,campus,label}){
   await page.locator('#asset-label-download').waitFor();assert.deepEqual(await content(),generated);
   const remembered=await page.evaluate(()=>JSON.parse(localStorage.getItem('xtyf.asset.labels.v3')));
   assert.equal(remembered.layout,'compact');assert.equal(remembered.font,8);assert.equal(remembered.font_width,75);
+  const codeField=page.locator('#asset-label-form [name=show_code]');
+  await page.locator('#asset-label-size').selectOption('50x30');
+  await page.evaluate(()=>{document.querySelector('#asset-label-form').elements.code_font.value='';});
+  await codeField.uncheck();await page.locator('#asset-label-download').waitFor();
+  assert.equal(await page.locator('#asset-label-form [name=code_font]').isDisabled(),true);
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('xtyf.asset.labels.v3')).show_code),false);
+  const withoutCode=await page.locator('#asset-label-download').evaluate(async a=>{
+    const pdf=await import('/vendor/pdfjs/pdf.mjs');
+    const doc=await pdf.getDocument({data:new Uint8Array(await(await fetch(a.href)).arrayBuffer()),cMapUrl:'/vendor/pdfjs/cmaps/',cMapPacked:true}).promise;
+    const first=await doc.getPage(1);
+    const text=(await first.getTextContent()).items.map(i=>i.str).join('');
+    await doc.destroy();return text;
+  });
+  assert(withoutCode.includes('中文标签测试'));assert(!withoutCode.includes('U:'+units[0].id));
+  await page.evaluate(size=>{document.querySelector('#asset-label-form').elements.code_font.value=size;},remembered.code_font);
+  await codeField.check();await page.locator('#asset-label-download').waitFor();
   // Independent content switches must produce genuinely code-only PDFs and
   // release the disabled text area's space. Decode both actual rendered codes.
   for(const kind of ['qr','barcode']){

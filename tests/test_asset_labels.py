@@ -256,13 +256,60 @@ class LabelApiTests(unittest.TestCase):
     def test_pdf_api_validates_new_options_and_supports_small_code_only_labels(self):
         from urllib.parse import urlencode
         url = f"/api/assets/labels.pdf?kind=item&ids={self.item}&"
-        for options in ({"show_text": "maybe"}, {"auto_fit": "maybe"}, {"name_font": "NaN"},
+        for options in ({"show_text": "maybe"}, {"show_serial": "maybe"}, {"auto_fit": "maybe"}, {"name_font": "NaN"},
                         {"code_overflow": "bad"}, {"spec_font": "abc"},
                         {"show_text": "false", "show_qr": "false", "show_barcode": "false"}):
             self.assertEqual(self.member.get(url + urlencode(options)).status_code, 400, options)
         response = self.member.get(url + "width=6&height=6&show_text=false&show_barcode=false")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "application/pdf")
+
+    def test_print_selected_text_fields_without_affecting_the_codes(self):
+        import pdfplumber
+
+        item = self.save("items", dict(name="MotorFixture", specification="MotorSpec", kind="returnable", unit="台"))
+        unit, no_sn = self.post(self.admin, "/api/assets/units/receive", dict(
+            item_id=item, campus_id=self.campus, quantity=2, reason="合成标签", serials=["SER-42", ""],
+        ))["unit_ids"]
+        with fixture.app_module.app.app_context():
+            db = fixture.app_module.get_db()
+            db.execute("INSERT INTO asset_identifiers(item_id,supplier,code) VALUES(?,'lcsc-cn','C87654321')", (item,))
+            for namespace, code, item_id, unit_id in (
+                ("raw", "PART-42", item, None), ("raw", "SER-42", None, unit),
+                ("lcsc-cn", "C87654321", item, None),
+            ):
+                db.execute(
+                    "INSERT INTO asset_code_aliases(namespace,code,raw,item_id,unit_id,actor_id,created_at,reason) "
+                    "VALUES(?,?,?,?,?,?,'2026-10-20','合成标签')",
+                    (namespace, code, code, item_id, unit_id, self.admin_id),
+                )
+            db.commit()
+
+        url = "/api/assets/labels.pdf"
+        text_values = dict(name="MotorFixture", spec="MotorSpec", manufacturer="PART-42",
+                           supplier="C87654321", serial="SN SER-42", code=f"M:{item}/U:{unit}")
+        params = dict(ids=unit, width=80, height=40, show_qr="false", show_barcode="false")
+        for field, expected in text_values.items():
+            with self.subTest(field=field):
+                switches = {"show_" + key: str(key == field).lower() for key in text_values}
+                response = self.member.get(url, query_string={**params, **switches})
+                self.assertEqual(response.status_code, 200)
+                with pdfplumber.open(BytesIO(response.data)) as pdf:
+                    self.assertEqual(pdf.pages[0].extract_text(), expected)
+
+        switches = {"show_" + key: str(key == "serial").lower() for key in text_values}
+        batch = {**params, **switches, "ids": f"{unit},{no_sn}"}
+        self.assertEqual(self.member.get(url, query_string=batch).status_code, 400)
+        response = self.member.get(url, query_string={**batch, "show_qr": "true"})
+        qr_only = self.member.get(url, query_string={**params, "ids": no_sn, "show_qr": "true", "show_text": "false"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(qr_only.status_code, 200)
+        with pdfplumber.open(BytesIO(response.data)) as pdf, pdfplumber.open(BytesIO(qr_only.data)) as expected:
+            self.assertEqual(pdf.pages[0].extract_text(), "SN SER-42")
+            self.assertEqual(pdf.pages[1].extract_text(), "")
+            actual_modules = [rect["path"] for rect in pdf.pages[1].rects]
+            self.assertTrue(actual_modules)
+            self.assertEqual(actual_modules, [rect["path"] for rect in expected.pages[0].rects])
 
 
 if __name__ == "__main__":
