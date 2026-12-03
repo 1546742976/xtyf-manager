@@ -6,11 +6,17 @@
 
   let state = null;
   let activeTab = 'quests';
+  let editingReward = null;
+  let redemptionPage = 1;
+  let redemptionLoad = 0;
+  let redemptionOperation = null;
 
   const MARK_LABELS = { '视': '视觉', '机': '机械', '控': '电控', '宣': '宣传', '硬': '硬件' };
   const ROLE_LABELS = { member: '成员', reader: '只读', admin: '协会管理员' };
-  const ACTION_LABELS = { publish: '发布', edit: '修改', withdraw: '撤回', restore: '恢复发布', approve: '审核通过', reject: '审核打回' };
-  const CATEGORY_LABELS = { quests: '委托任务', deliveries: '交付审核', users: '外部用户', rewards: '奖赏柜台', mail: '邮件配置' };
+  const ACTION_LABELS = { publish: '发布', edit: '修改', withdraw: '撤回', restore: '恢复发布', approve: '审核通过', reject: '审核打回', remove: '下架', relist: '重新上架', delete: '删除', cancel: '撤销' };
+  const CATEGORY_LABELS = { quests: '委托任务', deliveries: '交付审核', users: '外部用户', rewards: '奖赏柜台', mail: '邮件配置', redemptions: '兑换管理' };
+  const REDEMPTION_LABELS = { pending: '待审核', approved: '已通过', cancelled: '已撤销' };
+  const REDEMPTION_MAIL_LABELS = { pending: '邮件排队中', sent: '邮件已处理', failed: '邮件发送失败，将重试', skipped: '未通知' };
   const MAIL_SOURCE_LABELS = {
     preview: '当前使用主系统开发预览模式（输出 .eml 至预览目录）',
     manager: '当前继承主系统 SMTP 邮件服务',
@@ -46,7 +52,9 @@
     const res = await BusinessUI.fetch(url, options);
     const data = await res.json().catch(() => ({ ok: false, error: '服务端响应异常' }));
     if (!res.ok || data.ok === false) {
-      throw new Error(data.error || '操作失败');
+      const error = new Error(data.error || '操作失败');
+      error.status = res.status;
+      throw error;
     }
     return data;
   }
@@ -74,6 +82,7 @@
     panes.forEach(pane => {
       pane.hidden = pane.dataset.pane !== name;
     });
+    if (name === 'redemptions' && state) loadRedemptions();
   }
 
   tabsEl.addEventListener('click', event => {
@@ -440,75 +449,86 @@
     }));
   }
 
+  function readRewardPhoto(file) {
+    if (file.size > 5 * 1024 * 1024) throw new Error('奖赏图片最多 5 MB');
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openRewardEditor(item) {
+    editingReward = { ...item };
+    const form = document.getElementById('guild-reward-edit-form');
+    form.reset();
+    form.elements.price.value = item.price;
+    form.elements.stock.value = item.stock;
+    document.getElementById('guild-reward-edit-title').textContent = `编辑奖赏「${item.title}」`;
+    document.getElementById('guild-reward-edit-error').hidden = true;
+    openDialog('guild-reward-edit-dialog');
+  }
+
+  function rewardAction(item, label, operation, message, question) {
+    const button = el('button', question ? 'btn sm danger' : 'btn sm primary', label);
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      if (question && !confirm(question)) return;
+      button.disabled = true;
+      try {
+        await apiJson(`/api/guild-hub/rewards/${item.id}/${operation}`, {});
+        setFeedback(message);
+        await refresh();
+      } catch (err) {
+        setFeedback(err.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    return button;
+  }
+
   function renderRewardsAndMail() {
     const grid = document.getElementById('guild-rewards-grid');
     if (!grid || !state.rewards) return;
     if (!state.rewards.length) {
-      grid.replaceChildren(el('p', 'ux-note', '暂无在架奖赏。'));
+      grid.replaceChildren(el('p', 'ux-note', '暂无奖赏。'));
     } else {
       grid.replaceChildren(...state.rewards.map(item => {
         const card = el('article', 'guild-reward-card');
+        const photo = el('a');
+        photo.href = `/api/guild-hub/rewards/${item.id}/photo?raw=1&v=${item.revision}`;
+        photo.dataset.imagePreview = '';
+        photo.dataset.imageName = item.title;
+        photo.setAttribute('aria-label', `查看「${item.title}」大图`);
         const img = new Image();
         img.alt = item.title;
-        apiJson(`/api/guild-hub/rewards/${item.id}/photo`)
-          .then(res => { img.src = res.image; })
-          .catch(() => { img.alt = '图片加载失败'; });
+        img.loading = 'lazy';
+        img.src = photo.href;
+        photo.append(img);
 
-        const stockForm = el('form', 'guild-inline-actions');
-        const stockInput = document.createElement('input');
-        stockInput.type = 'number';
-        stockInput.min = '0';
-        stockInput.step = '1';
-        stockInput.required = true;
-        stockInput.value = item.stock;
-        stockInput.style.width = '88px';
-        const saveBtn = el('button', 'btn sm', '保存库存');
-        saveBtn.type = 'submit';
-        stockForm.append(stockInput, saveBtn);
-        stockForm.addEventListener('submit', async e => {
-          e.preventDefault();
-          try {
-            await apiJson(`/api/guild-hub/rewards/${item.id}/stock`, {
-              stock: Number(stockInput.value),
-              previous: item.stock,
-            });
-            setFeedback(`奖赏「${item.title}」库存已更新。`);
-            await refresh();
-          } catch (err) {
-            setFeedback(err.message, true);
-          }
-        });
+        const actions = el('div', 'guild-inline-actions');
+        const edit = el('button', 'btn sm', '编辑');
+        edit.type = 'button';
+        edit.addEventListener('click', () => openRewardEditor(item));
+        actions.append(edit);
+        if (item.active) {
+          actions.append(rewardAction(item, '下架', 'remove', `奖赏「${item.title}」已下架。`,
+            `确认下架「${item.title}」？下架后酒馆不再展示，兑换记录会保留。`));
+        } else {
+          actions.append(rewardAction(item, '重新上架', 'relist', `奖赏「${item.title}」已重新上架。`));
+        }
+        if (!item.has_redemptions) actions.append(rewardAction(item, '删除', 'delete', `奖赏「${item.title}」已删除。`,
+          `确认永久删除「${item.title}」及其图片？此操作无法撤销。`));
 
-        const delBtn = el('button', 'btn sm danger', '下架');
-        delBtn.type = 'button';
-        delBtn.addEventListener('click', async () => {
-          if (!confirm(`确认下架「${item.title}」？历史兑换记录会保留。`)) return;
-          try {
-            await apiJson(`/api/guild-hub/rewards/${item.id}/remove`, {});
-            setFeedback(`奖赏「${item.title}」已下架。`);
-            await refresh();
-          } catch (err) {
-            setFeedback(err.message, true);
-          }
-        });
-
-        card.append(img, el('h3', '', item.title), el('p', 'ux-note', `${item.price} 铜币 · 库存 ${item.stock} 件`), stockForm, delBtn);
+        const status = item.active ? '在架' : '已下架';
+        card.append(photo, el('h3', '', item.title),
+          el('p', 'ux-note', `${status} · ${item.price} 铜币 · 库存 ${item.stock} 件`), actions);
         return card;
       }));
     }
 
-    const redemptionsEl = document.getElementById('guild-redemptions-list');
-    if (redemptionsEl) {
-      if (!state.redemptions.length) {
-        redemptionsEl.replaceChildren(el('p', 'ux-note', '暂无兑换记录。'));
-      } else {
-        redemptionsEl.replaceChildren(...state.redemptions.map(r => el(
-          'div',
-          'guild-mini-item',
-          `#${r.id} · ${r.member} · ${r.title} · ${r.cost} 铜币 · ${formatTime(r.created)} · 邮件：${r.mail}`
-        )));
-      }
-    }
 
     const mail = state.mail;
     if (mail) {
@@ -532,6 +552,186 @@
       }
     }
   }
+
+  const redemptionSearch = document.getElementById('guild-redemption-search');
+  const redemptionForm = document.getElementById('guild-redemption-form');
+  const redemptionPrev = document.getElementById('guild-redemption-prev');
+  const redemptionNext = document.getElementById('guild-redemption-next');
+
+  async function loadRedemptions(page = redemptionPage) {
+    const load = ++redemptionLoad;
+    const query = new URLSearchParams({
+      page, q: redemptionSearch.elements.q.value, status: redemptionSearch.elements.status.value,
+    });
+    const summary = document.getElementById('guild-redemption-page');
+    summary.textContent = '正在加载兑换记录…';
+    try {
+      const data = await apiJson(`/api/guild-hub/redemptions?${query}`);
+      if (load !== redemptionLoad) return;
+      redemptionPage = data.page;
+      redemptionPrev.disabled = data.page <= 1;
+      redemptionNext.disabled = data.page >= data.pages;
+      summary.textContent = `共 ${data.total} 笔 · 第 ${data.page} / ${data.pages} 页`;
+      const rows = document.getElementById('guild-redemption-rows');
+      if (!data.items.length) {
+        const row = el('tr');
+        const empty = el('td', 'ux-note', '没有符合条件的兑换记录。');
+        empty.colSpan = 5;
+        row.append(empty);
+        rows.replaceChildren(row);
+        return;
+      }
+      rows.replaceChildren(...data.items.map(renderRedemption));
+    } catch (err) {
+      if (load !== redemptionLoad) return;
+      summary.textContent = '加载兑换记录失败';
+      setFeedback(err.message, true);
+    }
+  }
+
+  function renderRedemption(order) {
+    const row = el('tr');
+    const identity = el('td', '', `#${order.id}`);
+    identity.append(el('div', 'ux-note', formatTime(order.created)));
+    const member = el('td', '', order.display_name);
+    if (order.display_name !== order.member) member.append(el('div', 'ux-note', order.member));
+    const reward = el('td', '', order.title);
+    reward.append(el('div', 'ux-note', `${order.cost} 铜币`));
+    const status = el('td', '', REDEMPTION_LABELS[order.status]);
+    if (order.cancel_reason) status.append(el('div', 'ux-note', order.cancel_reason));
+    status.append(el('div', 'ux-note', REDEMPTION_MAIL_LABELS[order.mail]));
+
+    const actions = el('div', 'guild-inline-actions');
+    function addAction(label, style, run) {
+      const button = el('button', `btn sm ${style}`, label);
+      button.type = 'button';
+      button.addEventListener('click', run);
+      actions.append(button);
+    }
+    if (order.status === 'pending') addAction('通过', 'primary', () => openRedemption(order, 'approve'));
+    if (order.status !== 'cancelled') {
+      addAction('修改', '', () => openRedemption(order, 'edit'));
+      addAction('撤销', 'danger', () => openRedemption(order, 'cancel'));
+    }
+    addAction('日志', '', () => openRedemptionHistory(order));
+    const controls = el('td');
+    controls.append(actions);
+    controls.dataset.cell = 'actions';
+    identity.dataset.label = '记录';
+    member.dataset.label = '兑换人';
+    reward.dataset.label = '奖赏';
+    status.dataset.label = '状态';
+    controls.dataset.label = '操作';
+    row.append(identity, member, reward, status, controls);
+    return row;
+  }
+
+  function openRedemption(order, action) {
+    redemptionOperation = {order, action};
+    const form = redemptionForm;
+    form.reset();
+    const edit = action === 'edit';
+    const cancel = action === 'cancel';
+    const fields = form.elements;
+    const submit = form.querySelector('button[type="submit"]');
+    document.getElementById('guild-redemption-title').textContent = `${ACTION_LABELS[action]}兑换 #${order.id}`;
+    const explanation = cancel ? `。将退回 ${order.cost} 铜币并归还一件库存。`
+      : edit ? '。更换奖赏或成交价会同步调整库存和兑换人余额。' : '。通过后确认兑换。';
+    document.getElementById('guild-redemption-summary').textContent = `${order.display_name} · ${order.title} · ${order.cost} 铜币${explanation}`;
+    document.getElementById('guild-redemption-error').hidden = true;
+    document.getElementById('guild-redemption-reason-label').textContent = cancel ? '撤销原因（兑换人可见）' : '修改原因';
+    document.getElementById('guild-redemption-notify-label').textContent = order.can_notify
+      ? '邮件通知兑换人' : '邮件通知不可用（缺少邮箱或邮件服务）';
+    for (const [field, show] of Object.entries({reward: edit, cost: edit, reason: edit || cancel, notify: cancel})) {
+      document.getElementById(`guild-redemption-${field}`).hidden = !show;
+      fields[field].disabled = !show || (field === 'notify' && !order.can_notify);
+    }
+    if (edit) {
+      const current = new Option(order.title, order.reward);
+      current.dataset.price = order.cost;
+      fields.reward.replaceChildren(current, ...state.rewards.filter(item =>
+        item.id !== order.reward && item.active && item.stock > 0
+      ).map(item => {
+        const option = new Option(`${item.title}（库存 ${item.stock}）`, item.id);
+        option.dataset.price = item.price;
+        return option;
+      }));
+      fields.cost.value = order.cost;
+    }
+    submit.textContent = {approve: '确认通过', edit: '保存修改', cancel: '确认撤销'}[action];
+    submit.classList.toggle('danger', cancel);
+    submit.classList.toggle('primary', !cancel);
+    openDialog('guild-redemption-dialog');
+  }
+
+  async function openRedemptionHistory(order) {
+    const host = document.getElementById('guild-redemption-history-body');
+    const loading = el('p', 'ux-note', '正在加载日志…');
+    host.replaceChildren(loading);
+    document.getElementById('guild-redemption-history-title').textContent = `兑换日志 · #${order.id}`;
+    openDialog('guild-redemption-history');
+    try {
+      const result = await apiJson(`/api/guild-hub/redemptions/${order.id}/history`);
+      if (host.firstChild !== loading) return;
+      if (!result.history.length) {
+        loading.textContent = '暂无后台操作。';
+        return;
+      }
+      const snapshot = record => `${record.title} · ${record.cost} 铜币 · ${REDEMPTION_LABELS[record.status]}`;
+      host.replaceChildren(...result.history.map(entry => {
+        const card = el('div', 'guild-history-item');
+        const {before, after, reason, mail_queued} = entry.details;
+        card.append(el('strong', '', ACTION_LABELS[entry.action]),
+          el('small', 'ux-note', `${entry.actor_name} · ${formatTime(entry.created_at)}`),
+          el('div', 'guild-history-diff', `${snapshot(before)} → ${snapshot(after)}`));
+        if (reason) card.append(el('p', 'ux-note', reason));
+        if (mail_queued) card.append(el('small', 'ux-note', '已加入邮件通知队列'));
+        return card;
+      }));
+    } catch (err) {
+      if (host.firstChild === loading) host.replaceChildren(el('p', 'error', err.message));
+    }
+  }
+
+  redemptionSearch?.addEventListener('submit', event => {
+    event.preventDefault();
+    loadRedemptions(1);
+  });
+  redemptionSearch?.elements.status.addEventListener('change', () => loadRedemptions(1));
+  redemptionPrev?.addEventListener('click', () => loadRedemptions(redemptionPage - 1));
+  redemptionNext?.addEventListener('click', () => loadRedemptions(redemptionPage + 1));
+  redemptionForm?.elements.reward.addEventListener('change', event => {
+    redemptionForm.elements.cost.value = event.target.selectedOptions[0].dataset.price;
+  });
+  redemptionForm?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const operation = redemptionOperation;
+    const {order, action} = operation;
+    const fields = redemptionForm.elements;
+    const submit = redemptionForm.querySelector('button[type="submit"]');
+    const error = document.getElementById('guild-redemption-error');
+    const payload = {revision: order.revision, reason: fields.reason.value};
+    if (action === 'edit') Object.assign(payload, {reward: Number(fields.reward.value), cost: fields.cost.valueAsNumber});
+    if (action === 'cancel') payload.notify = fields.notify.checked && !fields.notify.disabled;
+    error.hidden = true;
+    submit.disabled = true;
+    try {
+      const result = await apiJson(`/api/guild-hub/redemptions/${order.id}/${action}`, payload);
+      if (redemptionOperation === operation) closeDialog('guild-redemption-dialog');
+      setFeedback(`兑换 #${order.id} 已${ACTION_LABELS[action]}。${result.mail_queued ? '通知已加入邮件队列。' : ''}`);
+      await refresh();
+    } catch (err) {
+      if (redemptionOperation === operation && redemptionForm.closest('dialog').open) {
+        error.textContent = err.message;
+        error.hidden = false;
+      } else {
+        setFeedback(err.message, true);
+      }
+      if (err.status === 409) await loadRedemptions();
+    } finally {
+      submit.disabled = false;
+    }
+  });
 
   function openQuestDialog(quest = null) {
     const form = document.getElementById('guild-quest-form');
@@ -818,23 +1018,50 @@
       return;
     }
     try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error('读取图片失败'));
-        reader.readAsDataURL(file);
-      });
       await apiJson('/api/guild-hub/rewards', {
         title: form.elements.title.value,
         price: Number(form.elements.price.value),
         stock: Number(form.elements.stock.value),
-        image: dataUrl.split(',')[1],
+        image: await readRewardPhoto(file),
       });
       form.reset();
       setFeedback('奖赏已上架。');
       await refresh();
     } catch (e) {
       setFeedback(e.message, true);
+    }
+  });
+
+  document.getElementById('guild-reward-edit-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const item = editingReward;
+    const error = document.getElementById('guild-reward-edit-error');
+    const submit = form.querySelector('button[type="submit"]');
+    error.hidden = true;
+    submit.disabled = true;
+    try {
+      const file = form.elements.photo.files[0];
+      const payload = {
+        revision: item.revision,
+        price: form.elements.price.valueAsNumber,
+        stock: form.elements.stock.valueAsNumber,
+      };
+      if (file) payload.image = await readRewardPhoto(file);
+      await apiJson(`/api/guild-hub/rewards/${item.id}/edit`, payload);
+      if (editingReward === item) closeDialog('guild-reward-edit-dialog');
+      setFeedback(`奖赏「${item.title}」已更新。`);
+      await refresh();
+    } catch (err) {
+      if (editingReward === item && form.closest('dialog').open) {
+        error.textContent = err.message;
+        error.hidden = false;
+      } else {
+        setFeedback(err.message, true);
+      }
+      if (err.status === 409) await refresh().catch(() => {});
+    } finally {
+      submit.disabled = false;
     }
   });
 
@@ -875,6 +1102,7 @@
     renderLogs();
     renderUsers();
     renderRewardsAndMail();
+    if (activeTab === 'redemptions') await loadRedemptions();
   }
 
   refresh().catch(err => setFeedback(err.message, true));

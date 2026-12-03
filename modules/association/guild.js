@@ -1,4 +1,10 @@
 const integratedGuild = location.pathname.startsWith('/association/');
+function describeGuildRedemption(order) {
+  const status = { pending: '待审核', approved: '已通过', cancelled: '已撤销' }[order.status] || '已通过';
+  const reason = order.cancel_reason ? `（${order.cancel_reason}）` : '';
+  return `${order.title} · ${order.cost} 铜币 · ${status}${reason} · ${new Date(order.created * 1000).toLocaleString('zh-CN')}`;
+}
+
 let guildCsrf;
 async function guildRequest(path, body) {
   const options = body === undefined ? {} : {
@@ -273,6 +279,7 @@ async function visit(url, push) {
     document.title = next.title;
     const nextBody = document.importNode(next.body, true);
     if (animateTransition) nextBody.classList.add('guild-entering');
+    window.ImageViewer?.close();
     document.body.replaceWith(nextBody);
     mount(document.body, activeScreen.signal);
     syncTavernChrome();

@@ -5,7 +5,10 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from PIL import Image
@@ -14,9 +17,9 @@ from test_tasks import app_module
 from common import DB_PATH
 
 
-def _tiny_png_b64():
+def _tiny_png_b64(color=(210, 170, 90)):
     buf = io.BytesIO()
-    Image.new('RGB', (8, 8), (210, 170, 90)).save(buf, format='PNG')
+    Image.new('RGB', (8, 8), color).save(buf, format='PNG')
     return base64.b64encode(buf.getvalue()).decode('ascii')
 
 
@@ -72,6 +75,175 @@ class AssociationIntegrationTest(unittest.TestCase):
         anon_root = self.client.get('/')
         self.assertEqual(anon_root.status_code, 302)
         self.assertIn('/login?next=/', anon_root.headers['Location'])
+
+    def test_reward_photos_edits_and_listing_preserve_redemptions(self):
+        admin = self._login_admin()
+        hub = '/api/guild-hub/rewards'
+        tavern = '/association/api/rewards'
+        title = f'奖赏-{self.name}'
+        image = _tiny_png_b64()
+        self.assertEqual(admin.post(hub, json=dict(title=title, price=6, stock=3, image=image)).status_code, 200)
+
+        def reward(named=title):
+            items = admin.get('/api/guild-hub/overview').json['rewards']
+            return next(item for item in items if item['title'] == named)
+
+        rid = reward()['id']
+        tavern_photo = f'{tavern}/photo/{rid}'
+        hub_photo = f'{hub}/{rid}/photo'
+        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1').status_code, 401)
+        self.assertEqual(self.client.post('/login', json=dict(username=self.name, password=self.local_password)).status_code, 200)
+        self.assertEqual(admin.get(f'{tavern_photo}?raw=1').data, base64.b64decode(image))
+        response = self.client.get(f'{tavern_photo}?raw=1')
+        self.assertEqual(response.mimetype, 'image/png')
+        self.assertEqual(response.data, base64.b64decode(image))
+        self.assertEqual(self.client.get(tavern_photo).json['image'], f'data:image/png;base64,{image}')
+
+        with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
+            quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',30)").lastrowid
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0)", (self.name, quest))
+        first = dict(id=rid, price=6, request=uuid4().hex)
+        self.assertEqual(self.client.post(f'{tavern}/redeem', json=first).status_code, 200)
+
+        replacement = _tiny_png_b64((70, 80, 130))
+        edit = dict(revision=reward()['revision'], price=8, stock=4, image=replacement)
+        self.assertEqual(admin.post(f'{hub}/{rid}/edit', json=edit).status_code, 200)
+        self.assertEqual(admin.post(f'{hub}/{rid}/edit', json=edit).status_code, 409)
+        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1').data, base64.b64decode(replacement))
+        self.assertEqual(admin.get(f'{hub_photo}?raw=1').data, base64.b64decode(replacement))
+        self.assertEqual(self.client.post(f'{tavern}/redeem', json=first).status_code, 200)
+        second = dict(id=rid, price=6, request=uuid4().hex)
+        self.assertEqual(self.client.post(f'{tavern}/redeem', json=second).status_code, 409)
+        self.assertEqual(reward()['stock'], 4)
+        self.assertEqual(self.client.post(f'{tavern}/redeem', json=dict(second, price=8)).status_code, 200)
+        self.assertEqual(reward()['stock'], 3)
+
+        self.assertEqual(admin.post(f'{hub}/{rid}/remove', json={}).status_code, 200)
+        self.assertFalse(reward()['active'])
+        self.assertTrue(reward()['has_redemptions'])
+        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1').status_code, 404)
+        self.assertEqual(admin.get(f'{hub_photo}?raw=1').status_code, 200)
+        self.assertEqual(admin.post(f'{hub}/{rid}/delete', json={}).status_code, 409)
+        orders = self.client.get(tavern).json['history']
+        self.assertEqual([order['cost'] for order in orders], [8, 6])
+
+        relist_path = f'{hub}/{rid}/relist'
+        self.assertEqual(self.client.post(relist_path, json={}).status_code, 401)
+        username, password, _ = self._create_internal_member(admin)
+        member = app_module.app.test_client()
+        self.assertTrue(member.post('/login', json=dict(username=username, password=password)).json['ok'])
+        self.assertEqual(member.post(relist_path, json={}).status_code, 403)
+        self.assertEqual(admin.post(relist_path, json={}).status_code, 200)
+        relisted = reward()
+        self.assertTrue(relisted['active'])
+        self.assertTrue(relisted['has_redemptions'])
+        catalogue = self.client.get(tavern).json
+        item = next(item for item in catalogue['items'] if item['id'] == rid)
+        self.assertEqual((item['price'], item['stock']), (8, 3))
+        self.assertEqual([(order['id'], order['cost']) for order in catalogue['history']],
+                         [(order['id'], order['cost']) for order in orders])
+        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1').data, base64.b64decode(replacement))
+        self.assertEqual(admin.post(relist_path, json={}).status_code, 200)
+        self.assertEqual(reward()['revision'], relisted['revision'])
+        self.assertEqual(self.client.post(f'{tavern}/redeem', json=dict(id=rid, price=8, request=uuid4().hex)).status_code, 200)
+
+        mistake = f'{title}-误建'
+        self.assertEqual(admin.post(hub, json=dict(title=mistake, price=2, stock=1, image=image)).status_code, 200)
+        mistaken_id = reward(mistake)['id']
+        self.assertEqual(admin.post(f'{hub}/{mistaken_id}/remove', json={}).status_code, 200)
+        self.assertEqual(admin.post(f'{hub}/{mistaken_id}/delete', json={}).status_code, 200)
+        self.assertEqual(admin.get(f'{hub}/{mistaken_id}/photo?raw=1').status_code, 404)
+        self.assertEqual(admin.post(f'{hub}/{mistaken_id}/relist', json={}).status_code, 404)
+
+    def test_redemption_review_correction_and_cancel_mail(self):
+        admin = self._login_admin()
+        hub = '/api/guild-hub'
+        tavern = '/association/api/rewards'
+        self.assertTrue(self.client.post('/login', json={'username': self.name, 'password': self.local_password}).json['ok'])
+        db_path = app_module.app.config['ASSOCIATION_DB']
+        with closing(sqlite3.connect(db_path)) as db, db:
+            quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',20)").lastrowid
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0)", (self.name, quest))
+        image = _tiny_png_b64()
+        for title, price in [('徽章', 6), ('贴纸', 9)]:
+            self.assertEqual(admin.post(f'{hub}/rewards', json=dict(title=title+self.name, price=price, stock=1, image=image)).status_code, 200)
+        items = {item['title']: item['id'] for item in self.client.get(tavern).json['items']}
+        badge, sticker = items['徽章'+self.name], items['贴纸'+self.name]
+        request = dict(id=badge, price=6, request=uuid4().hex)
+        self.assertEqual(self.client.post(f'{tavern}/redeem', json=request).json['status'], 'pending')
+        self.assertEqual(self.client.get(tavern).json['balance'], 14)
+
+        with tempfile.TemporaryDirectory() as outbox, closing(sqlite3.connect(db_path)) as db:
+            db.row_factory = sqlite3.Row
+            config = dict(mode='preview', sender='guild@example.invalid', preview_dir=outbox)
+            self.assertTrue(app_module.association.rewards.notify_next(db, config))
+            mail, = Path(outbox).glob('*.eml')
+            pending_message = BytesParser(policy=policy.default).parsebytes(mail.read_bytes())
+            self.assertIn('待审核', pending_message['Subject'])
+
+        def listing(status):
+            return admin.get(f'{hub}/redemptions', query_string={'status': status, 'q': self.name}).json['items']
+
+        order, = listing('pending')
+        path = f'{hub}/redemptions/{order["id"]}'
+        self.assertEqual(self.client.get(f'{hub}/redemptions').status_code, 401)
+        self.assertEqual(self.client.post(f'{path}/approve', json={'revision': 0}).status_code, 401)
+        name, password, _ = self._create_internal_member(admin)
+        other = app_module.app.test_client()
+        self.assertTrue(other.post('/login', json={'username': name, 'password': password}).json['ok'])
+        self.assertEqual(other.get(f'{hub}/redemptions').status_code, 403)
+        self.assertEqual(other.post(f'{path}/approve', json={'revision': 0}).status_code, 403)
+
+        price_payload = dict(revision=order['revision'], reward=sticker, cost=21, reason='更换奖赏')
+        self.assertEqual(admin.post(f'{path}/edit', json=price_payload).status_code, 409)
+        self.assertEqual(listing('pending')[0]['reward'], badge)
+        self.assertTrue(admin.post(f'{path}/edit', json=dict(price_payload, cost=9)).json['ok'])
+        self.assertEqual(self.client.post(f'{tavern}/redeem', json=request).json['status'], 'pending')
+        state = self.client.get(tavern).json
+        self.assertEqual(state['balance'], 11)
+        stocks = {item['id']: item['stock'] for item in state['items']}
+        self.assertEqual((stocks[badge], stocks[sticker]), (1, 0))
+        self.assertEqual(admin.post(f'{path}/approve', json={'revision': order['revision']}).status_code, 409)
+        self.assertTrue(admin.post(f'{path}/approve', json={'revision': listing('pending')[0]['revision']}).json['ok'])
+        self.assertEqual(self.client.get(tavern).json['balance'], 11)
+
+        with tempfile.TemporaryDirectory() as outbox:
+            config = dict(mode='preview', sender='guild@example.invalid', preview_dir=outbox)
+            with patch.dict(app_module.app.config, MAIL_SETTINGS=config):
+                order, = listing('approved')
+                self.assertTrue(order['can_notify'])
+                cancel = dict(revision=order['revision'], reason='奖赏信息登记有误', notify=True)
+                self.assertTrue(admin.post(f'{path}/cancel', json=cancel).json['mail_queued'])
+                self.assertEqual(admin.post(f'{path}/cancel', json=cancel).status_code, 409)
+                with closing(sqlite3.connect(db_path)) as db:
+                    db.row_factory = sqlite3.Row
+                    self.assertTrue(app_module.association.rewards.notify_next(db, config))
+                mail, = Path(outbox).glob('*.eml')
+                message = BytesParser(policy=policy.default).parsebytes(mail.read_bytes())
+                self.assertEqual(str(message['To']), self.email)
+                self.assertIn('9 铜币已退回余额', message.get_content())
+                self.assertIn(cancel['reason'], message.get_content())
+
+        state = self.client.get(tavern).json
+        self.assertEqual(state['balance'], 20)
+        self.assertEqual(next(item['stock'] for item in state['items'] if item['id'] == sticker), 1)
+        self.assertEqual(state['history'][0]['status'], 'cancelled')
+        self.assertEqual(state['history'][0]['cancel_reason'], cancel['reason'])
+        self.assertEqual(self.client.get('/association/api/profile').json['orders'][0]['status'], 'cancelled')
+        history = admin.get(f'{path}/history').json['history']
+        self.assertEqual([entry['action'] for entry in history], ['cancel', 'approve', 'edit'])
+        self.assertEqual((history[2]['details']['before']['cost'], history[2]['details']['after']['cost']), (6, 9))
+        self.assertEqual(listing('cancelled')[0]['mail'], 'sent')
+        self.assertFalse(any(log['category'] == 'redemptions' for log in other.get(f'{hub}/overview').json['logs']))
+
+    def test_existing_redemptions_migrate_as_approved(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""CREATE TABLE redemptions(id INTEGER PRIMARY KEY, member TEXT, reward INTEGER,
+                                 cost INTEGER, created INTEGER, request TEXT, mail TEXT, retry INTEGER);
+                                INSERT INTO redemptions VALUES (1,'member',2,8,10,'request','sent',0);""")
+            app_module.association.rewards.initialize(db)
+            app_module.association.rewards.initialize(db)
+            self.assertEqual(db.execute('SELECT status, cost, mail FROM redemptions WHERE id=1').fetchone(), ('approved', 8, 'sent'))
 
     def test_manager_wins_collision_and_disable_revokes_access(self):
         admin = self._login_admin()

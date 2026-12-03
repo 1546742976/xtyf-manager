@@ -25,6 +25,7 @@
   {% if me.role == 'admin' %}
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="users">外部用户管理</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="rewards">奖赏与邮件</button>
+  <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="redemptions">兑换管理</button>
   {% endif %}
 </nav>
 
@@ -78,6 +79,7 @@
         <option value="deliveries">交付审核</option>
         <option value="users">外部用户</option>
         <option value="rewards">奖赏柜台</option>
+        {% if me.role == 'admin' %}<option value="redemptions">兑换管理</option>{% endif %}
         <option value="mail">邮件配置</option>
       </select>
     </label>
@@ -129,7 +131,7 @@
       <h2>奖赏柜台管理</h2>
       <form id="guild-reward-form" class="form-grid">
         <label>物品名称<input name="title" maxlength="80" required placeholder="例如：定制徽章"></label>
-        <label>价格（铜币，上架后固定）<input name="price" type="number" min="1" max="1000000" required value="10"></label>
+        <label>价格（铜币）<input name="price" type="number" min="1" max="1000000" required value="10"></label>
         <label>库存（件）<input name="stock" type="number" min="0" step="1" required value="1"></label>
         <label class="span-2">奖赏图片（JPG/PNG/WebP ≤ 5MB）<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>
         <div class="span-2"><button class="btn primary" type="submit">上架奖赏</button></div>
@@ -164,11 +166,81 @@
         <div class="span-2"><button class="btn primary" type="submit">保存邮件设置</button></div>
       </form>
 
-      <h3 class="guild-subheading">最近兑换记录</h3>
-      <div id="guild-redemptions-list" class="guild-mini-list"></div>
     </div>
   </div>
 </section>
+
+<section class="panel guild-pane" data-pane="redemptions" role="tabpanel" hidden>
+  <form id="guild-redemption-search" class="guild-toolbar">
+    <input type="search" name="q" aria-label="搜索兑换记录" placeholder="搜索记录号、兑换人或奖赏" maxlength="100">
+    <label class="toolbar-field">状态
+      <select name="status">
+        <option value="">全部</option>
+        <option value="pending">待审核</option>
+        <option value="approved">已通过</option>
+        <option value="cancelled">已撤销</option>
+      </select>
+    </label>
+    <button class="btn" type="submit">查询</button>
+  </form>
+  <div class="table-wrap">
+    <table class="guild-table">
+      <thead><tr><th>记录 / 时间</th><th>兑换人</th><th>奖赏 / 铜币</th><th>状态 / 邮件</th><th>操作</th></tr></thead>
+      <tbody id="guild-redemption-rows"></tbody>
+    </table>
+  </div>
+  <div class="guild-toolbar">
+    <button class="btn sm" type="button" id="guild-redemption-prev" disabled>上一页</button>
+    <span id="guild-redemption-page" class="ux-note" role="status"></span>
+    <button class="btn sm" type="button" id="guild-redemption-next" disabled>下一页</button>
+  </div>
+</section>
+
+<dialog id="guild-redemption-dialog" class="guild-dialog" aria-labelledby="guild-redemption-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-redemption-title">处理兑换</h2>
+    <button class="btn" type="button" data-close-dialog="guild-redemption-dialog">关闭</button>
+  </div>
+  <form id="guild-redemption-form" class="form-grid">
+    <p class="span-2 ux-note" id="guild-redemption-summary"></p>
+    <label id="guild-redemption-reward">奖赏<select name="reward" required></select></label>
+    <label id="guild-redemption-cost">成交价（铜币）<input name="cost" type="number" min="1" max="1000000" required></label>
+    <label id="guild-redemption-reason" class="span-2"><span id="guild-redemption-reason-label">原因</span><textarea name="reason" rows="3" maxlength="300" required></textarea></label>
+    <label id="guild-redemption-notify" class="span-2 guild-check"><input type="checkbox" name="notify"><span id="guild-redemption-notify-label">邮件通知兑换人</span></label>
+    <p id="guild-redemption-error" class="error span-2" role="alert" hidden></p>
+    <div class="span-2 guild-dialog-actions">
+      <button class="btn" type="button" data-close-dialog="guild-redemption-dialog">取消</button>
+      <button class="btn primary" type="submit">确认</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="guild-redemption-history" class="guild-dialog guild-dialog-wide" aria-labelledby="guild-redemption-history-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-redemption-history-title">兑换日志</h2>
+    <button class="btn" type="button" data-close-dialog="guild-redemption-history">关闭</button>
+  </div>
+  <div id="guild-redemption-history-body" class="guild-history-body"></div>
+</dialog>
+
+<dialog id="guild-reward-edit-dialog" class="guild-dialog" aria-labelledby="guild-reward-edit-title">
+  <div class="guild-dialog-head">
+    <h2 id="guild-reward-edit-title">编辑奖赏</h2>
+    <button class="btn" type="button" data-close-dialog="guild-reward-edit-dialog">关闭</button>
+  </div>
+  <form id="guild-reward-edit-form" class="form-grid">
+    <label>价格（铜币）<input name="price" type="number" min="1" max="1000000" required></label>
+    <label>库存（件）<input name="stock" type="number" min="0" max="9007199254740991" step="1" required></label>
+    <label class="span-2">更换展示图（选填，JPG/PNG/WebP ≤ 5MB）
+      <input name="photo" type="file" accept="image/jpeg,image/png,image/webp">
+    </label>
+    <p id="guild-reward-edit-error" class="error span-2" role="alert" hidden></p>
+    <div class="span-2 guild-dialog-actions">
+      <button class="btn" type="button" data-close-dialog="guild-reward-edit-dialog">取消</button>
+      <button class="btn primary" type="submit">保存修改</button>
+    </div>
+  </form>
+</dialog>
 {% endif %}
 
 <dialog id="guild-quest-dialog" class="guild-dialog" aria-labelledby="guild-quest-dialog-title">

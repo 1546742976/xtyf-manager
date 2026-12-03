@@ -66,7 +66,7 @@ function mountProfile(page) {
       if (q.review_status === 'rejected') return `【${q.mark}】${q.name} · 已打回待重交（${q.review_note || '请修改后重新提交'}）`;
       return `【${q.mark}】${q.name} · 进行中`;
     }, '还没有领取任务。');
-    drawList('#orders', data.orders, o => `${o.title} · ${o.cost} 铜币 · ${new Date(o.created * 1000).toLocaleString('zh-CN')}`, '还没有兑换记录。');
+    drawList('#orders', data.orders, describeGuildRedemption, '还没有兑换记录。');
     content.hidden = false;
   }
 

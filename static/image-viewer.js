@@ -41,7 +41,10 @@ window.ImageViewer = (() => {
     return null;
   }
   function ensureDialog() {
-    if (dialog) return dialog;
+    if (dialog) {
+      if (!dialog.isConnected) document.body.append(dialog);
+      return dialog;
+    }
     dialog = document.createElement("dialog");
     dialog.className = "xt-image-viewer";
     dialog.setAttribute("aria-label", "图片查看器");

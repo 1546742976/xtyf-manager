@@ -494,9 +494,61 @@ a { color: var(--cream); text-underline-offset: .2em; }
 #material-image img { display: block; width: 100%; height: auto; max-height: 65svh; object-fit: contain; background: #17100c; }
 #catalogue { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 14px; margin-top: 12px; }
 #catalogue article { padding: 12px; border: 1px solid #9c7b4d; background: linear-gradient(#21150d80,#21150da8), url("assets/oak-plank.webp") center / cover; overflow-wrap: anywhere; }
+#catalogue a[data-image-preview] { display: block; cursor: zoom-in; }
+#catalogue a[data-image-preview]:hover { outline: 1px solid var(--brass); }
 #catalogue img { display: block; width: 100%; height: 175px; object-fit: contain; background: #1a110c; }
 #catalogue button { margin: 8px 6px 0 0; }
 #catalogue button:disabled { opacity: .65; cursor: default; }
+
+.xt-image-viewer {
+  --text: var(--cream);
+  --muted: #d4bc96;
+  --border: #957348;
+  --control-border: #af8a54;
+  --card: #352419;
+  --primary: #ffdb88;
+  --surface-hover: #563b25;
+  --surface-selected: #624526;
+  --radius-control: 3px;
+  color-scheme: dark;
+  font-family: "Tavern XiaoWei", "SimSun", serif;
+  background: radial-gradient(ellipse at center, #22201e, #181410 88%);
+}
+
+.xt-image-viewer .xt-iv-bar,
+.xt-image-viewer .xt-iv-toolbar {
+  background: linear-gradient(#24160cb3, #24160cd9), url("assets/oak-plank.webp") center / cover;
+  border-color: var(--border);
+  border-style: double;
+}
+
+.xt-image-viewer .xt-iv-bar { border-width: 0 0 3px; }
+.xt-image-viewer .xt-iv-toolbar { border-width: 3px 0 0; }
+.xt-image-viewer .xt-iv-name { font-size: 16px; }
+.xt-image-viewer .xt-iv-dimensions { color: var(--muted); }
+
+.xt-image-viewer .xt-iv-close,
+.xt-image-viewer .xt-iv-group button {
+  justify-self: stretch;
+  min-height: 42px;
+  border: 3px double var(--control-border);
+  background: var(--card);
+  line-height: 1.2;
+}
+
+.xt-image-viewer .xt-iv-close { width: 42px; padding: 0; }
+.xt-image-viewer .xt-iv-close:hover,
+.xt-image-viewer .xt-iv-group button:hover { background: var(--surface-hover); }
+.xt-image-viewer .xt-iv-group button[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--surface-selected);
+}
+
+.xt-image-viewer .xt-iv-status { bottom: auto; top: 70px; }
+
+@media (max-width: 700px) {
+  .xt-image-viewer .xt-iv-group button { padding-inline: 3px; }
+}
 #settings { margin-top: 16px; }
 #settings summary { cursor: pointer; }
 #history p { padding: 10px 0; border-bottom: 1px solid #745937; overflow-wrap: anywhere; }

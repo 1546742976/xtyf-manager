@@ -27,6 +27,7 @@ function harness(fetchResponse) {
   const nodes = {"[data-iv-image]":picture,"[data-iv-name]":name,"[data-iv-dimensions]":dimensions,"[data-iv-status]":status,"[data-iv-zoom]":zoom,"[data-iv-stage]":stage};
   const dialog = {
     open: false,
+    isConnected: false,
     setAttribute() {},
     addEventListener(type, handler) {dialogEvents[type] = handler;},
     querySelector(selector) {return nodes[selector];},
@@ -35,7 +36,7 @@ function harness(fetchResponse) {
   };
   const document = {
     activeElement: {isConnected:true, focus() {}},
-    body: {append(node) {created.push(node);}},
+    body: {append(node) {node.isConnected = true; created.push(node);}},
     createElement(tag) {
       if (tag === "dialog") return dialog;
       if (tag === "a") {
@@ -154,6 +155,19 @@ test("viewer refuses off-origin programmatic image opens", async () => {
   const h=harness(response(imageBlob));
   await assert.rejects(h.api.open("https://outside.example/foo.png"),/只能在站内查看图片/);
   assert.equal(h.dialog.open,false);
+});
+
+test("viewer reattaches to a new body after tavern navigation", async () => {
+  const h = harness(response(imageBlob));
+  await h.api.open("/association/api/rewards/photo/1?raw=1");
+  h.api.close();
+  h.dialog.isConnected = false;
+  const nextBody = [];
+  h.ctx.document.body = {append(node) {node.isConnected = true; nextBody.push(node);}};
+  await h.api.open("/association/api/rewards/photo/2?raw=1");
+  assert.deepEqual(nextBody, [h.dialog]);
+  assert.equal(h.dialog.open, true);
+  assert.equal(h.picture.hidden, false);
 });
 
 test("Escape closes only the image viewer and preserves the underlying task form", async () => {

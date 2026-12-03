@@ -21,9 +21,10 @@ from io import BytesIO
 from PIL import Image
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
+VIEWER_ASSETS = {"/static/image-viewer.js", "/static/image-viewer.css"}
 ROLES = ("admin", "member", "reader")
 
 
@@ -206,6 +207,7 @@ def initialize(directory):
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_guild_audit_logs_created ON guild_audit_logs(id DESC);
+            CREATE INDEX IF NOT EXISTS idx_guild_audit_logs_target ON guild_audit_logs(category,target,id DESC);
         """)
         rewards.initialize(db)
         registration.initialize(db)
@@ -258,9 +260,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path.startswith("/api/"):
-            return self.api(path, None)
+            raw_photo = path.startswith("/api/rewards/photo/") and parse_qs(url.query).get("raw") == ["1"]
+            return self.api(path, None, raw_photo=raw_photo)
+        if path in VIEWER_ASSETS:
+            file = ROOT.parent.parent / path[1:]
+            return self.send(200, file.read_bytes(), mimetypes.guess_type(file.name)[0])
         file = ROOT / ("index.html" if path == "/" else path[1:])
         if file.resolve() not in self.server.files:
             return self.send(404, b"", "text/plain")
@@ -287,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, b"", "text/plain")
         self.api(path, body)
 
-    def api(self, path, body):
+    def api(self, path, body, *, raw_photo=False):
         self.cookie = None
         try:
             if path in ("/api/register/code", "/api/password-reset/code") and body is not None:
@@ -310,15 +317,18 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(sqlite3.connect(self.server.database)) as db, db:
                     db.row_factory = sqlite3.Row
                     db.execute("BEGIN IMMEDIATE" if body is not None else "BEGIN")
-                    result = self.dispatch(db, path, body)
+                    result = self.dispatch(db, path, body, raw_photo=raw_photo)
                 if isinstance(result, Problem):
                     raise result
+                if raw_photo:
+                    mime, data = result
+                    return self.send(200, data, mime)
             status = 200
         except Problem as exc:
             status, result = exc.status, {"error": str(exc)}
         self.send(status, json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8", self.cookie)
 
-    def dispatch(self, db, path, body):
+    def dispatch(self, db, path, body, *, raw_photo=False):
         if path == "/api/register" and body is not None:
             return registration.register(db, body, Problem, new_user)
         if path == "/api/password-reset" and body is not None:
@@ -347,6 +357,8 @@ class Handler(BaseHTTPRequestHandler):
         if not user or user["is_banned"]:
             raise Problem(401, "请先登录")
         name, role = user["name"], user["role"]
+        if raw_photo:
+            return rewards.photo(db, path.rsplit("/", 1)[1], Problem)
         if body is not None and path == "/api/logout":
             db.execute("DELETE FROM sessions WHERE token=?", (token,))
             self.cookie = "guild=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"
@@ -354,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
         return member_action(db, path, body, name, role)
 
 
-def member_action(db, path, body, name, role, *, actor_id=None, actor_display=None):
+def member_action(db, path, body, name, role, *, actor_id=None, actor_display=None, review_rewards=False):
     now = int(time.time())
     actor_label = actor_display or name
     if path == "/api/profile":
@@ -395,13 +407,13 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
             LEFT JOIN submissions s ON s.quest=p.quest AND s.name=p.name
             WHERE p.name=?
             ORDER BY p.updated DESC, q.id DESC""", (name,))]
-        result["orders"] = [dict(r) for r in db.execute("""SELECT r.title,d.cost,d.created FROM redemptions d
+        result["orders"] = [dict(r) for r in db.execute("""SELECT r.title,d.cost,d.created,d.status,d.cancel_reason FROM redemptions d
             JOIN rewards r ON r.id=d.reward WHERE d.member=? ORDER BY d.id DESC""", (name,))]
         return result
     if path == "/api/profile/email/confirm" and body is not None:
         return registration.confirm_email_change(db, name, body.get("email"), body.get("code"), Problem, audit_fn=record_audit)
     if path.startswith("/api/rewards"):
-        return rewards.dispatch(db,path,body,name,role,field,read_image,Problem)
+        return rewards.dispatch(db,path,body,name,role,field,read_image,Problem,review_required=review_rewards)
     if body is None and path == "/api/me":
         return {"name": name, "role": role}
     if body is None and path == "/api/quests":

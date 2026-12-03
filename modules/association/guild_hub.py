@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from email.headerregistry import Address
 
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, Response, current_app, jsonify, render_template, request
 
 from common import ROLE_NAMES, current_user, get_db, login_required
 from modules import mail_service
@@ -163,7 +163,7 @@ def overview():
         ]
 
         logs = []
-        for r in db.execute("SELECT * FROM guild_audit_logs ORDER BY id DESC LIMIT 120"):
+        for r in db.execute("SELECT * FROM guild_audit_logs WHERE ? OR category!='redemptions' ORDER BY id DESC LIMIT 120", (is_admin,)):
             entry = dict(r)
             try:
                 entry["details"] = json.loads(entry.pop("details_json") or "{}")
@@ -218,7 +218,9 @@ def overview():
                 for r in user_rows
             ]
             payload["rewards"] = [
-                dict(r) for r in db.execute("SELECT id, title, price, stock FROM rewards WHERE active=1 ORDER BY id DESC")
+                dict(r) for r in db.execute("""SELECT r.id, r.title, r.price, r.stock, r.active, r.revision,
+                    EXISTS(SELECT 1 FROM redemptions d WHERE d.reward=r.id) AS has_redemptions
+                    FROM rewards r ORDER BY r.active DESC, r.id DESC""")
             ]
             payload["redemptions"] = [
                 dict(r)
@@ -753,6 +755,9 @@ def delete_external_user(username):
         deleted_sessions = db.execute("DELETE FROM sessions WHERE name=?", (username,)).rowcount
         deleted_submissions = db.execute("DELETE FROM submissions WHERE name=?", (username,)).rowcount
         deleted_progress = db.execute("DELETE FROM progress WHERE name=?", (username,)).rowcount
+        for pending in db.execute("""SELECT reward, COUNT(*) AS quantity FROM redemptions
+                                     WHERE member=? AND status='pending' GROUP BY reward""", (username,)).fetchall():
+            rewards.return_stock(db, pending["reward"], pending["quantity"], server.Problem)
         deleted_redemptions = db.execute("DELETE FROM redemptions WHERE member=?", (username,)).rowcount
         db.execute("DELETE FROM profiles WHERE name=?", (username,))
         db.execute("DELETE FROM registration_codes WHERE username=? OR email=?", (username, email))
@@ -796,6 +801,25 @@ def update_reward_stock(rid):
     return jsonify(ok=True)
 
 
+@bp.post("/api/guild-hub/rewards/<int:rid>/edit")
+@login_required
+def edit_reward(rid):
+    actor = _require_internal_admin()
+    body = _json_body()
+    revision = body.get("revision")
+    if type(revision) is not int or not 0 <= revision <= 2**53-1:
+        raise server.Problem(400, "请刷新奖赏后再修改")
+    price = rewards.validate_price(body.get("price"), server.Problem)
+    stock = rewards.validate_stock(body.get("stock"), server.Problem)
+    image = server.read_image(body) if "image" in body else None
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        rewards.update_details(db, rid, revision, price, stock, image, server.Problem)
+        server.record_audit(db, "rewards", "edit", f"#{rid}", actor["id"], actor["name"],
+                            {"price": price, "stock": stock, "photo_changed": image is not None})
+    return jsonify(ok=True)
+
+
 @bp.post("/api/guild-hub/rewards/<int:rid>/remove")
 @login_required
 def remove_reward(rid):
@@ -807,13 +831,141 @@ def remove_reward(rid):
     return jsonify(ok=True)
 
 
+@bp.post("/api/guild-hub/rewards/<int:rid>/relist")
+@login_required
+def relist_reward(rid):
+    actor = _require_internal_admin()
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT active FROM rewards WHERE id=?", (str(rid),)).fetchone()
+        if row is None:
+            raise server.Problem(404, "奖赏不存在或已删除")
+        if not row["active"]:
+            db.execute("UPDATE rewards SET active=1, revision=revision+1 WHERE id=?", (str(rid),))
+            server.record_audit(db, "rewards", "relist", f"#{rid}", actor["id"], actor["name"], {})
+    return jsonify(ok=True)
+
+
+@bp.post("/api/guild-hub/rewards/<int:rid>/delete")
+@login_required
+def delete_reward(rid):
+    actor = _require_internal_admin()
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        title = rewards.delete_unused(db, rid, server.Problem)
+        server.record_audit(db, "rewards", "delete", f"#{rid}", actor["id"], actor["name"], {"title": title})
+    return jsonify(ok=True)
+
+
 @bp.get("/api/guild-hub/rewards/<int:rid>/photo")
 @login_required
 def reward_photo(rid):
     _require_internal_admin()
     with closing(_connect()) as db:
-        result = rewards.dispatch(db, f"/api/rewards/photo/{rid}", None, "admin", "admin", server.field, server.read_image, server.Problem)
-    return jsonify(ok=True, **result)
+        mime, data = rewards.photo(db, rid, server.Problem, include_inactive=True)
+    if request.args.get("raw") == "1":
+        return Response(data, mimetype=mime)
+    return jsonify(ok=True, image=rewards.photo_data_url(mime, data))
+
+
+@bp.get("/api/guild-hub/redemptions")
+@login_required
+def list_redemptions():
+    _require_internal_admin()
+    status = request.args.get("status", "")
+    if status and status not in rewards.REDEMPTION_STATES:
+        raise server.Problem(400, "兑换状态不合法")
+    search = request.args.get("q", "").strip().removeprefix("#")[:100]
+    page = max(1, request.args.get("page", 1, type=int))
+    limit = 25
+    filters = """FROM redemptions d JOIN rewards r ON r.id=d.reward
+                 LEFT JOIN profiles p ON p.name=d.member
+                 WHERE (?='' OR d.status=?) AND (?='' OR CAST(d.id AS TEXT)=?
+                     OR instr(lower(d.member),lower(?)) OR instr(lower(p.nickname),lower(?)) OR instr(lower(r.title),lower(?)))"""
+    params = (status, status, search, search, search, search, search)
+    with closing(_connect()) as db:
+        db.execute("BEGIN")
+        total = db.execute("SELECT COUNT(*) " + filters, params).fetchone()[0]
+        pages = max(1, (total + limit - 1) // limit)
+        page = min(page, pages)
+        rows = db.execute("""SELECT d.id,d.member,d.reward,d.cost,d.status,d.revision,d.cancel_reason,d.created,d.mail,
+                             r.title,COALESCE(NULLIF(p.nickname,''),d.member) AS display_name """ + filters +
+                          " ORDER BY (d.status='pending') DESC,d.id DESC LIMIT ? OFFSET ?",
+                          (*params, limit, (page - 1) * limit)).fetchall()
+        config = rewards.effective_mail_config(db, current_app.config.get("MAIL_SETTINGS"),
+                                               dev_bypass=bool(current_app.config.get("DEV_AUTH_BYPASS")))
+        items = [dict(row, can_notify=bool(config and row["status"] != "cancelled" and
+                                          _resolve_submitter_email(db, row["member"]))) for row in rows]
+    return jsonify(ok=True, items=items, page=page, pages=pages, total=total)
+
+
+@bp.get("/api/guild-hub/redemptions/<int:oid>/history")
+@login_required
+def redemption_history(oid):
+    _require_internal_admin()
+    with closing(_connect()) as db:
+        rows = db.execute("""SELECT action,actor_name,created_at,details_json FROM guild_audit_logs
+                             WHERE category='redemptions' AND target=? ORDER BY id DESC""", (f"#{oid}",))
+        return jsonify(ok=True, history=[{
+            "action": row["action"], "actor_name": row["actor_name"], "created_at": row["created_at"],
+            "details": json.loads(row["details_json"]),
+        } for row in rows])
+
+
+@bp.post("/api/guild-hub/redemptions/<int:oid>/<any(approve,edit,cancel):action>")
+@login_required
+def manage_redemption(oid, action):
+    actor = _require_internal_admin()
+    body = _json_body()
+    revision = body.get("revision")
+    if type(revision) is not int or not 0 <= revision <= 2**53-1:
+        raise server.Problem(400, "请刷新兑换记录后再操作")
+    reason = server.field(body, "reason", 300) if action != "approve" else ""
+    notify = body.get("notify", False)
+    if action == "cancel" and type(notify) is not bool:
+        raise server.Problem(400, "邮件通知选项不合法")
+    recipient = ""
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        order = db.execute("""SELECT d.*,r.title FROM redemptions d JOIN rewards r ON r.id=d.reward
+                              WHERE d.id=?""", (str(oid),)).fetchone()
+        if not order:
+            raise server.Problem(404, "兑换记录不存在")
+        if order["revision"] != revision or order["status"] == "cancelled":
+            raise server.Problem(409, "兑换记录已变化，请刷新后再操作")
+        before = {key: order[key] for key in ("reward", "title", "cost", "status")}
+        after = dict(before)
+        if action == "approve":
+            if order["status"] != "pending":
+                raise server.Problem(409, "这笔兑换已审核")
+            db.execute("UPDATE redemptions SET status='approved', revision=revision+1 WHERE id=?", (oid,))
+            after["status"] = "approved"
+        elif action == "edit":
+            item = body.get("reward")
+            cost = rewards.validate_price(body.get("cost"), server.Problem)
+            if type(item) is not int or not 0 < item <= 2**63-1:
+                raise server.Problem(400, "请选择奖赏")
+            if item == order["reward"] and cost == order["cost"]:
+                raise server.Problem(400, "请修改奖赏或成交价")
+            rewards.edit_redemption(db, order, item, cost, server.Problem)
+            title = db.execute("SELECT title FROM rewards WHERE id=?", (item,)).fetchone()[0]
+            after.update(reward=item, title=title, cost=cost)
+        else:
+            if notify:
+                recipient = _resolve_submitter_email(db, order["member"])
+                config = rewards.effective_mail_config(db, current_app.config.get("MAIL_SETTINGS"),
+                                                       dev_bypass=bool(current_app.config.get("DEV_AUTH_BYPASS")))
+                if not recipient or not config:
+                    raise server.Problem(409, "没有可用的收件邮箱或邮件服务，请取消勾选邮件通知后重试")
+            rewards.return_stock(db, order["reward"], 1, server.Problem)
+            db.execute("""UPDATE redemptions SET status='cancelled', cancel_reason=?, cancel_recipient=?,
+                          mail=?, retry=0, revision=revision+1 WHERE id=?""",
+                       (reason, recipient, "pending" if recipient else "skipped", oid))
+            after["status"] = "cancelled"
+        server.record_audit(db, "redemptions", action, f"#{oid}", actor["id"], actor["name"],
+                            {"member": order["member"], "before": before, "after": after,
+                             "reason": reason, "mail_queued": bool(recipient)})
+    return jsonify(ok=True, mail_queued=bool(recipient))
 
 
 @bp.post("/api/guild-hub/mail")
