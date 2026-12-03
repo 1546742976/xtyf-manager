@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS guild_push_outbox (
 CREATE INDEX IF NOT EXISTS guild_push_ready ON guild_push_outbox(available_at, id);
 CREATE INDEX IF NOT EXISTS guild_push_subscription ON guild_push_outbox(subscription_id);
 CREATE INDEX IF NOT EXISTS guild_push_member ON guild_push_subscriptions(member_id);
+CREATE TABLE IF NOT EXISTS guild_push_test_results (
+    binding TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    vapid_key TEXT NOT NULL,
+    job_id INTEGER NOT NULL UNIQUE,
+    keep_until INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    code INTEGER
+);
 CREATE TABLE IF NOT EXISTS guild_push_mirrored_mail (
     event_key TEXT PRIMARY KEY,
     forget_at INTEGER NOT NULL
@@ -142,14 +152,29 @@ def _device(db, owner, manager, settings):
 def status(db, owner, manager):
     settings = _config()
     device = _device(db, owner, manager, settings) if settings else None
-    return {"public_key": settings["public"] if settings else None,
-            "endpoint": device["endpoint"] if device else None}
+    result = {"public_key": settings["public"] if settings else None,
+              "endpoint": device["endpoint"] if device else None}
+    if settings and (binding := session.get("guild_push_binding")):
+        now = int(time.time())
+        test = db.execute(
+            """SELECT r.state,r.code,q.id AS pending FROM guild_push_test_results r
+               LEFT JOIN guild_push_outbox q ON q.id=r.job_id AND q.expires_at>?
+               WHERE r.binding=? AND r.owner=? AND r.generation=? AND r.vapid_key=? AND r.keep_until>?""",
+            (now, binding, owner, _generation(db, owner, manager), settings["public"], now),
+        ).fetchone()
+        if test:
+            state = test["state"]
+            if state in {"queued", "retrying"} and test["pending"] is None:
+                state = "expired"
+            result["test_delivery"] = {"state": state, "code": test["code"]}
+    return result
 
 
 def forget_device(db):
     binding = session.pop("guild_push_binding", None)
     if binding:
         db.execute("DELETE FROM guild_push_subscriptions WHERE binding=?", (binding,))
+        db.execute("DELETE FROM guild_push_test_results WHERE binding=?", (binding,))
 
 
 def _enable(db, owner, manager, settings, body):
@@ -166,6 +191,7 @@ def _enable(db, owner, manager, settings, body):
     ).fetchone()
     if not current:
         # A browser endpoint belongs to a single account. Rebinding also cancels its old queued notifications.
+        db.execute("DELETE FROM guild_push_test_results WHERE binding=?", (binding,))
         db.execute("DELETE FROM guild_push_subscriptions WHERE binding=? OR endpoint=?", (binding, endpoint))
         count = db.execute("SELECT COUNT(*) FROM guild_push_subscriptions WHERE owner=?", (owner,)).fetchone()[0]
         if count >= MAX_DEVICES:
@@ -199,10 +225,17 @@ def change(db, owner, manager, body):
         if device["last_test"] > now - 30:
             raise Problem(429, "请间隔 30 秒再发送测试通知")
         db.execute("UPDATE guild_push_subscriptions SET last_test=? WHERE id=?", (now, device["id"]))
-        db.execute(
+        job = db.execute(
             "INSERT INTO guild_push_outbox(subscription_id,kind,available_at,expires_at) VALUES (?,'test',?,?)",
             (device["id"], now, now + 120),
         )
+        db.execute(
+            """INSERT OR REPLACE INTO guild_push_test_results(binding,owner,generation,vapid_key,job_id,keep_until,state)
+               VALUES (?,?,?,?,?,?,'queued')""",
+            (session["guild_push_binding"], owner, _generation(db, owner, manager),
+             settings["public"], job.lastrowid, now + 600),
+        )
+        return {"ok": True, "test_delivery": {"state": "queued", "code": None}}
     else:
         raise Problem(400, "无效的通知操作")
     return {"ok": True}
@@ -291,11 +324,12 @@ def _send(job, settings):
                 data=json.dumps({"kind": job["kind"]}),
                 vapid_private_key=settings["private"], vapid_claims={"sub": settings["subject"]},
                 timeout=6, ttl=max(1, job["expires_at"] - int(time.time())), requests_session=http,
+                headers={"Urgency": "high"} if job["kind"] == "test" else None,
             )
         except WebPushException as exc:
-            return exc.response.status_code if exc.response is not None else 503
+            return exc.response.status_code if exc.response is not None else 0
         except RequestException:
-            return 503
+            return 0
         return response.status_code
 
 
@@ -304,6 +338,7 @@ def deliver_one(db, settings):
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("DELETE FROM guild_push_outbox WHERE expires_at<=?", (now,))
+        db.execute("DELETE FROM guild_push_test_results WHERE keep_until<=?", (now,))
         job = db.execute(
             """SELECT q.id AS job_id,q.kind,q.expires_at,q.attempts,s.*
                FROM guild_push_outbox q JOIN guild_push_subscriptions s ON s.id=q.subscription_id
@@ -324,17 +359,25 @@ def deliver_one(db, settings):
         code = 204
     else:
         code = _send(job, settings)
+    accepted = 200 <= code < 300
+    retry = (code in (0, 429) or code >= 500) and job["attempts"] < 3
     with db:
+        lease = (job["job_id"], job["attempts"] + 1)
+        if retry:
+            saved = db.execute("UPDATE guild_push_outbox SET available_at=? WHERE id=? AND attempts=?",
+                               (now + 30 * 2 ** job["attempts"], *lease))
+        else:
+            saved = db.execute("DELETE FROM guild_push_outbox WHERE id=? AND attempts=?", lease)
+        if not saved.rowcount:
+            return True
+        if job["kind"] == "test":
+            state = "retrying" if retry else "accepted" if accepted else "failed"
+            db.execute("UPDATE guild_push_test_results SET state=?,code=? WHERE job_id=?",
+                       (state, code, job["job_id"]))
         if code in (404, 410):
             db.execute("DELETE FROM guild_push_subscriptions WHERE id=?", (job["id"],))
-        elif (code == 429 or code >= 500) and job["attempts"] < 3:
-            db.execute("UPDATE guild_push_outbox SET available_at=? WHERE id=? AND attempts=?",
-                       (now + 30 * 2 ** job["attempts"], job["job_id"], job["attempts"] + 1))
-        else:
-            db.execute("DELETE FROM guild_push_outbox WHERE id=? AND attempts=?",
-                       (job["job_id"], job["attempts"] + 1))
-            if not 200 <= code < 300:
-                current_app.logger.warning("酒馆通知投递失败，状态码 %s", code)
+        elif not retry and not accepted:
+            current_app.logger.warning("酒馆通知投递失败，状态码 %s", code)
     return True
 
 

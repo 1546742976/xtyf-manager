@@ -276,6 +276,7 @@ class TestPWA(unittest.TestCase):
         headers = {name.lower(): value for name, value in sending.call_args.kwargs['headers'].items()}
         self.assertTrue(headers.get('authorization'))
         self.assertEqual(headers['content-encoding'], 'aes128gcm')
+        self.assertEqual(headers['urgency'], 'high')
         self.assertNotIn(b'{"kind"', sending.call_args.kwargs['data'])
 
     def test_redemption_mail_push_requires_a_single_verified_internal_admin(self):
@@ -341,8 +342,21 @@ class TestPWA(unittest.TestCase):
             other_session = app.test_client()
             other_session.post('/login', json={'username': user, 'password': 'guild-pwa-test-password'})
             self.assertIsNone(other_session.get(url).json['endpoint'])
-            self.assertEqual(device.post(url, json={'action': 'test'}).status_code, 200)
+            self.assertEqual(admin.post(url, json={'action': 'test'}).status_code, 200)
+            with app.app_context(), closing(manager_bridge.connect()) as db, patch.object(web_push, '_send', return_value=201):
+                self.assertTrue(web_push.deliver_one(db, config))
+            self.assertEqual(admin.get(url).json['test_delivery'], {'state': 'accepted', 'code': 201})
+            queued = {'state': 'queued', 'code': None}
+            self.assertEqual(device.post(url, json={'action': 'test'}).json['test_delivery'], queued)
+            self.assertEqual(device.get(url).json['test_delivery'], queued)
+            self.assertNotIn('test_delivery', other_session.get(url).json)
             self.assertEqual(device.post(url, json={'action': 'test'}).status_code, 429)
+            with app.app_context(), closing(manager_bridge.connect()) as db, patch.object(web_push, '_send', return_value=0):
+                self.assertTrue(web_push.deliver_one(db, config))
+            self.assertEqual(device.get(url).json['test_delivery'], {'state': 'retrying', 'code': 0})
+            with app.app_context(), closing(manager_bridge.connect()) as db, db:
+                db.execute("""UPDATE guild_push_outbox SET available_at=0 WHERE kind='test' AND subscription_id IN
+                           (SELECT id FROM guild_push_subscriptions WHERE endpoint=?)""", (expected,))
             quest = admin.post('/api/guild-hub/quests', json={
                 'name': 'Push test', 'detail': 'Push test', 'mark': '视', 'coins': 1, 'capacity': 2,
             })
@@ -360,7 +374,9 @@ class TestPWA(unittest.TestCase):
                 with patch.object(web_push, '_send', return_value=410) as delivery:
                     self.assertTrue(web_push.deliver_one(db, config))
                     self.assertEqual(delivery.call_args.args[0]['endpoint'], expected)
-            self.assertIsNone(device.get(url).json['endpoint'])
+            expired = device.get(url).json
+            self.assertIsNone(expired['endpoint'])
+            self.assertEqual(expired['test_delivery'], {'state': 'failed', 'code': 410})
             reply = admin.post('/association/api/logout', json={})
             self.assertEqual(reply.status_code, 200)
             with app.app_context(), closing(manager_bridge.connect()) as db:

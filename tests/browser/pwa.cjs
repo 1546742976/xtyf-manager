@@ -177,6 +177,72 @@ async function cacheSnapshot(target) {
   await page.screenshot({path:path.join(output,'account-mobile.png'),fullPage:true});
   passed.push('persistent-profile close/reopen preserves session; independent login refresh receives account theme; mobile account installation and notification settings');
 
+  phase='Android Edge push subscription diagnostics';
+  const pushPage = await context.newPage();
+  const realEndpoint = 'https://fcm.googleapis.com/fcm/send/browser-fixture';
+  let writes = 0, endpoint = null, testSent = false;
+  try {
+   await pushPage.addInitScript(realEndpoint => {
+    Object.defineProperty(navigator, 'userAgent', {
+     value: 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/143.0 Mobile Safari/537.36 EdgA/143.0',
+    });
+    Object.defineProperty(Notification, 'permission', {get: () => 'granted'});
+    let attempts = 0, subscription = null;
+    PushManager.prototype.getSubscription = async () => subscription;
+    PushManager.prototype.subscribe = async ({applicationServerKey}) => {
+     if (++attempts === 1) throw new DOMException('Registration failed', 'AbortError');
+     const endpoint = attempts === 2 ? 'https://permanently-removed.invalid/fcm/send/fake' : realEndpoint;
+     subscription = {
+      endpoint,
+      options: {applicationServerKey},
+      unsubscribe: async () => { subscription = null; return true; },
+      toJSON: () => {
+       if (attempts === 2) throw new TypeError('The placeholder cannot be serialized');
+       return {endpoint, keys: {p256dh: 'synthetic', auth: 'synthetic'}};
+      },
+     };
+     return subscription;
+    };
+   }, realEndpoint);
+   await pushPage.route('**/association/api/push', async route => {
+    if (route.request().method() === 'GET') {
+     await route.fulfill({json: {public_key: 'AA', endpoint,
+      test_delivery: testSent ? {state:'accepted', code:201} : undefined}, headers: {'X-CSRF-Token':'browser-fixture'}});
+    } else if (route.request().postDataJSON().action === 'test') {
+     testSent = true;
+     await route.fulfill({json: {ok: true, test_delivery: {state:'queued', code:null}}});
+    } else if (++writes === 1) {
+     await route.fulfill({status: 502, contentType: 'text/html', body: '<p>Bad Gateway</p>'});
+    } else {
+     endpoint = route.request().postDataJSON().endpoint;
+     await route.fulfill({json: {ok: true}});
+    }
+   });
+   await pushPage.goto(base+'/account');
+   const pushSettings = pushPage.locator('[data-account-push]');
+   const pushStatus = pushSettings.locator('[data-push-status]');
+   const enable = pushSettings.getByRole('button', {name:'开启此设备通知'});
+   await pushSettings.locator('summary').click();
+   await enable.click();
+   await pushStatus.filter({hasText:'浏览器未能建立通知订阅（AbortError）'}).waitFor();
+   await enable.click();
+   await pushStatus.filter({hasText:/返回了无效的推送地址.*Chrome 或 Firefox/}).waitFor();
+   assert.equal(writes, 0);
+   await enable.click();
+   await pushStatus.filter({hasText:'通知服务器返回异常（HTTP 502）'}).waitFor();
+   await enable.click();
+   await pushStatus.filter({hasText:'已开启此设备的应用通知'}).waitFor();
+   assert.equal(endpoint, realEndpoint);
+   assert.equal(writes, 2);
+   const delivery = pushSettings.locator('[data-push-test-status]');
+   await pushSettings.getByRole('button', {name:'发送测试通知'}).click();
+   await delivery.filter({hasText:'测试通知已排队'}).waitFor();
+   await delivery.filter({hasText:'推送服务已接收测试通知'}).waitFor();
+  } finally {
+   await pushPage.close();
+  }
+  passed.push('Android Edge push gets distinct browser, placeholder and HTTP errors; a valid subscription can retry and see push-service acceptance');
+
   phase='tavern install hint leads to installation and notifications in the profile';
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.setViewportSize({width:1280,height:900});
