@@ -306,6 +306,7 @@ def main() -> None:
             http_thread = threading.Thread(target=http_server.serve_forever, name="local-http", daemon=True)
             http_thread.start()
             application.association.start_mail_worker(application.app)
+            application.association.start_push_worker(application.app)
             application.start_invoice_worker()
             application.start_supplier_refresh_worker()
             print(f"Local HTTP app: http://127.0.0.1:{args.upstream_port}", flush=True)

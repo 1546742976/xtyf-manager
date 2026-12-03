@@ -9,7 +9,7 @@ function fixture() {
   const config = {version:'test-one', resources:Object.fromEntries(Object.entries(bodies).map(([name,data])=>[name,{
     sha256:crypto.createHash('sha256').update(data).digest('hex'),size:data.length,type:types[name],
   }]))};
-  const handlers = {}, stores = new Map(), deleted = [], calls = [];
+  const handlers = {}, stores = new Map(), deleted = [], calls = [], notifications = [], opened = [];
   const key = url => new URL(typeof url==='string'?url:url.url, origin).href;
   const caches = {
     async open(name) {
@@ -23,18 +23,20 @@ function fixture() {
   };
   let network = async url => new Response(bodies[new URL(url,origin).pathname],{headers:{'Content-Type':types[new URL(url,origin).pathname]}});
   vm.runInNewContext(fs.readFileSync('static/pwa/sw.js','utf8').replace('__PWA_CONFIG__',JSON.stringify(config)),{
-    self:{location:{origin},addEventListener:(name,fn)=>handlers[name]=fn,clients:{claim:async()=>{}}},
+    self:{location:{origin},addEventListener:(name,fn)=>handlers[name]=fn,
+      registration:{showNotification:async (title, options)=>notifications.push({title,options})},
+      clients:{claim:async()=>{},matchAll:async()=>[],openWindow:async url=>opened.push(url)}},
     caches,URL,Response,Uint8Array,crypto:crypto.webcrypto,
     fetch:async (input,options)=>{calls.push({input,options});return network(input,options);},
   });
-  const dispatch = async (type,request) => {
+  const dispatch = async (type,request,extra={}) => {
     let response;const pending=[];
-    handlers[type]({request,waitUntil:p=>pending.push(p),respondWith:p=>{response=p;}});
+    handlers[type]({request,waitUntil:p=>pending.push(p),respondWith:p=>{response=p;},...extra});
     await Promise.all(pending);
     return response;
   };
   const request = (path,options={})=>({url:new URL(path,origin).href,method:'GET',mode:'cors',destination:'',headers:new Headers(),...options});
-  return {caches,stores,deleted,calls,config,request,dispatch,setNetwork:fn=>network=fn,
+  return {caches,stores,deleted,calls,config,request,dispatch,notifications,opened,setNetwork:fn=>network=fn,
     read:async (path,options)=>dispatch('fetch',request(path,options)),url:path=>path+'?v=test-one'};
 }
 test('only exact revisioned public GETs enter the finite cache; credentials are omitted',async()=>{
@@ -50,6 +52,7 @@ test('only exact revisioned public GETs enter the finite cache; credentials are 
   [f.url(publicJS),{headers:new Headers({Authorization:'Bearer synthetic'})}],
   ['https://other.example.invalid'+f.url(publicJS),{}],
   ['/api/data',{mode:'navigate',destination:'document'}],
+  ['/association/api/push',{mode:'navigate',destination:'document'}],
   ['/invoices/api/export/download/1',{mode:'navigate',destination:'document'}],
  ]) assert.equal(await f.read(path,options),undefined,path);
  assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,2);
@@ -63,6 +66,7 @@ test('dynamic navigation never caches HTML and offline navigation has no account
  f.setNetwork(async()=>{throw new TypeError('offline');});
  const fallback=await f.read('/tasks?private=account-A',{mode:'navigate',destination:'document'});
  assert.match(await fallback.text(),/当前离线，业务操作需联网/);
+ assert.match(await (await f.read('/association/',{mode:'navigate',destination:'document'})).text(),/当前离线/);
  assert.equal(await f.read('/api/data'),undefined);
  assert.equal(await f.read('/api/csrf'),undefined);
  assert.ok([...f.stores.get('xtyf-pwa-public-test-one').keys()].every(url=>!url.includes('private')));
@@ -126,4 +130,36 @@ test('a partial install quota failure removes every owned partial entry',async()
   cache.put=async(...args)=>{if(++writes===2)throw Error('quota');return put(...args);};return cache;
  };
  await assert.rejects(f.dispatch('install'),/quota/);assert.equal(f.stores.size,0);
+});
+test('guild notifications render fixed text and only open approved sites', async () => {
+ const f = fixture();
+ const payload = {kind:'review', body:'private task text', url:'https://other.example.invalid/'};
+ await f.dispatch('push',undefined,{data:{json:()=>payload}});
+ assert.equal(f.notifications.length,1);
+ assert.match(f.notifications[0].title,/审核/);
+ assert.equal(JSON.stringify(f.notifications).includes(payload.body),false);
+ await f.dispatch('push',undefined,{data:{json:()=>({kind:'unknown'})}});
+ assert.equal(f.notifications.length,1);
+ let closed = false;
+ await f.dispatch('notificationclick',undefined,{notification:{
+  close(){closed=true;}, data:{kind:'review', url:payload.url},
+ }});
+ assert.equal(closed,true);
+ await f.dispatch('notificationclick',undefined,{notification:{close(){},data:{kind:'quest'}}});
+ assert.deepEqual(f.opened,[origin+'/association/profile.html',origin+'/association/?view=commissions']);
+});
+
+test('mirrored mail only exposes notification kinds and never verification messages', async () => {
+ const f = fixture();
+ for (const kind of ['assignment','personal_digest','team_digest','countdown','mail_test','reward_queue','reward_update']) {
+  await f.dispatch('push',undefined,{data:{json:()=>({kind,body:'private email content'})}});
+ }
+ for (const kind of ['verify','password_recovery']) {
+  await f.dispatch('push',undefined,{data:{json:()=>({kind,body:'123456'})}});
+ }
+ assert.equal(f.notifications.length,7);
+ assert.equal(JSON.stringify(f.notifications).includes('private email content'),false);
+ await f.dispatch('notificationclick',undefined,{notification:{close(){},data:{kind:'assignment'}}});
+ await f.dispatch('notificationclick',undefined,{notification:{close(){},data:{kind:'reward_queue'}}});
+ assert.deepEqual(f.opened,[origin+'/tasks',origin+'/guild']);
 });

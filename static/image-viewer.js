@@ -252,7 +252,8 @@ window.ImageViewer = (() => {
     const sequence = ++generation;
     controller = new AbortController();
     try {
-      const response = await fetch(safe.href, {credentials:"same-origin", signal:controller.signal, cache:"no-store"});
+      const cache = origin?.hasAttribute?.("data-image-revalidate") ? "no-cache" : "no-store";
+      const response = await fetch(safe.href, {credentials:"same-origin", signal:controller.signal, cache});
       if (!response.ok) throw new Error(response.status === 401 ? "登录已失效" : response.status === 403 ? "没有查看权限" : response.status === 404 ? "图片不存在或已删除" : `读取失败（${response.status}）`);
       const size = Number(response.headers.get("Content-Length"));
       if (size > MAX_BYTES) throw new Error("图片超过 100 MiB，无法在查看器中加载。");

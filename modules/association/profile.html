@@ -61,6 +61,21 @@
         </form>
         <div class="purse"><strong id="balance"></strong><a href="rewards.html">前往珍宝柜台 →</a></div>
       </section>
+      <section id="app-settings" class="profile-app-settings" aria-labelledby="app-settings-title" hidden>
+        <h2 id="app-settings-title" tabindex="-1">应用与通知</h2>
+        <div class="profile-app-install" data-guild-install-settings>
+          <p class="profile-hint" data-install-status role="status"></p>
+          <button type="button" data-install-action hidden>安装酒馆</button>
+        </div>
+        <details class="profile-push" data-guild-push>
+          <summary>酒馆通知</summary>
+          <p class="profile-hint" data-push-status role="status">正在检查通知设置…</p>
+          <div class="profile-app-actions">
+            <button type="button" data-push-toggle hidden></button>
+            <button type="button" data-push-test hidden>发送测试通知</button>
+          </div>
+        </details>
+      </section>
       <section><h2>我的任务</h2><ul id="tasks"></ul></section>
       <section><h2>我的兑换记录</h2><ul id="orders"></ul></section>
     </div>

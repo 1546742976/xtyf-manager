@@ -131,6 +131,10 @@ const keeperLines = {
   take: ['这份差事就交给你了。路上当心。', '契约我收好了，办妥了就回来找我。'],
   deliver: ['干得漂亮！拿好，这是你的报酬。', '辛苦了，这几枚铜币是你应得的。']
 };
+const keeperRecordings = {
+  take: ['assets/keeper-take-1.wav', 'assets/keeper-take-2.wav'],
+  deliver: ['assets/keeper-deliver-1.wav', 'assets/keeper-deliver-2.wav']
+};
 const nextLine = {take:0, deliver:0};
 let keeperVoice;
 let voiceTimer;
@@ -147,7 +151,7 @@ function keeperReply(kind) {
   if (soundEnabled) {
     if (kind === 'deliver') playCue('coins');
     voiceTimer = setTimeout(() => {
-      const voice = new Audio('assets/keeper-' + kind + '-' + (index + 1) + '.wav');
+      const voice = new Audio(keeperRecordings[kind][index]);
       keeperVoice = voice;
       theme.volume = .14;
       const restore = () => { if (keeperVoice === voice) stopKeeper(); };

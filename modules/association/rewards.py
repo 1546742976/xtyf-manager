@@ -25,7 +25,8 @@ def initialize(db):
             photo BLOB NOT NULL,
             active INTEGER NOT NULL DEFAULT 1,
             stock INTEGER NOT NULL DEFAULT 1 CHECK(stock >= 0),
-            revision INTEGER NOT NULL DEFAULT 0
+            revision INTEGER NOT NULL DEFAULT 0,
+            photo_revision INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS redemptions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,8 +54,11 @@ def initialize(db):
     """)
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if "revision" not in {row[1] for row in db.execute("PRAGMA table_info(rewards)")}:
+        reward_columns = {row[1] for row in db.execute("PRAGMA table_info(rewards)")}
+        if "revision" not in reward_columns:
             db.execute("ALTER TABLE rewards ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        if "photo_revision" not in reward_columns:
+            db.execute("ALTER TABLE rewards ADD COLUMN photo_revision INTEGER NOT NULL DEFAULT 0")
         db.execute("DROP TRIGGER IF EXISTS fixed_reward_price")
         columns = {row[1] for row in db.execute("PRAGMA table_info(redemptions)")}
         for column, definition in {
@@ -142,8 +146,8 @@ def update_details(db, item, revision, price, stock, image, problem):
     mime, data = image if image is not None else (None, None)
     changed = db.execute(
         """UPDATE rewards SET price=?, stock=?, mime=COALESCE(?,mime), photo=COALESCE(?,photo),
-           revision=revision+1 WHERE id=? AND revision=?""",
-        (price, stock, mime, data, str(item), revision),
+           revision=revision+1, photo_revision=photo_revision+? WHERE id=? AND revision=?""",
+        (price, stock, mime, data, int(image is not None), str(item), revision),
     )
     if not changed.rowcount:
         raise problem(409, "奖赏或库存已变化，请刷新后再修改")
@@ -184,7 +188,7 @@ def dispatch(db, path, body, name, role, field, read_image, problem, *, review_r
         history = db.execute("""SELECT d.id,d.member,r.title,d.cost,d.created,d.mail,d.status,d.cancel_reason FROM redemptions d
             JOIN rewards r ON r.id=d.reward WHERE ? OR d.member=? ORDER BY d.id DESC""", (role == "admin" and not review_required, name))
         result = {"role": role, "balance": balance(db,name), "history": [dict(r) for r in history],
-                  "items": [dict(r) for r in db.execute("SELECT id,title,price,stock,revision FROM rewards WHERE active=1 ORDER BY id DESC")]}
+                  "items": [dict(r) for r in db.execute("SELECT id,title,price,stock,revision,photo_revision FROM rewards WHERE active=1 ORDER BY id DESC")]}
         if role == "admin":
             config = db.execute("SELECT host,port,mode,sender,recipient,username FROM mail_config").fetchone()
             result["config"] = dict(config) if config else None
@@ -326,7 +330,7 @@ def send_mail(config, message):
         connection.send_message(message)
 
 
-def notify_next(db, manager_settings=None, dev_bypass=False):
+def notify_next(db, manager_settings=None, dev_bypass=False, mirror=None):
     config = effective_mail_config(db, manager_settings, dev_bypass=dev_bypass)
     if not config:
         return False
@@ -340,6 +344,8 @@ def notify_next(db, manager_settings=None, dev_bypass=False):
         if order["status"] == "cancelled":
             send_cancellation_notice(config, order)
         else:
+            if mirror and config["mode"] != "preview":
+                mirror(config["recipient"], order)
             send_notice(config, order)
         status, retry = "sent", 0
     except (OSError, smtplib.SMTPException, ValueError):
@@ -350,14 +356,14 @@ def notify_next(db, manager_settings=None, dev_bypass=False):
     return True
 
 
-def notify_loop(database, settings_getter=None, dev_bypass_getter=None):
+def notify_loop(database, settings_getter=None, dev_bypass_getter=None, mirror=None):
     with closing(sqlite3.connect(database, timeout=15)) as db:
         db.row_factory = sqlite3.Row
         while True:
             try:
                 mgr_cfg = settings_getter() if settings_getter else None
                 dev_flag = bool(dev_bypass_getter()) if dev_bypass_getter else False
-                if notify_next(db, mgr_cfg, dev_flag):
+                if notify_next(db, mgr_cfg, dev_flag, mirror=mirror):
                     continue
             except sqlite3.OperationalError:
                 pass

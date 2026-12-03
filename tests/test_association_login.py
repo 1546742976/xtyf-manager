@@ -1,5 +1,6 @@
 """Verify unified login, email auth, portal routing, dev bypass, mail inheritance, and guild hub controls."""
 import base64
+import hashlib
 import io
 import sqlite3
 import tempfile
@@ -76,6 +77,56 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(anon_root.status_code, 302)
         self.assertIn('/login?next=/', anon_root.headers['Location'])
 
+    def test_tavern_background_is_public_and_supports_revalidation(self):
+        url = '/association/assets/bar-panorama.webp'
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, 'image/webp')
+        self.assertTrue(response.cache_control.public)
+        self.assertTrue(response.cache_control.no_cache)
+        self.assertNotIn('Set-Cookie', response.headers)
+        self.assertNotIn('X-CSRF-Token', response.headers)
+        cached = self.client.get(url, headers={'If-None-Match': response.headers['ETag']})
+        self.assertEqual(cached.status_code, 304)
+        self.assertEqual(cached.data, b'')
+        self.assertTrue(cached.cache_control.public)
+        version = hashlib.sha256(response.data).hexdigest()
+        pinned = self.client.get(f'{url}?v={version}')
+        self.assertEqual(pinned.data, response.data)
+        self.assertTrue(pinned.cache_control.immutable)
+        self.assertEqual(pinned.cache_control.max_age, 365 * 24 * 60 * 60)
+        self.client.post('/login', json={'username': self.name, 'password': self.local_password})
+        self.assertEqual(self.client.get('/association/').text.count(f'assets/bar-panorama.webp?v={version}'), 2)
+
+    def test_tavern_asset_urls_only_change_for_modified_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            assets = root / 'assets'
+            assets.mkdir()
+            background, frame = assets / 'background.webp', assets / 'frame.svg'
+            background.write_bytes(b'old')
+            frame.write_bytes(b'unchanged')
+            (root / 'tavern.css').write_text(
+                'a{background:url("assets/background.webp")} b{background:url("assets/frame.svg")}', encoding='utf-8',
+            )
+            with patch.object(app_module.association.server, 'ROOT', root):
+                old = self.client.get('/association/tavern.css').text
+                self.assertIn(f'background.webp?v={hashlib.sha256(b"old").hexdigest()}', old)
+                unchanged = hashlib.sha256(frame.read_bytes()).hexdigest()
+                self.assertIn(f'frame.svg?v={unchanged}', old)
+
+                background.write_bytes(b'new artwork')
+                updated = self.client.get('/association/tavern.css').text
+                self.assertIn(f'background.webp?v={hashlib.sha256(b"new artwork").hexdigest()}', updated)
+                self.assertIn(f'frame.svg?v={unchanged}', updated)
+                self.assertNotIn(hashlib.sha256(b"old").hexdigest(), updated)
+
+                old_url = '/association/assets/background.webp?v=' + hashlib.sha256(b'old').hexdigest()
+                with self.client.get(old_url) as response:
+                    self.assertEqual(response.data, b'new artwork')
+                    self.assertTrue(response.cache_control.no_cache)
+                    self.assertFalse(response.cache_control.immutable)
+
     def test_reward_photos_edits_and_listing_preserve_redemptions(self):
         admin = self._login_admin()
         hub = '/api/guild-hub/rewards'
@@ -97,19 +148,43 @@ class AssociationIntegrationTest(unittest.TestCase):
         response = self.client.get(f'{tavern_photo}?raw=1')
         self.assertEqual(response.mimetype, 'image/png')
         self.assertEqual(response.data, base64.b64decode(image))
-        self.assertEqual(self.client.get(tavern_photo).json['image'], f'data:image/png;base64,{image}')
+        self.assertTrue(response.cache_control.private)
+        self.assertTrue(response.cache_control.no_cache)
+        self.assertFalse(response.cache_control.no_store)
+        version = reward()['photo_revision']
+        tag = response.headers['ETag']
+        validators = {'If-None-Match': tag}
+        for client, url in ((self.client, tavern_photo), (admin, hub_photo)):
+            cached = client.get(f'{url}?raw=1', headers=validators)
+            self.assertEqual(cached.status_code, 304)
+            self.assertEqual(cached.data, b'')
+            self.assertTrue(cached.cache_control.private)
+            self.assertTrue(cached.cache_control.no_cache)
+        anonymous = app_module.app.test_client()
+        denied = anonymous.get(f'{tavern_photo}?raw=1', headers=validators)
+        self.assertEqual(denied.status_code, 401)
+        self.assertTrue(denied.cache_control.no_store)
+        legacy = self.client.get(tavern_photo)
+        self.assertEqual(legacy.json['image'], f'data:image/png;base64,{image}')
+        self.assertTrue(legacy.cache_control.no_store)
 
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',30)").lastrowid
             db.execute("INSERT INTO progress VALUES (?,?,'done',0)", (self.name, quest))
         first = dict(id=rid, price=6, request=uuid4().hex)
         self.assertEqual(self.client.post(f'{tavern}/redeem', json=first).status_code, 200)
+        self.assertEqual(reward()['photo_revision'], version)
+        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1', headers=validators).status_code, 304)
 
         replacement = _tiny_png_b64((70, 80, 130))
         edit = dict(revision=reward()['revision'], price=8, stock=4, image=replacement)
         self.assertEqual(admin.post(f'{hub}/{rid}/edit', json=edit).status_code, 200)
         self.assertEqual(admin.post(f'{hub}/{rid}/edit', json=edit).status_code, 409)
-        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1').data, base64.b64decode(replacement))
+        updated = self.client.get(f'{tavern_photo}?raw=1', headers=validators)
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.data, base64.b64decode(replacement))
+        self.assertNotEqual(updated.headers['ETag'], tag)
+        self.assertEqual(reward()['photo_revision'], version + 1)
         self.assertEqual(admin.get(f'{hub_photo}?raw=1').data, base64.b64decode(replacement))
         self.assertEqual(self.client.post(f'{tavern}/redeem', json=first).status_code, 200)
         second = dict(id=rid, price=6, request=uuid4().hex)
@@ -121,8 +196,9 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(admin.post(f'{hub}/{rid}/remove', json={}).status_code, 200)
         self.assertFalse(reward()['active'])
         self.assertTrue(reward()['has_redemptions'])
-        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1').status_code, 404)
-        self.assertEqual(admin.get(f'{hub_photo}?raw=1').status_code, 200)
+        old_image = {'If-None-Match': updated.headers['ETag']}
+        self.assertEqual(self.client.get(f'{tavern_photo}?raw=1', headers=old_image).status_code, 404)
+        self.assertEqual(admin.get(f'{hub_photo}?raw=1', headers=old_image).status_code, 304)
         self.assertEqual(admin.post(f'{hub}/{rid}/delete', json={}).status_code, 409)
         orders = self.client.get(tavern).json['history']
         self.assertEqual([order['cost'] for order in orders], [8, 6])

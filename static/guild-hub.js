@@ -498,8 +498,9 @@
       grid.replaceChildren(...state.rewards.map(item => {
         const card = el('article', 'guild-reward-card');
         const photo = el('a');
-        photo.href = `/api/guild-hub/rewards/${item.id}/photo?raw=1&v=${item.revision}`;
+        photo.href = `/api/guild-hub/rewards/${item.id}/photo?raw=1&photo=${item.photo_revision}`;
         photo.dataset.imagePreview = '';
+        photo.dataset.imageRevalidate = '';
         photo.dataset.imageName = item.title;
         photo.setAttribute('aria-label', `查看「${item.title}」大图`);
         const img = new Image();

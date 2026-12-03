@@ -26,6 +26,7 @@ function mountHall(page, signal) {
     { id: 'letter', mark: questMarks.publicity, name: '送信到驿站', detail: '把盖着协会火漆的信送到北门驿站。', coins: 12 },
   ];
   const board = page.querySelector('#board');
+  const showInstall = window.XTYFPWA?.mountGuildInstallHint(board.querySelector('[data-guild-install]'), signal);
   let boardLift = null;
   const entries = page.querySelector('#entries');
   const boardTitle = page.querySelector('#board-title');
@@ -273,7 +274,7 @@ function mountHall(page, signal) {
     if (!offline) {
       try {
         const result = await guildRequest('quests');
-        if (!signedIn) return;
+        if (!signedIn || signal.aborted) return;
         currentRole = result.role;
         quests = result.quests;
         progress = Object.fromEntries(quests.map(q => [q.id, q.status]));
@@ -338,6 +339,7 @@ function mountHall(page, signal) {
       }
       entries.append(empty);
     }
+    showInstall?.(!delivering);
     if (!board.open) {
       board.showModal();
       hall.classList.add('board-raised');
@@ -478,7 +480,13 @@ function mountHall(page, signal) {
     }
     if (signedIn && location.hash === '#arrive') await arrive();
     else showPage();
-    if (page.isConnected && signedIn) startGuildMusic();
+    if (page.isConnected && signedIn) {
+      startGuildMusic();
+      if (integratedGuild && new URLSearchParams(location.search).get('view') === 'commissions') {
+        history.replaceState(history.state, '', location.pathname + location.hash);
+        openBoard(false);
+      }
+    }
   }
   initializeHall();
 }

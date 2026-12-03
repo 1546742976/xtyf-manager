@@ -95,6 +95,55 @@ async function cacheSnapshot(target) {
   await page.screenshot({path:path.join(output,'account-mobile.png'),fullPage:true});
   passed.push('persistent-profile close/reopen preserves session; independent login refresh receives account theme; mobile account UI');
 
+  phase='tavern install hint leads to installation and notifications in the profile';
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.setViewportSize({width:1280,height:900});
+  await page.goto(base+'/association/?view=commissions');
+  const hint = page.locator('[data-guild-install]'), boardFrame = page.locator('.board-frame');
+  await hint.waitFor({state:'visible'});
+  let hintBox = await hint.boundingBox(), boardBox = await boardFrame.boundingBox();
+  assert.ok(hintBox.x + hintBox.width <= boardBox.x);
+  await page.setViewportSize({width:375,height:812});
+  hintBox = await hint.boundingBox(); boardBox = await boardFrame.boundingBox();
+  assert.ok(hintBox.y + hintBox.height <= boardBox.y);
+  assert.equal(await page.locator('#board [data-install-action], #board [data-guild-push]').count(),0);
+  await page.locator('#lower').click();
+  await page.locator('#turn-in').click();
+  await page.locator('#board[open]').waitFor();
+  assert.equal(await hint.isVisible(),false);
+  await page.locator('#lower').click();
+  await page.locator('#take').click();
+  await hint.waitFor({state:'visible'});
+  await page.evaluate(()=>{
+   window.guildInstallPromptCalls=0;
+   const event=new Event('beforeinstallprompt',{cancelable:true});
+   event.prompt=async()=>{window.guildInstallPromptCalls++;};
+   event.userChoice=Promise.resolve({outcome:'dismissed'});
+   window.dispatchEvent(event);
+  });
+  await hint.getByRole('link',{name:'前往冒险家名册'}).click();
+  await page.waitForURL(base+'/association/profile.html#app-settings');
+  const appSettings=page.locator('#app-settings');
+  await appSettings.waitFor({state:'visible'});
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'app-settings-title');
+  assert.equal(await page.evaluate(()=>window.guildInstallPromptCalls),0);
+  await appSettings.getByRole('button',{name:'安装酒馆'}).click();
+  await appSettings.locator('[data-install-status]').filter({hasText:'已取消安装'}).waitFor();
+  assert.equal(await page.evaluate(()=>window.guildInstallPromptCalls),1);
+  await appSettings.locator('summary').filter({hasText:'酒馆通知'}).click();
+  await appSettings.locator('[data-push-status]').filter({hasText:'酒馆暂未启用消息推送'}).waitFor();
+  await page.evaluate(()=>window.dispatchEvent(new Event('appinstalled')));
+  await appSettings.locator('[data-install-status]').filter({hasText:'酒馆应用已安装'}).waitFor();
+  assert.equal(await appSettings.locator('[data-install-action]').isVisible(),false);
+  assert.equal(await appSettings.locator('[data-guild-push]').isVisible(),true);
+  await page.locator('.return-sign').click();
+  await page.locator('#take').click();
+  await page.locator('#board[open]').waitFor();
+  assert.equal(await hint.isVisible(),false);
+  passed.push('guild layout and hint link lead to profile installation and per-device notifications');
+  await page.emulateMedia({reducedMotion:null});
+  await page.setViewportSize({width:375,height:812});
+
   phase='camera denial and file controls under the worker';
   await page.goto(base+'/assets');await page.locator('#asset-content[aria-busy=false]').waitFor();
   await page.locator('#asset-scan-general').click();await page.locator('[data-scan-input=camera]').click();
@@ -121,12 +170,22 @@ async function cacheSnapshot(target) {
   assert.equal(attachment.status,200,JSON.stringify(attachment));
   const attachmentURL=attachment.attachments[0].url;
   const image=await page.evaluate(async url=>{
-   const response=await fetch(url);return {status:response.status,type:response.headers.get('Content-Type'),size:(await response.arrayBuffer()).byteLength};
+   const response=await fetch(url);
+   return {status:response.status,type:response.headers.get('Content-Type'),
+    disposition:response.headers.get('Content-Disposition'),size:(await response.arrayBuffer()).byteLength};
   },attachmentURL);
   assert.equal(image.status,200);assert.match(image.type,/image\//);assert.ok(image.size>0);
-  await page.evaluate(url=>{const link=document.createElement('a');link.id='pwa-test-download';link.href=url;link.download='pwa-synthetic.png';link.textContent='下载合成截图';document.body.append(link);},attachmentURL);
-  const imageDownload=page.waitForEvent('download');await page.locator('#pwa-test-download').click();
-  assert.ok(fs.statSync(await (await imageDownload).path()).size>0);
+  assert.match(image.disposition,/attachment;.*pwa-synthetic\.png/i);
+  // Exercise an actual download without depending on the assets page's layout and pointer handlers.
+  const [imageDownload]=await Promise.all([
+   page.waitForEvent('download'),
+   page.evaluate(url=>{
+    const link=document.createElement('a');
+    link.href=url;link.download='pwa-synthetic.png';link.setAttribute('data-no-image-preview','');
+    document.body.append(link);link.click();link.remove();
+   },attachmentURL),
+  ]);
+  assert.equal(fs.statSync(await imageDownload.path()).size,image.size);
   // The actual authenticated PDF generator still returns bytes, never cached.
   const pdf=await page.evaluate(async()=>{
    const response=await fetch('/api/assets/labels.pdf?item_ids=999999');return {status:response.status,type:response.headers.get('Content-Type')};

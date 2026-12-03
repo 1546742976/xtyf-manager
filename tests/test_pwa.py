@@ -1,8 +1,14 @@
 """Install metadata, privacy headers, deployment contents and content revisions."""
 import io
+from contextlib import closing
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 import json
+import os
+import time
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -10,9 +16,13 @@ import unittest
 from unittest.mock import patch
 
 from PIL import Image
+from requests import Response
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from test_tasks import app_module
 from modules.pwa import PUBLIC_FILES, MAX_CACHE_BYTES, build_config
 from deploy import package_release
+from modules.association import manager_bridge, web_push
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,7 +74,8 @@ class TestPWA(unittest.TestCase):
         client = app_module.app.test_client()
         self.assertEqual(client.post('/login', json={'username': 'admin', 'password': 'ci-test-password-only'}).status_code, 200)
         for path in ('/', '/tasks', '/account', '/assets', '/members', '/manage', '/funds/', '/invoices/',
-                     '/discussions', '/updates', '/admin/security', '/missing-pwa-page'):
+                     '/discussions', '/updates', '/admin/security', '/missing-pwa-page',
+                     '/association/', '/association/profile.html', '/association/rewards.html'):
             response = client.get(path)
             self.assertIn('rel="manifest" href="/manifest.webmanifest"', response.text, path)
             self.assertIn('/static/pwa.js?v=', response.text, path)
@@ -137,6 +148,122 @@ class TestPWA(unittest.TestCase):
         self.assertNotIn('__PWA_CONFIG__', worker)
         self.assertIn(app.extensions['pwa']['version'], worker)
         self.assertIsInstance(json.loads(worker.split('const CONFIG = ', 1)[1].split(';\n', 1)[0]), dict)
+
+    def test_push_transport_signs_and_encrypts_with_a_real_vapid_key(self):
+        app = app_module.app
+        key = ec.generate_private_key(ec.SECP256R1())
+        receiver_key = web_push._b64(ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint,
+        ))
+        with tempfile.TemporaryDirectory() as directory:
+            key_file = Path(directory) / 'private.pem'
+            key_file.write_bytes(key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+            ))
+            with patch.dict(os.environ, PROGRESS_PUSH_VAPID_KEY_FILE=str(key_file),
+                            PROGRESS_PUSH_VAPID_SUBJECT='mailto:push@example.org'), patch.dict(app.config):
+                web_push.load_config(app)
+                settings = app.config['GUILD_PUSH']
+        job = {'endpoint': 'https://fcm.googleapis.com/fcm/send/fixture', 'kind': 'test',
+               'p256dh': receiver_key, 'auth': web_push._b64(bytes(16)), 'expires_at': int(time.time()) + 120}
+        response = Response()
+        response.status_code = 201
+        with patch('requests.Session.post', autospec=True, return_value=response) as sending:
+            self.assertEqual(web_push._send(job, settings), 201)
+        sender, endpoint = sending.call_args.args
+        self.assertEqual(endpoint, job['endpoint'])
+        self.assertEqual(sender.max_redirects, 0)
+        headers = {name.lower(): value for name, value in sending.call_args.kwargs['headers'].items()}
+        self.assertTrue(headers.get('authorization'))
+        self.assertEqual(headers['content-encoding'], 'aes128gcm')
+        self.assertNotIn(b'{"kind"', sending.call_args.kwargs['data'])
+
+    def test_redemption_mail_push_requires_a_single_verified_internal_admin(self):
+        order = {'id': 19, 'created': 123}
+        with app_module.app.app_context(), closing(sqlite3.connect(':memory:')) as db:
+            db.row_factory = sqlite3.Row
+            db.executescript("""
+                CREATE TABLE members(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER,deleted_at TEXT);
+                CREATE TABLE member_email(member_id INTEGER,address TEXT,verified INTEGER);
+                INSERT INTO members VALUES (10,'admin',1,NULL),(11,'member',1,NULL),(12,'admin',1,NULL);
+                INSERT INTO member_email VALUES
+                    (10,'admin@example.com',1),(11,'member@example.com',1),(12,'unverified@example.com',0);
+            """)
+            with patch.object(web_push, 'get_db', return_value=db), patch.object(web_push, 'mirror_member_mail') as mirror:
+                for recipient in ('member@example.com', 'unverified@example.com', 'external@example.com',
+                                  'admin@example.com, member@example.com'):
+                    web_push.mirror_redemption_mail(recipient, order)
+                mirror.assert_not_called()
+                web_push.mirror_redemption_mail('Reviewer <ADMIN@example.com>', order)
+                mirror.assert_called_once_with(10, 'reward_queue', 'guild-redemption:19:123')
+                mirror.reset_mock()
+                db.execute("INSERT INTO member_email VALUES (11,'admin@example.com',1)")
+                web_push.mirror_redemption_mail('admin@example.com', order)
+                mirror.assert_not_called()
+
+    def test_guild_push_lifecycle_and_review_isolation(self):
+        app = app_module.app
+        admin = app.test_client()
+        admin.post('/login', json={'username': 'admin', 'password': 'ci-test-password-only'})
+        device = app.test_client()
+        user = 'pwa_' + uuid4().hex[:16]
+        with app.app_context(), closing(manager_bridge.connect()) as db, db:
+            manager_bridge.server.new_user(db, user, 'guild-pwa-test-password', 'member')
+        notification_path = '/association/?view=commissions'
+        unauthorized = device.get(notification_path)
+        self.assertEqual(unauthorized.status_code, 302)
+        self.assertEqual(parse_qs(urlsplit(unauthorized.headers['Location']).query)['next'], [notification_path])
+        login = device.post('/login', json={'username': user, 'password': 'guild-pwa-test-password',
+                                           'next': notification_path, 'portal': 'association'})
+        self.assertEqual(login.json['redirect'], notification_path)
+        url = '/association/api/push'
+        self.assertEqual(app.test_client().get(url).status_code, 401)
+        self.assertIsNone(device.get(url).json['public_key'])
+        public = web_push._b64(ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint,
+        ))
+        config = {'public': public}
+        suffix = uuid4().hex
+        expected = 'https://fcm.googleapis.com/fcm/send/' + suffix
+        request = {'action': 'enable', 'endpoint': expected, 'public_key': public,
+                   'keys': {'p256dh': public, 'auth': web_push._b64(bytes(16))}}
+        with patch.dict(app.config, GUILD_PUSH=config):
+            self.assertEqual(device.post(url, json=dict(request, endpoint='https://fcm.googleapis.com.example.invalid/send')).status_code, 400)
+            self.assertEqual(device.post(url, json=dict(request, endpoint=expected + '#fragment')).status_code, 400)
+            self.assertEqual(device.post(url, json=dict(request, keys={'p256dh': 'invalid'})).status_code, 400)
+            self.assertEqual(device.post(url, json=dict(request, extra='x' * 9000)).status_code, 413)
+            self.assertEqual(admin.post(url, json=dict(request, endpoint=expected + '-admin')).status_code, 200)
+            self.assertEqual(device.post(url, json=request).status_code, 200)
+            self.assertEqual(device.get(url).json, {'public_key': public, 'endpoint': expected})
+            other_session = app.test_client()
+            other_session.post('/login', json={'username': user, 'password': 'guild-pwa-test-password'})
+            self.assertIsNone(other_session.get(url).json['endpoint'])
+            self.assertEqual(device.post(url, json={'action': 'test'}).status_code, 200)
+            self.assertEqual(device.post(url, json={'action': 'test'}).status_code, 429)
+            quest = admin.post('/api/guild-hub/quests', json={
+                'name': 'Push test', 'detail': 'Push test', 'mark': '视', 'coins': 1, 'capacity': 2,
+            })
+            self.assertEqual(quest.status_code, 200, quest.json)
+            with app.app_context(), closing(manager_bridge.connect()) as db:
+                with db:
+                    web_push.enqueue(db, 'review', owner=user)
+                rows = db.execute(
+                    """SELECT endpoint,kind FROM guild_push_outbox q JOIN guild_push_subscriptions s
+                       ON s.id=q.subscription_id WHERE vapid_key=?""", (public,),
+                ).fetchall()
+                self.assertCountEqual([(row['endpoint'], row['kind']) for row in rows], [
+                    (expected, 'test'), (expected, 'quest'), (expected, 'review'), (expected + '-admin', 'quest'),
+                ])
+                with patch.object(web_push, '_send', return_value=410) as delivery:
+                    self.assertTrue(web_push.deliver_one(db, config))
+                    self.assertEqual(delivery.call_args.args[0]['endpoint'], expected)
+            self.assertIsNone(device.get(url).json['endpoint'])
+            reply = admin.post('/association/api/logout', json={})
+            self.assertEqual(reply.status_code, 200)
+            with app.app_context(), closing(manager_bridge.connect()) as db:
+                self.assertEqual(db.execute(
+                    'SELECT COUNT(*) FROM guild_push_subscriptions WHERE vapid_key=?', (public,),
+                ).fetchone()[0], 0)
 
     def test_native_local_ui_excludes_web_only_installer(self):
         from clients.build_frontend import adapt_template

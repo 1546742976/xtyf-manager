@@ -5,7 +5,8 @@ const PREFIX = 'xtyf-pwa-public-';
 const CACHE = PREFIX + CONFIG.version;
 const OFFLINE = '/static/pwa/offline.html';
 const PAGES = new Set(['/', '/login', '/account', '/tasks', '/manage', '/members',
-  '/assets', '/assets/detail', '/funds/', '/invoices/', '/discussions', '/discussions/', '/updates', '/admin/security']);
+  '/assets', '/assets/detail', '/funds/', '/invoices/', '/discussions', '/discussions/', '/updates', '/admin/security', '/guild',
+  '/association/', '/association/index.html', '/association/profile.html', '/association/rewards.html']);
 const resourceURL = path => path + '?v=' + CONFIG.version;
 
 function publicPath(request) {
@@ -116,4 +117,42 @@ self.addEventListener('fetch', event => {
   }
   const path = publicPath(request);
   if (path) event.respondWith(publicResource(path));
+});
+
+const NOTIFICATIONS = new Map([
+  ['quest', ['酒馆有新委托', '打开酒馆查看可接取的任务。', '/association/?view=commissions']],
+  ['review', ['交付审核有新进展', '打开冒险家名册查看结果。', '/association/profile.html']],
+  ['reward_queue', ['柜台有兑换待处理', '打开冒险家协会查看兑换记录。', '/guild']],
+  ['reward_update', ['柜台兑换有新进展', '打开冒险家名册查看兑换记录。', '/association/profile.html']],
+  ['assignment', ['你有新的任务指派', '打开任务中心查看安排。', '/tasks']],
+  ['personal_digest', ['个人任务简报已就绪', '打开工作台查看个人任务。', '/']],
+  ['team_digest', ['团队项目晚报已就绪', '打开工作台查看团队进展。', '/']],
+  ['countdown', ['目标倒计时提醒', '打开工作台查看当前目标。', '/']],
+  ['mail_test', ['巡天御风测试通知', '这台设备可以收到与测试邮件并行的通知。', '/account']],
+  ['test', ['酒馆通知测试', '这台设备可以收到酒馆通知。', '/association/']],
+]);
+
+self.addEventListener('push', event => {
+  let payload;
+  try { payload = event.data?.json(); } catch { return; }
+  const notice = NOTIFICATIONS.get(payload?.kind);
+  if (!notice) return;
+  const [title, body] = notice;
+  event.waitUntil(self.registration.showNotification(title, {
+    body, icon: resourceURL('/static/pwa/icon-192.png'), tag: 'guild-' + payload.kind,
+    data: {kind: payload.kind},
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const notice = NOTIFICATIONS.get(event.notification.data?.kind);
+  if (!notice) return;
+  const target = new URL(notice[2], self.location.origin).href;
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+    const existing = clients.find(client => client.url === target);
+    if (existing) return existing.focus();
+    return self.clients.openWindow(target);
+  })());
 });

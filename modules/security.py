@@ -251,8 +251,8 @@ def init_security(app):
                 if len(raw) > limit:
                     return jsonify(ok=False, error="资产请求体超过大小限制", reason="request_too_large", not_applied=True), 413
                 request._cached_data = raw  # Retain the bounded body for get_json/audit.
-        public_pwa = request.endpoint in PUBLIC_ENDPOINTS and request.method in SAFE_METHODS
-        user = current_user() if request.endpoint != "static" and not public_pwa else None
+        public_read = request.endpoint in (PUBLIC_ENDPOINTS | {"association.asset"}) and request.method in SAFE_METHODS
+        user = current_user() if request.endpoint != "static" and not public_read else None
         unsafe = request.method not in SAFE_METHODS
         if user and (unsafe or request.endpoint in AUDITED_READS) and request.endpoint not in ROUTINE_ACTIONS:
             _start_request_audit(user)
@@ -273,7 +273,7 @@ def init_security(app):
         if native_client and user is None and request.endpoint not in {
             "client_api.bootstrap", "client_api.login", "client_api.logout", "security.get_csrf",
             "password_recovery.request_reset", "password_recovery.confirm_reset",
-            "client_updates.updates", "client_updates.bundle_download",
+            "client_updates.updates", "client_updates.bundle_download", "association.asset",
         }:
             return _error("未登录", "authentication_required", 401)
         if user and user["must_change_password"] and request.endpoint not in {
@@ -287,9 +287,14 @@ def init_security(app):
 
     @app.after_request
     def finish_request(response):
-        if request.endpoint not in {"static", "web_vendor"} | PUBLIC_ENDPOINTS:
-            response.headers["Cache-Control"] = "no-store"
-            response.headers["X-CSRF-Token"] = csrf_token()
+        if request.endpoint == "association.asset":
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            if response.status_code >= 400:
+                response.headers["Cache-Control"] = "no-store"
+        elif request.endpoint not in {"static", "web_vendor"} | PUBLIC_ENDPOINTS:
+            if not getattr(g, "guild_reward_photo", False):
+                response.headers["Cache-Control"] = "no-store"
+                response.headers["X-CSRF-Token"] = csrf_token()
             # Inline handlers are still used by the finance pages, so this policy
             # deliberately only locks down framing, plugins and <base> injection.
             response.headers.setdefault("X-Content-Type-Options", "nosniff")

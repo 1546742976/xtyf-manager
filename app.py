@@ -351,7 +351,7 @@ def init_db():
 # ---- 响应头：API 与主页禁止缓存，保证看板"5 秒自动刷新"体验 ----
 @app.after_request
 def add_no_cache(resp):
-    if request.path.startswith("/api/") or request.path == "/":
+    if request.path == "/" or (request.path.startswith("/api/") and not getattr(g, "guild_reward_photo", False)):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -437,6 +437,8 @@ def task_login_destination(candidate):
         return '/'
     if candidate == '/guild':
         return '/guild'
+    if candidate == '/association/?view=commissions':
+        return candidate
     if candidate in ('/association', '/association/', '/association/index.html',
                      '/association/profile.html', '/association/rewards.html'):
         return '/association/' if candidate in ('/association', '/association/index.html') else candidate
@@ -512,6 +514,7 @@ def authenticate_login(data, *, allow_association=False):
     if row is not None and valid_password(password) and check_password_hash(row["password_hash"], password):
         db.execute("DELETE FROM login_attempts WHERE attempt_key=?", (keys[0],))
         db.commit()
+        association.revoke_local_session()
         session.clear()
         session.permanent = True
         session["uid"] = row["id"]
@@ -536,7 +539,8 @@ def authenticate_login(data, *, allow_association=False):
                 db.commit()
                 if result.get("banned"):
                     return jsonify(**result), 403
-                return jsonify(**result, redirect="/association/")
+                target = destination if destination.startswith("/association/") else "/association/"
+                return jsonify(**result, redirect=target)
     locked = _failed_login(db, keys, now)
     if locked:
         return _retry_login(locked)
@@ -799,6 +803,7 @@ init_db()
 # ---- 本地调试入口（线上由 systemd 调用 gunicorn，不会走到这里）----
 if __name__ == "__main__":
     association.start_mail_worker(app)
+    association.start_push_worker(app)
     start_invoice_worker()
     start_supplier_refresh_worker()
     app.run(host=os.environ.get("MANAGER_BIND_HOST", "0.0.0.0"), port=PORT)

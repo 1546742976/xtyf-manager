@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from flask import Blueprint, Response, current_app
+from flask import Blueprint, Response, current_app, jsonify, request
 
 bp = Blueprint('pwa', __name__)
 PUBLIC_ENDPOINTS = frozenset({'pwa.manifest', 'pwa.worker'})
@@ -56,6 +56,16 @@ def init_pwa(app):
     app.extensions['pwa'] = config
     app.extensions['pwa_worker'] = source.replace('__PWA_CONFIG__', json.dumps(config, sort_keys=True))
     app.config['PWA_ENABLED'] = os.environ.get('PROGRESS_PWA_ENABLED', '1').lower() not in {'0', 'false', 'no'}
+    @app.before_request
+    def bound_push_payload():
+        if request.endpoint != "association.push_settings" or request.method != "POST":
+            return None
+        limit = 8 * 1024
+        if request.content_length is not None and request.content_length > limit:
+            return jsonify(error="通知请求过大"), 413
+        request.max_content_length = limit
+        return None
+
     app.register_blueprint(bp)
     app.context_processor(lambda: {'pwa_version': app.extensions['pwa']['version'],
                                   'pwa_enabled': app.config['PWA_ENABLED']})
@@ -69,6 +79,7 @@ def manifest():
         'lang': 'zh-CN', 'start_url': '/', 'scope': '/', 'display': 'standalone',
         'background_color': '#f5f5f7', 'theme_color': '#f5f5f7',
         'description': '巡天御风团队管理工作台；业务操作需联网。',
+        'shortcuts': [{'name': '冒险家酒馆', 'url': '/association/'}],
         'icons': [
             {'src': f'/static/pwa/icon-{size}.png?v={version}', 'sizes': f'{size}x{size}',
              'type': 'image/png', 'purpose': 'any'} for size in (192, 512)

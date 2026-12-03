@@ -18,6 +18,16 @@ from modules.mail_templates import (render_digest_html, render_verification_html
 from modules.task_assignment_mail import assignment_content
 
 
+PUSH_MAIL_KINDS = {
+    'assignment': 'assignment',
+    'morning': 'personal_digest',
+    'morning_pm': 'personal_digest',
+    'daily': 'team_digest',
+    'countdown': 'countdown',
+    'test': 'mail_test',
+}
+
+
 def settings():
     return current_app.config['MAIL_SETTINGS']
 
@@ -443,6 +453,10 @@ def process_job(db, job, at, transport=None):
                 message['Subject'] = subjects.get(digest_kind, '巡天御风｜测试邮件｜') + job['day']
         message.set_content(text)
         message.add_alternative(markup, subtype='html')
+        push_kind = PUSH_MAIL_KINDS.get(job['kind'])
+        if push_kind and settings()['mode'] == 'smtp':
+            from modules.association.web_push import mirror_member_mail
+            mirror_member_mail(job['member_id'], push_kind, f'manager-mail:{job["id"]}:{job["created_at"]}')
         if transport:
             transport(message)
         elif settings()['mode'] == 'preview':

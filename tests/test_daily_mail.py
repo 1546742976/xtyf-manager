@@ -3,6 +3,9 @@ import re
 import unittest
 import sqlite3
 import threading
+import tempfile
+from contextlib import closing
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
@@ -10,6 +13,7 @@ from uuid import uuid4
 from test_tasks import app_module
 from common import get_db, DB_PATH
 from modules.daily_projects import TZ
+from modules.association import web_push
 from modules.mail_templates import render_test_html, render_verification_html
 from modules.mail_service import (verification_code, verification_digest, stale, deadline, daily_window, digest_content, digest_items, enqueue_daily,
                                   claim, process_job, DeliveryError, smtp_send, queue, run_once)
@@ -219,6 +223,43 @@ class DailyMailTest(unittest.TestCase):
         for at in (morning-timedelta(seconds=1),morning.replace(hour=12),self.at,morning+timedelta(days=1)):
             with self.subTest(at=at):self.assertEqual(process_job(self.db,job,at,transport),'skipped')
         transport.assert_not_called()
+
+    def test_notification_mail_mirrors_once_before_smtp_and_never_mirrors_codes(self):
+        job = self.job('test')
+        failed_transport = MagicMock(side_effect=DeliveryError('临时失败', retry=True))
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'guild.sqlite')
+            with closing(sqlite3.connect(path)) as guild_db, guild_db:
+                guild_db.executescript(web_push.SCHEMA)
+                for target in (self.mid, self.mid + 10000):
+                    guild_db.execute(
+                        """INSERT INTO guild_push_subscriptions
+                           (binding,endpoint,p256dh,auth,vapid_key,owner,member_id,generation)
+                           VALUES (?,?,'test','test','test',?,?,'0')""",
+                        (str(target), f'https://fcm.googleapis.com/fcm/send/{target}', str(target), target),
+                    )
+            with patch.dict(self.app.config, ASSOCIATION_DB=path, PWA_ENABLED=True):
+                self.assertEqual(process_job(self.db, job, self.at, MagicMock()), 'sent')
+                with closing(sqlite3.connect(path)) as guild_db:
+                    self.assertEqual(guild_db.execute('SELECT COUNT(*) FROM guild_push_outbox').fetchone()[0], 0)
+                with patch.dict(self.app.config['MAIL_SETTINGS'], mode='smtp'):
+                    for attempts in (1, 2):
+                        self.assertEqual(process_job(self.db, dict(job, attempts=attempts), self.at, failed_transport), 'pending')
+                    self.db.execute(
+                        """UPDATE member_email SET verified=0, token_hash='fixture',expires_at=?
+                           WHERE member_id=?""", (self.at.timestamp() + 60, self.mid),
+                    )
+                    self.db.commit()
+                    verify = self.queue_job('verify', self.at, job['generation'])
+                    sender = MagicMock()
+                    self.assertEqual(process_job(self.db, dict(verify, attempts=1), self.at, sender), 'sent')
+                    self.assertIn('邮箱验证码', sender.call_args.args[0]['Subject'])
+            with closing(sqlite3.connect(path)) as guild_db:
+                self.assertEqual(guild_db.execute(
+                    """SELECT s.member_id,q.kind FROM guild_push_outbox q
+                       JOIN guild_push_subscriptions s ON s.id=q.subscription_id""",
+                ).fetchall(), [(self.mid, 'mail_test')])
+        self.assertEqual(failed_transport.call_count, 2)
 
     def test_morning_retries_after_fifteen_minutes_at_most_three_attempts(self):
         self.task(owner_id=self.mid);job=self.job('morning');morning=self.at.replace(hour=8)
