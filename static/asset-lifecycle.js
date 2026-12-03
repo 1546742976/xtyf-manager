@@ -6,7 +6,17 @@
   const campusName=id=>core.catalog.campuses.find(c=>c.id===id)?.name||'未知校区';
   const takeStatus=value=>({open:'盘点中 · 已冻结',closed:'已完成',cancelled:'已取消'}[value]||'状态待核对');
   const status=message=>$('asset-lifecycle-status').textContent=message;
-  async function show(value){mode=value;$('asset-lifecycle-title').textContent=value==='objects'?'使用对象与已装设备':'实物盘点';core.showDialog(dialog);await refresh();}
+  async function show(value){
+    mode=value;
+    $('asset-lifecycle-title').textContent=value==='objects'?'使用对象与已装设备':'实物盘点';
+    const favoriteLink=$('asset-offline-favorites');
+    if(favoriteLink){
+      favoriteLink.hidden=true;
+      if(value==='takes')window.XTYFPwaFavorites?.showLink(favoriteLink);
+    }
+    core.showDialog(dialog);
+    await refresh();
+  }
   async function openCount(id=null){
     const scanner=window.AssetScan?.dialog;
     if(scanner?.open){
@@ -34,10 +44,15 @@
     take=await api('units/stocktakes/'+id);
     const seen=take.units.filter(u=>u.seen_at).length;
     const area=$('asset-take-detail');area.className='asset-section';area.tabIndex=-1;
-    area.innerHTML=`<div class="asset-operation-summary"><h3>${esc(campusName(take.take.campus_id))} · 盘点 #${id}</h3><p>${takeStatus(take.take.status)} · ${take.take.scope==='warehouse'?'仓库在库':'全量在册'}</p><p>已核对 ${seen} / ${take.units.length} 件 · 待核实 ${take.units.length-seen} 件 · 范围外观察 ${take.unexpected.length} 次</p></div>`+
+    const title=campusName(take.take.campus_id)+' · 盘点 #'+id;
+    area.innerHTML=`<div class="asset-operation-summary"><h3>${esc(title)}</h3><p>${takeStatus(take.take.status)} · ${take.take.scope==='warehouse'?'仓库在库':'全量在册'}</p><p>已核对 ${seen} / ${take.units.length} 件 · 待核实 ${take.units.length-seen} 件 · 范围外观察 ${take.unexpected.length} 次</p><button type="button" class="btn" id="asset-save-stocktake" hidden>保存到离线收藏</button> <span id="asset-stocktake-saved" role="status"></span></div>`+
       (take.take.status==='open'?`<div class="asset-form-context"><strong>扫码核对本次盘点</strong><p>扫描设备标签后，在扫码页核对并登记到盘点 #${id}。本次扫码清单与借还选择分开保存；范围外实物会明确标为差异。</p><div class="asset-actions">${btn('take-start-scan','扫码盘点')}</div></div>`:'')+
       `<details><summary>查看盘点实物明细 · ${take.units.length} 件</summary>${take.units.length?take.units.map(u=>`<div class="asset-directory-row"><div><strong>U:${u.unit_id}${u.snapshot.serial?' · SN '+esc(u.snapshot.serial):''}</strong><p class="asset-unit-meta">${esc(u.snapshot.location||'未填写存放位置')}</p></div><span>${u.seen_at?'已核对':'待核实'}</span></div>`).join(''):'<p class="asset-muted">所选范围内没有在册设备。</p>'}</details>`+
       (take.take.status==='open'?`<div class="asset-actions asset-section">${btn('take-close','核对差异并完成盘点')}${btn('take-cancel','取消本次盘点')}</div><p class="asset-muted">完成或取消均会解冻。待核实设备不会自动记为遗失。</p>`:'');
+    window.XTYFPwaFavorites?.bindSave($('asset-save-stocktake'),$('asset-stocktake-saved'),{
+      kind:'stocktake',id,title,scope:take.take.scope,open:take.take.status==='open',
+      units:take.units.map(unit=>({id:unit.unit_id,seen:Boolean(unit.seen_at)})),
+    });
   }
   async function objectUnits(id){
     const result=[];let page=1,total;
@@ -90,7 +105,15 @@
   $('asset-lifecycle-close').onclick=()=>dialog.close();
   dialog.addEventListener('click',e=>{const b=e.target.closest('[data-life]');if(b)act(b.dataset.life,Number(b.dataset.id)).catch(e=>$('asset-lifecycle-status').textContent=e.message);});
   dialog.addEventListener('asset-dialog-resumed',refresh);
-  const syncCatalog=()=>{$('asset-objects').hidden=!core.catalog.can_manage;$('asset-takes').hidden=!core.catalog.can_manage;if(dialog.open)refresh();};
+  let requestedTake=window.location?.search?Number(new URLSearchParams(window.location.search).get('stocktake')):0;
+  const syncCatalog=()=>{
+    const {can_manage:canManage}=core.catalog;
+    $('asset-objects').hidden=!canManage;$('asset-takes').hidden=!canManage;
+    if(canManage&&Number.isSafeInteger(requestedTake)&&requestedTake>0){
+      const id=requestedTake;requestedTake=0;
+      void openCount(id).catch(e=>status(e.message));
+    }else if(dialog.open)refresh();
+  };
   document.addEventListener('assets-loaded',syncCatalog);
   if(core.catalog)syncCatalog();
   window.AssetLifecycle={openCount};

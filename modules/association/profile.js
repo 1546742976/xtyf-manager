@@ -190,6 +190,11 @@ function mountProfile(page, signal) {
         settings.scrollIntoView();
       }
     }
+    if (new URLSearchParams(location.search).get('view') === 'tasks') {
+      const heading = page.querySelector('#guild-profile-tasks');
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView({block: 'start'});
+    }
     if (page.isConnected) startGuildMusic();
   }).catch(failed);
 }

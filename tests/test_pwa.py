@@ -20,7 +20,7 @@ from requests import Response
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from test_tasks import app_module
-from modules.pwa import PUBLIC_FILES, MAX_CACHE_BYTES, build_config
+from modules.pwa import PUBLIC_FILES, MAX_CACHE_BYTES, WORKER_SCRIPTS, build_config
 from deploy import package_release
 from modules.association import manager_bridge, web_push
 
@@ -89,14 +89,54 @@ class TestPWA(unittest.TestCase):
         self.assertIn(client.get('/tasks').status_code, (302, 401))
         self.assertEqual(client.get('/api/data').status_code, 401)
 
+    def test_workflow_shortcuts_and_share_target(self):
+        client = app_module.app.test_client()
+        manifest = client.get('/manifest.webmanifest').get_json()
+        self.assertIn({'name': '扫一扫', 'url': '/assets?scan=1'}, manifest['shortcuts'])
+        self.assertIn({'name': '我的委托', 'url': '/association/profile.html?view=tasks'}, manifest['shortcuts'])
+        self.assertEqual(manifest['share_target']['action'], '/pwa/share')
+        self.assertEqual(manifest['share_target']['params']['files'][0]['name'], 'images')
+        response = client.post('/pwa/share', data={'images': (io.BytesIO(b'never saved'), 'picture.png')})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers['Location'], '/association/?shared-picture=unavailable')
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertNotIn('Set-Cookie', response.headers)
+        for path in ('/assets?scan=1', '/assets?scan=receive', '/assets?stocktake=5',
+                     '/association/profile.html?view=tasks', '/association/?view=deliveries',
+                     '/association/?shared-picture=unavailable'):
+            self.assertEqual(app_module.task_login_destination(path), path)
+        self.assertEqual(app_module.task_login_destination('/assets?scan=1&next=https://example.test'), '/')
+        self.assertEqual(app_module.task_login_destination('/association/?shared-picture=https://example.test'), '/')
+
+    def test_device_account_metadata_tracks_the_live_session(self):
+        client = app_module.app.test_client()
+        self.assertEqual(client.get('/pwa/device-account').get_json(), {'owner': None, 'assets': False})
+        response = client.post('/login', json={'username': 'admin', 'password': 'ci-test-password-only'})
+        self.assertEqual(response.status_code, 200)
+        response = client.get('/pwa/device-account')
+        owner = response.get_json()['owner']
+        self.assertRegex(owner, '^[a-f0-9]{64}$')
+        self.assertTrue(response.get_json()['assets'])
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        for path in ('/tasks', '/association/', '/association/profile.html'):
+            shell = client.get(path)
+            self.assertIn(f'name="xtyf-pwa-owner" content="{owner}"', shell.text)
+            self.assertEqual(shell.headers['Cache-Control'], 'no-store')
+        self.assertIsNone(app_module.app.test_client().get('/pwa/device-account').get_json()['owner'])
+        csrf = response.headers['X-CSRF-Token']
+        self.assertEqual(client.post('/logout', headers={'X-CSRF-Token': csrf}).status_code, 302)
+        self.assertIsNone(client.get('/pwa/device-account').get_json()['owner'])
+
     def test_allowlist_is_bounded_and_changes_in_assets_or_worker_change_version(self):
         config, _ = build_config(ROOT)
         self.assertLessEqual(sum(item['size'] for item in config['resources'].values()), MAX_CACHE_BYTES)
         self.assertEqual(set(config['resources']), {'/static/' + name for name in PUBLIC_FILES})
-        self.assertNotIn('/static/asset-camera.js', config['resources'])
+        self.assertIn('/static/asset-camera.js', config['resources'])
+        self.assertIn('/static/vendor/asset-tools/zxing.js', config['resources'])
+        self.assertNotIn('/static/assets.js', config['resources'])
         with tempfile.TemporaryDirectory() as directory:
             temporary = Path(directory)
-            for name in (*PUBLIC_FILES, 'pwa/sw.js'):
+            for name in set(PUBLIC_FILES) | set(WORKER_SCRIPTS):
                 target = temporary / 'static' / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / 'static' / name, target)

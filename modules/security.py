@@ -238,6 +238,9 @@ def init_security(app):
 
     @app.before_request
     def protect_request():
+        if request.endpoint == 'pwa.share' and request.method == 'POST':
+            # The server fallback is a fixed redirect. Never parse or retain photos here.
+            return None
         # Bound asset writes before the shared audit logger parses their JSON.
         # Support Flask 3.0 too (per-request max_content_length became writable in 3.1).
         if request.path.startswith('/api/assets/') and request.method not in SAFE_METHODS:
@@ -279,7 +282,7 @@ def init_security(app):
         if user and user["must_change_password"] and request.endpoint not in {
             "static", "web_vendor", "favicon", "account", "api_password", "logout", "security.get_csrf",
             "client_api.bootstrap", "client_api.logout",
-            "client_updates.updates", "client_updates.bundle_download",
+            "client_updates.updates", "client_updates.bundle_download", "pwa.device_account",
         }:
             if native_client or "/api/" in request.path:
                 return _error("请先在账户设置中修改初始密码", "password_change_required")
@@ -287,6 +290,8 @@ def init_security(app):
 
     @app.after_request
     def finish_request(response):
+        if request.endpoint == 'pwa.share' and request.method == 'POST':
+            return response
         if request.endpoint == "association.asset":
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             if response.status_code >= 400:

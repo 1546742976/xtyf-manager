@@ -1,10 +1,13 @@
 """Public install metadata; no business pages or account state belong here."""
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 
-from flask import Blueprint, Response, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, redirect, request, session
+
+from common import current_user
 
 bp = Blueprint('pwa', __name__)
 PUBLIC_ENDPOINTS = frozenset({'pwa.manifest', 'pwa.worker'})
@@ -18,7 +21,16 @@ PUBLIC_FILES = {
     'pwa/apple-touch-icon.png': 'image/png',
     'pwa.js': 'text/javascript',
     'pwa.css': 'text/css',
+    'pwa/local-store.js': 'text/javascript',
+    'pwa/favorites.js': 'text/javascript',
+    'pwa/offline-workspace.js': 'text/javascript',
+    'pwa/offline-workspace.css': 'text/css',
+    'assets.css': 'text/css',
+    'asset-camera.js': 'text/javascript',
+    'asset-zxing-worker.js': 'text/javascript',
+    'vendor/asset-tools/zxing.js': 'text/javascript',
 }
+WORKER_SCRIPTS = ('pwa/local-store.js', 'pwa/share-worker.js', 'pwa/sw.js')
 MAX_FILE_BYTES = 512 * 1024
 MAX_CACHE_BYTES = 2 * 1024 * 1024
 RETIRE_WORKER = """'use strict';
@@ -46,7 +58,7 @@ def build_config(root):
         }
     if sum(item['size'] for item in resources.values()) > MAX_CACHE_BYTES:
         raise RuntimeError('PWA resources exceed total cache limit')
-    source = (root / 'static' / 'pwa' / 'sw.js').read_text(encoding='utf-8')
+    source = '\n'.join((root / 'static' / name).read_text(encoding='utf-8') for name in WORKER_SCRIPTS)
     version = hashlib.sha256((source + json.dumps(resources, sort_keys=True)).encode()).hexdigest()[:24]
     return {'version': version, 'resources': resources}, source
 
@@ -67,8 +79,49 @@ def init_pwa(app):
         return None
 
     app.register_blueprint(bp)
-    app.context_processor(lambda: {'pwa_version': app.extensions['pwa']['version'],
-                                  'pwa_enabled': app.config['PWA_ENABLED']})
+    app.context_processor(lambda: {
+        'pwa_version': app.extensions['pwa']['version'],
+        'pwa_enabled': app.config['PWA_ENABLED'],
+        'pwa_local_owner': local_owner,
+    })
+
+
+def local_account():
+    user = current_user()
+    assets = bool(user and not user['must_change_password'])
+    if assets:
+        identity = f"member:{user['id']}:{user['session_version']}"
+    elif token := session.get('guild_token'):
+        from modules.association.manager_bridge import has_valid_local_session
+        if not has_valid_local_session():
+            return {'owner': None, 'assets': False}
+        identity = f'guild-session:{token}'
+    else:
+        return {'owner': None, 'assets': False}
+    secret = current_app.secret_key
+    if isinstance(secret, str):
+        secret = secret.encode()
+    owner = hmac.digest(secret, ('pwa-local:' + identity).encode(), 'sha256').hex()
+    return {'owner': owner, 'assets': assets}
+
+
+def local_owner():
+    return local_account()['owner']
+
+
+@bp.get('/pwa/device-account')
+def device_account():
+    account = local_account() if current_app.config['PWA_ENABLED'] else {'owner': None, 'assets': False}
+    return jsonify(account)
+
+
+@bp.post('/pwa/share')
+def share():
+    # A supporting installed app handles the incoming photo in its worker.
+    # With no worker, discard the request body and offer the normal file picker.
+    response = redirect('/association/?shared-picture=unavailable', code=303)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @bp.get('/manifest.webmanifest')
@@ -79,7 +132,16 @@ def manifest():
         'lang': 'zh-CN', 'start_url': '/', 'scope': '/', 'display': 'standalone',
         'background_color': '#f5f5f7', 'theme_color': '#f5f5f7',
         'description': '巡天御风团队管理工作台；业务操作需联网。',
-        'shortcuts': [{'name': '冒险家酒馆', 'url': '/association/'}],
+        'shortcuts': [
+            {'name': '冒险家酒馆', 'url': '/association/'},
+            {'name': '扫一扫', 'url': '/assets?scan=1'},
+            {'name': '我的委托', 'url': '/association/profile.html?view=tasks'},
+            {'name': '离线收藏', 'url': '/static/pwa/offline.html#favorites'},
+        ],
+        'share_target': {
+            'action': '/pwa/share', 'method': 'POST', 'enctype': 'multipart/form-data',
+            'params': {'files': [{'name': 'images', 'accept': ['image/jpeg', 'image/png', 'image/webp']}]},
+        },
         'icons': [
             {'src': f'/static/pwa/icon-{size}.png?v={version}', 'sizes': f'{size}x{size}',
              'type': 'image/png', 'purpose': 'any'} for size in (192, 512)

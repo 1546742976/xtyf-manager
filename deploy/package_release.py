@@ -20,6 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PWA_REQUIRED_FILES = (
     'modules/pwa.py', 'templates/_pwa_head.html', 'templates/_pwa_install.html',
     'static/pwa.js', 'static/pwa.css', 'static/pwa/sw.js', 'static/pwa/offline.html',
+    'static/pwa/local-store.js', 'static/pwa/favorites.js', 'static/pwa-drafts.js',
+    'static/pwa/share.js', 'static/pwa/share-worker.js',
+    'static/pwa/offline-workspace.js', 'static/pwa/offline-workspace.css',
+    'static/assets.css', 'static/asset-camera.js', 'static/asset-zxing-worker.js', 'static/vendor/asset-tools/zxing.js',
     'static/pwa/icon-192.png', 'static/pwa/icon-512.png',
     'static/pwa/maskable-512.png', 'static/pwa/apple-touch-icon.png',
 )

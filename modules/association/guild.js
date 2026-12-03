@@ -318,7 +318,10 @@ document.addEventListener('click', async event => {
     event.preventDefault();
     unlockSound();
     await closeDoorsBeforeLeaving();
-    try { await guildRequest('logout', {}); } catch {}
+    try {
+      await guildRequest('logout', {});
+      await window.XTYFPwaLocal?.signOut();
+    } catch {}
     stopGuildSounds();
     location.assign('/login?portal=association');
     return;

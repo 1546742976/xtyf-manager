@@ -207,7 +207,7 @@ function bindTaskActions(task, generation, navigation = {}) {
   // document-wide query binds the first table row instead of the modal button.
   const modal = document.getElementById("modal") || document;
   modal.querySelector("[data-close]")?.addEventListener("click", hideModal);
-  bindTaskProgress(task, generation, navigation);
+  const closeProgressDraft = bindTaskProgress(task, generation, navigation);
   modal.querySelector("[data-delete-task]")?.addEventListener("click", async (event) => {
     if (!confirm("确定删除该任务？存在后续任务或依赖引用时将无法删除。")) return;
     const button = event.currentTarget,
@@ -267,18 +267,21 @@ function bindTaskActions(task, generation, navigation = {}) {
       alert(result?.error || "删除失败");
     }
   });
+  return closeProgressDraft;
 }
 async function openTaskModal(id, navigation = {}) {
   const task = state.tasks.find((item) => Number(item.id) === Number(id));
   if (!task) return;
   const generation = ++taskModalGeneration;
-  if (showModal(taskModalShell(task, navigation), `任务：${task.title}`, {afterClose: navigation.returnToList, returnFocus: navigation.returnFocus}) === false) return;
+  let closeProgressDraft;
+  const lifecycle = {afterClose: navigation.returnToList, returnFocus: navigation.returnFocus, onClose: () => closeProgressDraft?.()};
+  if (showModal(taskModalShell(task, navigation), `任务：${task.title}`, lifecycle) === false) return;
   const modal = document.getElementById("modal");
   modal.classList.remove("task-preview");
   modal.dataset.taskId = String(task.id);
   modal.dataset.generation = String(generation);
   bindTaskForm(task, generation, navigation);
-  bindTaskActions(task, generation, navigation);
+  closeProgressDraft = bindTaskActions(task, generation, navigation);
   bindTaskBlocker(task, generation, navigation);
   document.dispatchEvent(new CustomEvent('task:rendered', {detail: {task, host: modal}}));
   await Promise.all([loadTaskProgress(task, generation), loadAttachments(task, generation), loadRevisions(task, generation), loadLogs(task, generation), loadTaskBlockers(task, generation)]);

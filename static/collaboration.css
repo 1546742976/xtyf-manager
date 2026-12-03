@@ -37,6 +37,9 @@ body.modal-open{overflow:hidden}.modal{max-width:880px}.task-settings{margin-top
 .progress-edit-row input[type="number"] { min-width: 0; }
 .progress-submit { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .progress-submit .form-message { margin: 0; }
+.progress-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); }
+.progress-draft[hidden] { display: none; }
+.progress-draft small { overflow-wrap: anywhere; }
 .progress-timeline { display: grid; gap: 10px; margin-top: 10px; max-height: 420px; overflow: auto; }
 .progress-entry { border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
 .progress-entry-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const {spawn} = require('node:child_process');
 const {chromium} = require('playwright');
 const {recordFailure} = require('./diagnostics.cjs');
+const checkTaskProgressDraft = require('./pwa_draft_checks.cjs');
 const root = path.resolve(__dirname,'../..'), output = path.join(root,'.build-tools/pwa-check');
 fs.mkdirSync(output,{recursive:true});
 const profile = fs.mkdtempSync(path.join(os.tmpdir(),'xtyf-pwa-profile-'));
@@ -66,9 +67,75 @@ async function cacheSnapshot(target) {
   assert.equal((await page.evaluate(async()=>{const r=await navigator.serviceWorker.getRegistration();return r.scope;})),base+'/');
   passed.push('manifest, real icons, secure loopback and root service-worker registration');
 
-  phase='persistent login and shared account theme';
+  phase='share target adds an image to a selected delivery draft only';
+  const shareTarget=manifest.data.share_target;
+  assert.deepEqual([shareTarget.action,shareTarget.method,shareTarget.enctype,shareTarget.params.files[0].name],
+   ['/pwa/share','POST','multipart/form-data','images']);
+  const shareFixture=await page.evaluate(async()=>{
+   const title='PWA share delivery fixture';
+   const token=(await (await fetch('/api/csrf')).json()).csrf_token;
+   async function post(url,data){
+    const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':token},body:JSON.stringify(data)});
+    if(!response.ok)throw new Error(`Share fixture failed with ${response.status}`);
+    return response.json();
+   }
+   const quest=await post('/api/guild-hub/quests',{name:title,detail:'Delivery with a shared photo',mark:'视',coins:1,capacity:3});
+   await post('/association/api/action',{id:quest.id,action:'take'});
+   return {id:quest.id,title};
+  });
+  const sharedPng='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j+6kAAAAASUVORK5CYII=';
+  await page.goto(base+'/association/');
+  await page.locator('#hall').waitFor();await controlled(page);
+  await page.evaluate(async()=>{await XTYFPwaLocal.owner();});
+  const shareNavigation=page.waitForEvent('domcontentloaded');
+  await page.evaluate(({action,fixture})=>{
+   const form=document.createElement('form');form.method='post';form.action=action;form.enctype='multipart/form-data';
+   const input=document.createElement('input');input.type='file';input.name='images';
+   const files=new DataTransfer(), bytes=Uint8Array.from(atob(fixture),letter=>letter.charCodeAt(0));
+   files.items.add(new File([bytes],'pwa-shared.png',{type:'image/png'}));input.files=files.files;
+   form.append(input);document.body.append(form);form.requestSubmit();
+  },{action:shareTarget.action,fixture:sharedPng});
+  await shareNavigation;
+  await page.locator('#entries [role=status]').filter({hasText:'pwa-shared.png'}).waitFor();
+  await page.locator('#entries .title-plank').filter({hasText:shareFixture.title}).click();
+  const sharedSummary=page.locator('#delivery [data-pwa-draft-files]').filter({hasText:'pwa-shared.png'});
+  await sharedSummary.waitFor();
+  await until(()=>page.evaluate(async()=>!(await XTYFPwaLocal.list('tavern-incoming-shares')).length),'share moved to quest draft');
+  await page.locator('#delivery [name=note]').fill('PWA 合成交付草稿');
+  await page.evaluate(async()=>{await XTYFDrafts.flush();});
+  await page.reload();await page.locator('#turn-in').click();
+  await page.locator('#entries .title-plank').filter({hasText:shareFixture.title}).click();await sharedSummary.waitFor();
+  assert.equal(await page.locator('#delivery [name=note]').inputValue(),'PWA 合成交付草稿');
+  const shareQuest=await page.evaluate(async id=>{
+   const response=await fetch('/association/api/quests');
+   return (await response.json()).quests.find(quest=>quest.id===id).status;
+  },shareFixture.id);
+  assert.equal(shareQuest,'taken','adding the shared image never submits the quest');
+  const noWorkerShare=await context.request.post(base+shareTarget.action,{maxRedirects:0,multipart:{images:{
+   name:'pwa-fallback.png',mimeType:'image/png',buffer:Buffer.from(sharedPng,'base64'),
+  }}});
+  assert.equal(noWorkerShare.status(),303);
+  assert.match(noWorkerShare.headers().location,/shared-picture=unavailable$/);
+  passed.push('browser multipart navigation adds a shared picture to the selected local quest draft without submitting it');
+
+  phase='persistent profile restarts offline with its drafts';
   const cookies=await context.cookies();assert.ok(cookies.some(c=>c.name==='session'&&c.httpOnly&&c.expires>Date.now()/1000+86400));
-  await context.close();context=await open();page=context.pages()[0]||await context.newPage();await page.goto(base+'/tasks');await controlled(page);
+  await context.close();
+  context=await open();
+  page=context.pages()[0]||await context.newPage();
+  page.on('pageerror',e=>errors.push(e.message));
+  await context.setOffline(true);
+  try {
+   await page.goto(base+'/');
+   await page.getByRole('heading',{name:'离线工作台',exact:true}).waitFor();
+   await page.locator('#pwa-offline-draft-list').getByText('PWA 合成交付草稿',{exact:true}).waitFor();
+  } finally {
+   await context.setOffline(false);
+  }
+  passed.push('closing the browser and reopening its profile offline restores the workbench and a saved delivery draft');
+
+  phase='persistent login and shared account theme';
+  await page.goto(base+'/tasks');await controlled(page);
   assert.equal(new URL(page.url()).pathname,'/tasks');
   browser=await chromium.launch(launch);other=await browser.newContext();const second=await other.newPage();await login(second,base);
   await page.goto(base+'/account');assert.equal((await api(page,'/api/account/preferences',{theme:'dark'})).ok,true);
@@ -144,6 +211,10 @@ async function cacheSnapshot(target) {
   await page.emulateMedia({reducedMotion:null});
   await page.setViewportSize({width:375,height:812});
 
+  phase='task progress draft survives offline submission and page reload';
+  await checkTaskProgressDraft({page, context, base, taskId: fixture.task_id});
+  passed.push('offline task progress and photos survive a failed write and reload, then clear after a confirmed submission');
+
   phase='camera denial and file controls under the worker';
   await page.goto(base+'/assets');await page.locator('#asset-content[aria-busy=false]').waitFor();
   await page.locator('#asset-scan-general').click();await page.locator('[data-scan-input=camera]').click();
@@ -199,17 +270,27 @@ async function cacheSnapshot(target) {
   await page.goto(base+'/tasks');
   const before=await cacheSnapshot(page);const owned=Object.keys(before).filter(name=>name.startsWith('xtyf-pwa-public-'));
   assert.equal(owned.length,1);assert.ok(before[owned[0]].length>=2);
+  const scannerFiles = new Set(['/static/assets.css','/static/asset-camera.js','/static/asset-zxing-worker.js',
+   '/static/vendor/asset-tools/zxing.js']);
   for(const rows of Object.values(before))for(const row of rows){
-   assert.match(new URL(row.url).pathname,/^\/static\/(pwa\/|pwa\.(js|css)$)/);
+   const cachedPath = new URL(row.url).pathname;
+   assert.ok(/^\/static\/(pwa\/|pwa\.(js|css)$)/.test(cachedPath)||scannerFiles.has(cachedPath),cachedPath);
    assert.ok(row.size<=512*1024);
   }
   await context.setOffline(true);
   const apiOffline=await page.evaluate(async()=>{try{await fetch('/api/data');return false;}catch(_){return true;}});assert.equal(apiOffline,true);
-  await page.goto(base+'/tasks');assert.match(await page.locator('h1').textContent(),/当前离线/);
+  await page.goto(base+'/tasks');assert.match(await page.locator('h1').textContent(),/离线工作台/);
   assert.equal(await page.locator('.task,[data-task-id]').count(),0);
   assert.equal(await page.evaluate(()=>document.documentElement.textContent.includes('PWA-PRIVATE-TASK-SENTINEL')),false);
   await page.screenshot({path:path.join(output,'offline.png'),fullPage:true});
-  await context.setOffline(false);await page.locator('a').click();await page.locator('.workspace-sidebar').waitFor();
+  await context.setOffline(false);await page.locator('#pwa-offline-retry').click();await page.locator('.workspace-sidebar').waitFor();
+  await require('./pwa_asset_scan_checks.cjs')({page,context,base,api,unit:fixture.units[0]});
+  passed.push('offline intake and stocktake scans survive a reload and are matched before submission');
+  await require('./pwa_favorites_checks.cjs')({page,context,base,api,unit:fixture.units[0]});
+  passed.push('selected quest and inventory snapshots can be opened and removed offline');
+  phase='cold offline start opens a usable workbench';
+  await require('./pwa_offline_workspace_checks.cjs')({page,context,base,api,unit:fixture.units[0],taskId:fixture.task_id});
+  passed.push('a fresh offline window opens drafts and scans a real QR image; saved labels return to live review');
   await page.evaluate(async()=>{for(const name of await caches.keys())await caches.delete(name);});
   await page.reload();assert.equal(new URL(page.url()).pathname,'/tasks');
   passed.push('only bounded public resources cached; offline APIs fail; navigation gets data-free notice; online retry and cache deletion preserve session');
@@ -230,15 +311,70 @@ async function cacheSnapshot(target) {
   },release.version),'new cache activation');
   passed.push('new worker waits with draft intact; closing all windows activates new content version and removes old owned cache');
 
+  phase='explicit update reloads only the requesting window';
+  const watching = await context.newPage();
+  await watching.goto(base+'/account');await controlled(watching);
+  await watching.locator('#account-profile-form [name=username]').fill('work-in-second-window');
+  await page.goto(base+'/account?from=pwa#profile');
+  await page.locator('#account-profile-form [name=username]').fill('work-in-first-window');
+  assert.equal((await api(page,'/__pwa_fixture__/release',{})).ok,true);
+  await page.evaluate(async()=>{await (await navigator.serviceWorker.getRegistration()).update();});
+  const update = page.locator('.pwa-update-action');
+  await update.waitFor();
+  const guildUpdate = await context.newPage();
+  await guildUpdate.emulateMedia({reducedMotion:'reduce'});
+  await guildUpdate.goto(base+'/association/');
+  await guildUpdate.locator('.pwa-update-action').waitFor();
+  await guildUpdate.evaluate(()=>{window.pwaUpdateNotice=document.querySelector('.pwa-update-notice');});
+  await guildUpdate.locator('a[data-scene-spot="profile"]').click();
+  await guildUpdate.waitForURL(base+'/association/profile.html');
+  assert.equal(await guildUpdate.evaluate(()=>window.pwaUpdateNotice===document.querySelector('.pwa-update-notice')),true);
+  await guildUpdate.close();
+  page.once('dialog',dialog=>dialog.dismiss());
+  await update.click();
+  assert.equal(await page.locator('#account-profile-form [name=username]').inputValue(),'work-in-first-window');
+  assert.equal(await page.evaluate(async()=>Boolean((await navigator.serviceWorker.getRegistration()).waiting)),true);
+  await page.evaluate(()=>{
+   document.getElementById('account-profile-form').reset();
+   window.XTYFDrafts={flush:async()=>{
+    sessionStorage.setItem('pwa-test-draft-flushed','yes');
+    if(!sessionStorage.getItem('pwa-test-allow-update')) throw new Error('synthetic draft write failure');
+   }};
+  });
+  await update.click();
+  await page.locator('.pwa-update-notice [role=status]').filter({hasText:'本机草稿暂未保存'}).waitFor();
+  assert.equal(await page.evaluate(async()=>Boolean((await navigator.serviceWorker.getRegistration()).waiting)),true);
+  await page.evaluate(()=>sessionStorage.setItem('pwa-test-allow-update','yes'));
+  const reloaded=page.waitForEvent('domcontentloaded');
+  await update.click();await reloaded;
+  assert.equal(page.url(),base+'/account?from=pwa#profile');
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('pwa-test-draft-flushed')),'yes');
+  await watching.locator('.pwa-update-action').waitFor();
+  assert.equal(await watching.locator('#account-profile-form [name=username]').inputValue(),'work-in-second-window');
+  await watching.close();
+  passed.push('one-click update honors edits and draft write failures, reloads the same URL, and preserves the other window');
+
   phase='logout and account switch';
+  const stale = await context.newPage();
+  await stale.goto(base+'/association/profile.html?view=tasks');
+  await stale.locator('#guild-profile-tasks:focus').waitFor();
+  await stale.evaluate(async()=>{
+   await XTYFPwaLocal.put('fixture','cross-tab',{revision:1});
+   await XTYFPwaLocal.put('fixture','cross-tab',{revision:2});
+   if(await XTYFPwaLocal.removeIf('fixture','cross-tab',1))throw new Error('Tracked newer draft was removed');
+  });
   await page.locator('form[action="/logout"] button').click();await page.waitForURL(/\/login/);
+  assert.equal(await stale.evaluate(()=>XTYFPwaLocal.owner()),null);
+  assert.equal(await stale.evaluate(()=>XTYFPwaLocal.get('fixture','cross-tab')),null);
   assert.equal(await page.evaluate(async url=>(await fetch(url)).status,attachmentURL),401);
   await page.goto(base+'/tasks');await page.waitForURL(/\/login/);
   await login(page,base,'pwa_member_b','pwa-member-initial','/account');
   assert.equal((await api(page,'/api/password',{old:'pwa-member-initial',new:'pwa-member-password'})).ok,true);
   await page.goto(base+'/account');assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+  assert.equal(await page.evaluate(()=>XTYFPwaLocal.get('fixture','cross-tab')),null);
+  await stale.close();
   for(const rows of Object.values(await cacheSnapshot(page)))for(const row of rows)assert.ok(new URL(row.url).pathname.startsWith('/static/'));
-  passed.push('logout denies protected pages; another account has its own server theme and no private cache');
+  passed.push('my commissions shortcut lands on its heading; logout clears device records for stale tabs and the next account');
 
   phase='worker retirement leaves unrelated storage and cookies intact';
   await page.evaluate(async()=>{await caches.open('unrelated-test-cache');localStorage.setItem('pwa-test-preserved','yes');});
@@ -257,6 +393,7 @@ async function cacheSnapshot(target) {
   fs.writeFileSync(path.join(output,'result.json'),JSON.stringify({ok:true,passed,realDevices:false,production:false,actualInstallation:false},null,2));
   console.log('PWA_OK '+JSON.stringify({passed,realDevices:false,production:false,actualInstallation:false}));
  }catch(error){
+  console.error('PWA failed during '+phase, error);
   await recordFailure(error,{output,page,engine:'Chromium',phase,passed,pageErrors:errors});console.error(log.slice(-3500));process.exitCode=1;
  }finally{
   if(other)await other.close();if(browser)await browser.close();if(context)await context.close();server.kill();fs.rmSync(profile,{recursive:true,force:true});

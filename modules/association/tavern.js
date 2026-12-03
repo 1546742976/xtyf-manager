@@ -28,12 +28,14 @@ function mountHall(page, signal) {
   const board = page.querySelector('#board');
   const showInstall = window.XTYFPWA?.mountGuildInstallHint(board.querySelector('[data-guild-install]'), signal);
   let boardLift = null;
+  let boardCommand = 0;
   const entries = page.querySelector('#entries');
   const boardTitle = page.querySelector('#board-title');
   const speech = page.querySelector('#speech');
   const conversation = page.querySelector('.conversation');
   const take = page.querySelector('#take');
   const turnIn = page.querySelector('#turn-in');
+  const sharedPicture = integratedGuild ? window.XTYFPwaShare : null;
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const greeting = '冒险家，今天是来领份差事，还是来交差？';
   const finished = '今天的差事都办妥了。';
@@ -86,15 +88,19 @@ function mountHall(page, signal) {
   const sendDelivery = page.querySelector('#send-delivery');
   const contractClose = page.querySelector('#contract-close');
   const contractReviewNote = page.querySelector('#contract-review-note');
+  const acceptsPicture = file => ['image/jpeg','image/png','image/webp'].includes(file.type);
+  const pictureLimit = 5 * 1024 * 1024;
+  let deliveryDraft;
   delivery.addEventListener('submit', async event => {
     event.preventDefault();
     if (delivery.inert || delivery.hidden || currentRole === 'reader') return;
     const quest = inspectedQuest;
+    const draft = deliveryDraft;
     const {picture, note} = delivery.elements;
     const message = contractStatus;
-    const file = picture.files[0];
+    const file = draft ? draft.files()[0] : picture.files[0];
     if (!note.value.trim()) { message.textContent = '请填写完成备注'; note.focus(); return; }
-    if (!file || !['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+    if (!file || !acceptsPicture(file) || file.size > pictureLimit) {
       message.textContent = '请选择 5 MB 以内的 JPG、PNG 或 WebP 图片';
       return;
     }
@@ -102,6 +108,7 @@ function mountHall(page, signal) {
     contractClose.hidden = true;
     message.textContent = '正在提交…';
     try {
+      const revisions = await draft?.submitted();
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
@@ -118,6 +125,7 @@ function mountHall(page, signal) {
       }
       progress[quest.id] = offline ? 'done' : 'submitted';
       if (offline) saveProgress();
+      await draft?.removeSubmitted(revisions).catch(() => {});
     } catch (problem) {
       message.textContent = problem.message || '提交失败，请重试';
       delivery.inert = sendDelivery.disabled = contractBusy = false;
@@ -151,9 +159,14 @@ function mountHall(page, signal) {
   function inspectContract(quest, delivering) {
     inspectedQuest = quest;
     contract.classList.toggle('hand-in', delivering);
+    deliveryDraft?.destroy();
     delivery.reset();
     delivery.hidden = sendDelivery.hidden = !delivering || currentRole === 'reader';
     delivery.inert = sendDelivery.disabled = false;
+    deliveryDraft = delivery.hidden ? null : window.XTYFDrafts?.bind(delivery, {
+      collection: 'tavern-delivery', key: String(quest.id), fields: ['note'], fileField: 'picture',
+      maxFiles: 1, maxBytes: pictureLimit, accepts: acceptsPicture, title: quest.name,
+    });
     contract.classList.remove('folding','sealed','departing');
     contract.querySelector('.signature').hidden = true;
     contractStatus.classList.remove('visually-hidden');
@@ -161,6 +174,11 @@ function mountHall(page, signal) {
     page.querySelector('#contract-title').textContent = quest.name;
     page.querySelector('#contract-detail').textContent = quest.detail;
     page.querySelector('#contract-reward').textContent = `委托报酬 · ${quest.coins} 铜币`;
+    window.XTYFPwaFavorites?.bindSave(
+      page.querySelector('#contract-save-offline'),
+      page.querySelector('#contract-offline-status'),
+      {kind: 'quest', id: quest.id, title: quest.name, detail: quest.detail}
+    );
     if (delivering && quest.review_status === 'rejected' && quest.review_note) {
       contractReviewNote.textContent = `上次交付未通过审核：${quest.review_note}（请修改后重新提交）`;
       contractReviewNote.hidden = false;
@@ -185,6 +203,17 @@ function mountHall(page, signal) {
     contract.querySelector('.scroll-writing').scrollTop = 0;
   }
 
+  async function attachSharedPicture(quest, file) {
+    if (!signedIn || currentRole === 'reader' || progress[quest.id] !== 'taken' || contractBusy) return false;
+    if (!contract.open || inspectedQuest.id !== quest.id || delivery.hidden) inspectContract(quest, true);
+    const draft = deliveryDraft;
+    if (!draft) return false;
+    await draft.ready;
+    if (deliveryDraft !== draft || !contract.open) return false;
+    if (draft.files().length && !window.confirm('用分享进来的图片替换草稿中的图片？')) return false;
+    return draft.attachFiles([file]);
+  }
+
   function bindBackdropDismiss(dialog, canClose, onClose) {
     let pointerDownOutside = false;
     const isOutside = event => {
@@ -207,6 +236,12 @@ function mountHall(page, signal) {
   });
   bindBackdropDismiss(contract, () => !contractBusy, () => contract.close());
   contract.addEventListener('cancel', event => { if (contractBusy) event.preventDefault(); });
+  contract.addEventListener('close', () => {
+    if (contract.open) return;
+    deliveryDraft?.destroy();
+    deliveryDraft = null;
+  });
+  signal?.addEventListener('abort', () => deliveryDraft?.destroy(), {once: true});
   function drawSignature(nickname) {
     const signature = contract.querySelector('.signature');
     let hash = 2166136261;
@@ -271,18 +306,21 @@ function mountHall(page, signal) {
   }
 
   async function openBoard(delivering) {
+    const opening = ++boardCommand;
     if (!offline) {
       try {
         const result = await guildRequest('quests');
-        if (!signedIn || signal.aborted) return;
+        if (!signedIn || signal.aborted || opening !== boardCommand) return;
         currentRole = result.role;
         quests = result.quests;
         progress = Object.fromEntries(quests.map(q => [q.id, q.status]));
       } catch (problem) {
-        reportProblem(problem);
+        if (opening === boardCommand) reportProblem(problem);
         return;
       }
     }
+    let incoming = delivering && sharedPicture ? await sharedPicture.pending() : null;
+    if (!page.isConnected || !signedIn || opening !== boardCommand) return;
     boardTitle.textContent = delivering ? '交付任务' : '领取任务';
     entries.replaceChildren();
     const available = delivering
@@ -291,6 +329,32 @@ function mountHall(page, signal) {
           ...quests.filter(quest => !progress[quest.id] && remainingSlots(quest) > 0),
           ...quests.filter(quest => !progress[quest.id] && remainingSlots(quest) === 0),
         ];
+    let sharingBusy = false;
+    const shareNotice = document.createElement('section');
+    shareNotice.className = 'empty';
+    const shareStatus = document.createElement('p');
+    shareStatus.setAttribute('role', 'status');
+    async function removeIncoming() {
+      await sharedPicture.remove(incoming);
+      incoming = null;
+      shareNotice.remove();
+    }
+    if (incoming) {
+      const instruction = currentRole === 'reader' ? '只读账号可移除图片。' : '选择委托，将图片添加到交付草稿。';
+      shareStatus.textContent = `已收到「${incoming.file.name}」。${instruction}`;
+      const discard = document.createElement('button');
+      discard.type = 'button';
+      discard.textContent = '移除分享图片';
+      discard.addEventListener('click', async () => {
+        if (sharingBusy) return;
+        sharingBusy = discard.disabled = true;
+        try { await removeIncoming(); }
+        catch { shareStatus.textContent = '暂时无法移除分享图片，请重试。'; }
+        finally { sharingBusy = discard.disabled = false; }
+      });
+      shareNotice.append(shareStatus, discard);
+      entries.append(shareNotice);
+    }
     for (const quest of available) {
       const plank = document.createElement('button');
       plank.type = 'button';
@@ -311,7 +375,26 @@ function mountHall(page, signal) {
           ? `${quest.coins} 铜币 · 余 ${slots}/${quest.capacity ?? 1}`
           : `${quest.coins} 铜币 · 已满额`;
       plank.append(mark, titleSpan, metaSpan);
-      plank.addEventListener('click', () => inspectContract(quest, delivering));
+      plank.addEventListener('click', async () => {
+        if (!incoming || currentRole === 'reader') { inspectContract(quest, delivering); return; }
+        if (sharingBusy) return;
+        sharingBusy = true;
+        try {
+          const current = await sharedPicture.pending();
+          if (!board.open || !shareNotice.isConnected) return;
+          if (!current || current.id !== incoming.id || current.owner !== incoming.owner) {
+            incoming = null;
+            shareNotice.remove();
+            inspectContract(quest, delivering);
+            return;
+          }
+          if (await attachSharedPicture(quest, current.file)) {
+            try { await removeIncoming(); }
+            catch { contractStatus.textContent = '图片已加入草稿，可在任务板移除暂存的图片。'; }
+          }
+        } catch { shareStatus.textContent = '无法读取分享图片，请重试。'; }
+        finally { sharingBusy = false; }
+      });
       entries.append(plank);
     }
     if (!available.length) {
@@ -355,6 +438,7 @@ function mountHall(page, signal) {
 
   async function closeBoard() {
     if (!board.open || board.inert) return;
+    boardCommand++;
     board.inert = true;
     hall.classList.remove('board-raised');
     if (boardLift) {
@@ -481,10 +565,26 @@ function mountHall(page, signal) {
     if (signedIn && location.hash === '#arrive') await arrive();
     else showPage();
     if (page.isConnected && signedIn) {
+      window.XTYFPwaFavorites?.showLink(page.querySelector('#tavern-offline-favorites'));
       startGuildMusic();
-      if (integratedGuild && new URLSearchParams(location.search).get('view') === 'commissions') {
-        history.replaceState(history.state, '', location.pathname + location.hash);
-        openBoard(false);
+      if (sharedPicture) {
+        const arrival = sharedPicture.arrival();
+        const incoming = await sharedPicture.pending();
+        if (!page.isConnected || !signedIn) return;
+        if (arrival.message) speech.textContent = arrival.message;
+        else if (incoming) speech.textContent = '收到一张分享图片，可以在交付任务时添加到草稿。';
+        else if (arrival.id) speech.textContent = '这张分享图片已处理或已过期。';
+        if (incoming && arrival.id === incoming.id) {
+          await openBoard(true);
+          return;
+        }
+      }
+      const url = new URL(location.href);
+      const view = url.searchParams.get('view');
+      if (integratedGuild && (view === 'commissions' || view === 'deliveries')) {
+        url.searchParams.delete('view');
+        history.replaceState(history.state, '', url);
+        await openBoard(view === 'deliveries');
       }
     }
   }

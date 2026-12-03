@@ -4,9 +4,16 @@ const CONFIG = __PWA_CONFIG__;
 const PREFIX = 'xtyf-pwa-public-';
 const CACHE = PREFIX + CONFIG.version;
 const OFFLINE = '/static/pwa/offline.html';
+const OFFLINE_SCRIPTS = new Set(['/static/pwa/local-store.js', '/static/pwa/favorites.js']);
+const WORKSPACE_RESOURCES = new Map([
+  ['/static/pwa/offline-workspace.css', 'style'], ['/static/pwa/offline-workspace.js', 'script'],
+  ['/static/assets.css', 'style'], ['/static/pwa/icon-192.png', 'image'],
+  ['/static/asset-camera.js', 'script'], ['/static/asset-zxing-worker.js', 'worker'],
+  ['/static/vendor/asset-tools/zxing.js', 'script'],
+]);
 const PAGES = new Set(['/', '/login', '/account', '/tasks', '/manage', '/members',
   '/assets', '/assets/detail', '/funds/', '/invoices/', '/discussions', '/discussions/', '/updates', '/admin/security', '/guild',
-  '/association/', '/association/index.html', '/association/profile.html', '/association/rewards.html']);
+  '/association', '/association/', '/association/index.html', '/association/profile.html', '/association/rewards.html']);
 const resourceURL = path => path + '?v=' + CONFIG.version;
 
 function publicPath(request) {
@@ -67,8 +74,14 @@ self.addEventListener('install', event => {
       await caches.delete(CACHE);
       throw error;
     }
-    // No skipWaiting: an upgrade must not replace a worker under an open draft.
+    // A verified update waits for the user to choose when to apply it.
   })());
+});
+
+self.addEventListener('message', event => {
+  if (event.data?.type !== 'xtyf:pwa-activate-update' || event.source?.type !== 'window' ||
+      event.origin !== self.location.origin) return;
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', event => {
@@ -98,18 +111,40 @@ async function publicResource(path) {
     return await fetchPublic(path);
   } catch (error) {
     // Runtime is read-only. In-flight old requests can never recreate a cache
-    // removed by an upgrade/retirement. The entire tiny allowlist is installed
-    // atomically; no API, business script or large PDF/scanner bundle is here.
+    // removed by an upgrade/retirement. The public allowlist is installed
+    // atomically and contains the offline workspace and its dependencies.
     const response = await caches.match(resourceURL(path), {cacheName: CACHE});
     if (await verified(response, path)) return response;
     throw error;
   }
 }
 
+async function offlineResource(path) {
+  const saved = await caches.match(resourceURL(path), {cacheName: CACHE});
+  if (await verified(saved, path)) return saved;
+  const response = await fetchPublic(path);
+  if (await verified(response, path)) return response;
+  throw new Error('Invalid offline resource');
+}
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin) return;
+  if (request.method === 'POST' && request.mode === 'navigate' &&
+      url.pathname === '/pwa/share' && !url.search) {
+    event.respondWith(globalThis.XTYFPwaShareRequest.receive(request));
+    return;
+  }
+  if (request.method !== 'GET') return;
+  const offlineShell = !url.search && ((url.pathname === OFFLINE && request.mode === 'navigate') ||
+    (OFFLINE_SCRIPTS.has(url.pathname) && request.destination === 'script'));
+  const offlineAsset = url.search === '?offline=1' && WORKSPACE_RESOURCES.get(url.pathname) === request.destination;
+  if ((offlineShell || offlineAsset) && Object.hasOwn(CONFIG.resources, url.pathname) &&
+      !request.headers.has('Range') && !request.headers.has('Authorization')) {
+    event.respondWith(offlineResource(url.pathname));
+    return;
+  }
   // Navigation fallback only. Never turn an API/download failure into HTML.
   if (request.mode === 'navigate' && request.destination === 'document' && PAGES.has(url.pathname)) {
     event.respondWith(navigation(request));

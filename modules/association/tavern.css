@@ -374,6 +374,7 @@ button:active { transform: translateY(1px); }
 #speech { margin: 6px auto 16px; font-size: clamp(18px, 2vw, 28px); text-wrap: balance; text-shadow: 0 1px 2px #120b06; }
 .choices { display: flex; justify-content: center; gap: 12px; }
 .choices button { min-width: 110px; padding: 6px 18px; margin: 0; font-size: 18px; letter-spacing: .08em; }
+.tavern-offline-link { display: inline-flex; align-items: center; min-height: 36px; color: #ffe5b2; font-size: 14px; }
 .dark-button { border: 3px double #ba9962; background: #302118; color: var(--cream); }
 .hall:has(dialog[open]) .conversation { visibility: hidden; }
 #board {
@@ -511,6 +512,9 @@ a { color: var(--cream); text-underline-offset: .2em; }
 .delivery label { display: grid; gap: 5px; font-size: 16px; }
 .delivery input, .delivery textarea { min-width: 0; width: 100%; font: inherit; padding: 8px; }
 .delivery textarea { resize: vertical; background: #261c13; color: var(--cream); border: 1px solid #a88653; }
+.delivery-draft { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.delivery-draft[hidden] { display: none; }
+.delivery-draft small { overflow-wrap: anywhere; }
 #deliveries article { border-top: 1px solid #826443; margin-top: 12px; padding: 12px 0 0; }
 #deliveries h3 { margin: 0; }
 #toggle-deliveries { margin-top: 12px; }
@@ -687,6 +691,9 @@ a { color: var(--cream); text-underline-offset: .2em; }
 .scroll-writing h2 { font-size: clamp(20px, 2.5svh, 30px); line-height: 1.28; margin: 6px 0 10px; }
 #contract-detail { white-space: pre-wrap; line-height: 1.6; font-size: clamp(15px, 1.85svh, 21px); }
 #contract-reward { font-size: clamp(14px, 1.55svh, 18px); margin: 12px 0 4px; color: #63431b; font-weight: 600; }
+.contract-save-offline { min-height: 40px; margin-top: 4px; padding: 4px 12px; border: 1px solid #805c2e; border-radius: 7px; background: #fdf1d6; color: #573617; font: inherit; }
+#contract-offline-status { margin: 6px 0; color: #573617; font-size: 14px; }
+#contract-offline-status:empty, .tavern-offline-link[hidden] { display: none; }
 .quill-action {
   position: absolute; left: 50%; bottom: 4.5%; transform: translateX(-50%); z-index: 4;
   display: inline-flex; align-items: center; justify-content: center; gap: 10px;

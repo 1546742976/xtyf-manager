@@ -119,6 +119,7 @@
         <button id="take" type="button" class="brass" aria-haspopup="dialog">领取任务</button>
         <button id="turn-in" type="button" class="dark-button" aria-haspopup="dialog">交付任务</button>
       </div>
+      <a id="tavern-offline-favorites" class="tavern-offline-link" href="/static/pwa/offline.html#favorites" hidden>离线收藏</a>
       <nav class="mobile-scene-dock" aria-label="酒馆快捷去处">
         <a href="profile.html">冒险家名册</a>
         <a href="rewards.html">珍宝柜台</a>
@@ -166,11 +167,19 @@
           <h2 id="contract-title" tabindex="-1"></h2>
           <p id="contract-detail"></p>
           <p id="contract-reward"></p>
+          <button id="contract-save-offline" class="contract-save-offline" type="button" hidden>保存到离线收藏</button>
+          <p id="contract-offline-status" role="status"></p>
           <p id="contract-review-note" class="contract-review-note" hidden></p>
           <form id="delivery" class="delivery" hidden>
             <label>完成图片<input name="picture" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="picture-hint" required></label>
             <small id="picture-hint">JPG、PNG 或 WebP，最多 5 MB</small>
             <label>完成备注<textarea name="note" maxlength="1000" rows="3" required placeholder="说明你完成了什么"></textarea></label>
+            <div class="delivery-draft" data-pwa-draft-controls hidden>
+              <small data-pwa-draft-files></small>
+              <small data-pwa-draft-message role="status"></small>
+              <button class="dark-button" type="button" data-pwa-draft-remove-files hidden>移除图片</button>
+              <button class="dark-button" type="button" data-pwa-draft-discard hidden>清空草稿</button>
+            </div>
           </form>
         </div>
         <div class="signature" hidden>

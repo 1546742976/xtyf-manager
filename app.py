@@ -437,12 +437,21 @@ def task_login_destination(candidate):
         return '/'
     if candidate == '/guild':
         return '/guild'
-    if candidate == '/association/?view=commissions':
+    if candidate in ('/association/?view=commissions', '/association/?view=deliveries',
+                     '/association/profile.html?view=tasks'):
+        return candidate
+    if re.fullmatch(
+        r'/association/\?shared-picture=(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+        r'|format|size|storage|session|pending|unavailable)', candidate,
+    ):
         return candidate
     if candidate in ('/association', '/association/', '/association/index.html',
                      '/association/profile.html', '/association/rewards.html'):
         return '/association/' if candidate in ('/association', '/association/index.html') else candidate
-    if re.fullmatch(r'/assets(?:/detail\?id=[1-9]\d{0,18}|\?view=(?:mine|table))?', candidate):
+    if re.fullmatch(
+        r'/assets(?:/detail\?id=[1-9]\d{0,18}|\?view=(?:mine|table)|\?scan=(?:1|receive)|\?stocktake=[1-9]\d{0,15})?',
+        candidate,
+    ):
         return candidate
     old_daily = re.fullmatch(r'/daily-projects(?:/([1-9]\d{0,18}))?', candidate)
     if old_daily:

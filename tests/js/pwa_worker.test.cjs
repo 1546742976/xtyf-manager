@@ -2,10 +2,14 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), vm = require('node:vm'), crypto = require('node:crypto');
 const origin = 'https://manager.example.invalid';
-const offline = '/static/pwa/offline.html', publicJS = '/static/pwa.js';
-function fixture() {
+const offline = '/static/pwa/offline.html', publicJS = '/static/pwa.js', camera = '/static/asset-camera.js';
+function fixture(offlineCamera = false) {
   const bodies = {[offline]: fs.readFileSync('static/pwa/offline.html'), [publicJS]: fs.readFileSync('static/pwa.js')};
   const types = {[offline]:'text/html', [publicJS]:'text/javascript'};
+  if(offlineCamera){
+    bodies[camera]=fs.readFileSync('static/asset-camera.js');
+    types[camera]='text/javascript';
+  }
   const config = {version:'test-one', resources:Object.fromEntries(Object.entries(bodies).map(([name,data])=>[name,{
     sha256:crypto.createHash('sha256').update(data).digest('hex'),size:data.length,type:types[name],
   }]))};
@@ -65,11 +69,21 @@ test('dynamic navigation never caches HTML and offline navigation has no account
  assert.equal(f.stores.get('xtyf-pwa-public-test-one').size,2);
  f.setNetwork(async()=>{throw new TypeError('offline');});
  const fallback=await f.read('/tasks?private=account-A',{mode:'navigate',destination:'document'});
- assert.match(await fallback.text(),/当前离线，业务操作需联网/);
- assert.match(await (await f.read('/association/',{mode:'navigate',destination:'document'})).text(),/当前离线/);
+ assert.match(await fallback.text(),/离线工作台/);
+ assert.match(await (await f.read('/association/',{mode:'navigate',destination:'document'})).text(),/离线工作台/);
  assert.equal(await f.read('/api/data'),undefined);
  assert.equal(await f.read('/api/csrf'),undefined);
  assert.ok([...f.stores.get('xtyf-pwa-public-test-one').keys()].every(url=>!url.includes('private')));
+});
+test('offline camera uses verified cache and ordinary asset pages keep the current network script',async()=>{
+ const f=fixture(true);await f.dispatch('install');
+ const before=f.calls.length;
+ f.setNetwork(async()=>{throw new TypeError('offline');});
+ assert.match(await (await f.read(camera+'?offline=1',{destination:'script'})).text(),/Camera\/photo/);
+ assert.equal(await f.read(camera,{destination:'script'}),undefined);
+ assert.equal(await f.read(camera+'?offline=1',{destination:'document'}),undefined);
+ assert.equal(await f.read(camera+'?offline=1&other=1',{destination:'script'}),undefined);
+ assert.equal(f.calls.length,before);
 });
 test('wrong hash, MIME, cookies, privacy directives, errors and oversized responses prevent installation',async()=>{
  const cases=[{body:'untrusted'}, {headers:{'Content-Type':'text/html'}}, {headers:{'Set-Cookie':'synthetic=1'}},

@@ -2,10 +2,12 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id),host=$('asset-scan-camera'),scanner=window.AssetScan;
+  if(!host||!scanner)return;
   const phone=matchMedia('(max-width: 680px), (pointer: coarse)');
   let reader=null,stream=null,generation=0,last='',failed='',sound=true,audio=null,flashTimer=null,decodeTimer=null;
   let nativeDetector=null,decodeWorker=null,workerBusy=false,workerWatchdog=null,nativeMisses=0;
   const cameraScriptURL=document.currentScript?.src||'';
+  const offlineCamera=!!cameraScriptURL&&new URL(cameraScriptURL).search==='?offline=1';
   let scanSerial=0,hadLiveCamera=false,paused=false,reading=false;
   const recentLabels=new Map();
   // The camera only decodes; AssetScan owns asynchronous lookups and queue deduplication.
@@ -70,7 +72,8 @@
   function updateCount(detail){
     const receive=detail.task==='receive';
     $('asset-camera-task').textContent=receive?'连续扫码入库':$('asset-scan-title').textContent;
-    $('asset-camera-count').textContent=receive?`已扫 ${detail.count} / 20${detail.waiting?' · 查询中 '+detail.waiting:''}${detail.issues?' · 待处理 '+detail.issues:''}`:detail.count?`已选 ${detail.count} 件`:'等待扫描';
+    $('asset-camera-count').textContent=receive?`已扫 ${detail.count} / 20${detail.waiting?' · 查询中 '+detail.waiting:''}${detail.issues?' · 待处理 '+detail.issues:''}`:
+      detail.count?`已选 ${detail.count} 件${detail.issues?' · 待核对 '+detail.issues:''}`:'等待扫描';
     const confirm=$('asset-camera-confirm');
     confirm.hidden=!detail.canSubmit;
     confirm.dataset.scanAction=receive?'batch-receive':'submit-units';
@@ -152,6 +155,11 @@
         if(result?.status==='stale')return;
         if(result?.status==='duplicate'){
           status('此标签已在清单中。');return;
+        }
+        if(result?.status==='queued'){
+          status('标签已加入清单，联网后可核对。');
+          if(!stream&&scanner.task==='count')scanner.openList();
+          return;
         }
         if(result?.status!=='success'){
           failed=text;$('asset-camera-retry').hidden=false;
@@ -242,6 +250,7 @@
     if(typeof Worker==='function'){
       try{
         const workerURL=new URL('asset-zxing-worker.js',cameraScriptURL||new URL('/static/asset-camera.js',location.href).href);
+        if(offlineCamera)workerURL.search='?offline=1';
         const worker=new Worker(workerURL.href);
         decodeWorker=worker;
         worker.onmessage=event=>{

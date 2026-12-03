@@ -4,7 +4,7 @@
 
 > **代码状态与线上状态不同**：本文说明仓库 `main` 分支已经实现的功能，不代表生产服务器已部署同一提交。生产版本应由维护者核对部署记录；本仓库不会自动升级线上数据库。
 
-推荐使用 **[HTTPS 网页](https://manager.skywalker-rm.online/)**；部署支持代码后，可在 Chrome / Edge 安装为 PWA，或在 iOS Safari 添加到主屏幕。安装仍使用同一网站，离线仅显示无数据的连接说明。旧 Windows / Linux / Android 客户端继续保留。见[网页与 PWA 使用说明](docs/usage/网页与PWA.md)和[迁移、部署与回滚](docs/technical/PWA迁移与运维.md)。
+推荐使用 **[HTTPS 网页](https://manager.skywalker-rm.online/)**。可在 Chrome / Edge 安装为 PWA，或在 iOS Safari 添加到主屏幕。支持本机草稿、断网扫码和离线收藏。旧 Windows / Linux / Android 客户端继续保留。见[网页与 PWA 使用说明](docs/usage/网页与PWA.md)和[迁移、部署与回滚](docs/technical/PWA迁移与运维.md)。
 
 ## 快速开始
 

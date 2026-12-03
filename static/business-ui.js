@@ -116,6 +116,7 @@ window.BusinessUI = (() => {
       action("logout", form.querySelectorAll("button"), async () => {
         const response = await consume(form.action, {method:"POST", body:new FormData(form)}, async value => value);
         if (!response.ok) throw new Error("退出登录失败，请刷新后重试");
+        try { await window.XTYFPwaLocal?.signOut(); } catch {}
         location.assign("/login");
       });
     }));
