@@ -5,7 +5,7 @@ const memberFilters = { q: "", group: "", project: "", role: "", showDeleted: fa
 
 function roleSelect(member) {
   const disabled = Number(member.id) === Number(state.me?.id) ? "disabled" : "";
-  return `<select aria-label="${esc(member.name)}的系统角色" class="role-select" data-role-id="${Number(member.id)}" ${disabled}><option value="member" ${member.role === "member" ? "selected" : ""}>成员</option><option value="manager" ${member.role === "manager" ? "selected" : ""}>项管</option><option value="admin" ${member.role === "admin" ? "selected" : ""}>超级管理员</option></select>`;
+  return `<select aria-label="${esc(member.name)}的系统角色" class="role-select" data-role-id="${Number(member.id)}" ${disabled}><option value="member" ${member.role === "member" ? "selected" : ""}>成员</option><option value="reserve" ${member.role === "reserve" ? "selected" : ""}>梯队队员</option><option value="manager" ${member.role === "manager" ? "selected" : ""}>项管</option><option value="admin" ${member.role === "admin" ? "selected" : ""}>超级管理员</option></select>`;
 }
 
 function filteredMembers() {
@@ -101,7 +101,7 @@ async function loadMembers() {
 function editMemberProfile(member) {
   const isSelf = Number(member.id) === Number(state.me?.id);
   const roleOptions = [
-    ["member", "成员"], ["manager", "项管"], ["admin", "超级管理员"],
+    ["member", "成员"], ["reserve", "梯队队员"], ["manager", "项管"], ["admin", "超级管理员"],
   ].map(([value, label]) => `<option value="${value}" ${member.role === value ? "selected" : ""}>${label}</option>`).join("");
   showModal(
     `<div class="modal-head"><h2>编辑成员：${esc(member.name)}</h2><button class="btn ghost sm" type="button" data-close>关闭</button></div>

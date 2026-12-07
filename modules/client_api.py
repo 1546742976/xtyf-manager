@@ -32,16 +32,17 @@ def create_client_blueprint(authenticate, statuses, priorities):
         ready = bool(user and not user["must_change_password"])
         manager = bool(ready and user["role"] in ("admin", "manager"))
         admin = bool(ready and user["role"] == "admin")
-        review = bool(ready and can_review(user))
-        personal_reviewer = bool(ready and is_personal_reviewer(user))
-        invoices = bool(ready and has_permission("invoices.manage", user))
+        business_access = ready and user["role"] != "reserve"
+        review = bool(business_access and can_review(user))
+        personal_reviewer = bool(business_access and is_personal_reviewer(user))
+        invoices = bool(business_access and has_permission("invoices.manage", user))
         return jsonify(
             ok=True,
             protocolVersion=PROTOCOL_VERSION,
             uiCompatibility={"protocolMin": 1, "protocolMax": 1},
-            assets_enabled=True,
-            asset_units_enabled=True,
-            asset_intake_enabled=True,
+            assets_enabled=not user or user["role"] != "reserve",
+            asset_units_enabled=not user or user["role"] != "reserve",
+            asset_intake_enabled=not user or user["role"] != "reserve",
             funds_review_filters=True,
             authenticated=user is not None,
             user=public_user,
@@ -49,13 +50,13 @@ def create_client_blueprint(authenticate, statuses, priorities):
             permissions={
                 "manage_tasks": manager,
                 "manage_members": manager,
-                "access_funds": ready,
+                "access_funds": bool(business_access),
                 "match_personal_invoices": personal_reviewer and invoices,
                 "review_funds": review,
                 "manage_invoices": invoices,
                 "manage_mail": admin,
                 "manage_security": admin,
-                "manage_assets": bool(ready and (manager or has_permission("assets.manage", user))),
+                "manage_assets": bool(business_access and (manager or has_permission("assets.manage", user))),
             },
             role_names=ROLE_NAMES,
             statuses=list(statuses),

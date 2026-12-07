@@ -29,7 +29,7 @@
   {% include "_workspace_sidebar.html" %}
   <div class="workspace-main">
     {% include "_workspace_top.html" %}
-    {% if not me.must_change_password %}
+    {% if not me.must_change_password and me.role != "reserve" %}
     <section class="site-update-banner" data-site-update-banner data-user-id="{{ me.id }}" data-site-update-api="{{ url_for('site_updates.version') }}" role="status" aria-label="网站更新公告" hidden>
       <span class="site-update-mark" aria-hidden="true">✦</span>
       <div class="site-update-content"><strong>网站已更新</strong><span data-site-update-summary>新版本已上线，点击查看本次更新内容。</span></div>

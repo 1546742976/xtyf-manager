@@ -8,7 +8,7 @@ import sqlite3
 from flask import Blueprint, Response, jsonify, request
 from werkzeug.security import generate_password_hash
 
-from common import current_user, get_db, login_required, manager_required, now_str
+from common import ROLE_NAMES, current_user, get_db, login_required, manager_required, now_str
 from modules.task_validation import MAX_SQLITE_INTEGER, active_ids, normalize_ids
 
 bp = Blueprint("task_catalogs", __name__)
@@ -277,7 +277,7 @@ def member_create():
     if not valid_password(password):
         return jsonify(ok=False, error="初始密码必须为 8 至 1024 位文字"), 400
     role = data.get("role", "member")
-    if not isinstance(role, str) or role not in ("admin", "manager", "member"):
+    if not isinstance(role, str) or role not in ROLE_NAMES:
         return jsonify(ok=False, error="角色必须为有效的文字选项"), 400
     user = current_user()
     if user["role"] != "admin":

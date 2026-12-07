@@ -23,11 +23,24 @@
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="deliveries" id="guild-tab-deliveries">交付审核</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="logs">操作日志</button>
   {% if me.role == 'admin' %}
+  <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="announcements">酒馆公告</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="users">外部用户管理</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="rewards">奖赏与邮件</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="redemptions">兑换管理</button>
   {% endif %}
 </nav>
+
+{% if me.role == 'admin' %}
+<section class="panel guild-pane" data-pane="announcements" role="tabpanel" data-notice-admin hidden><h2>酒馆公告</h2>
+      <form data-notice-form>
+        <label>公告标题<input name="title" maxlength="80" required></label>
+        <label>公告正文<textarea name="content" maxlength="4000" rows="4" required></textarea></label>
+        <button class="btn primary" type="submit">发布公告</button>
+        <button class="btn" data-cancel-edit type="button" hidden>取消修改</button>
+      </form>
+      <p data-notice-feedback role="status"></p>
+      <div data-notice-list></div></section>
+{% endif %}
 
 <section class="panel guild-pane" data-pane="quests" role="tabpanel">
   <div class="guild-toolbar">

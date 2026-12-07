@@ -59,6 +59,90 @@
     return data;
   }
 
+  function mountNoticeAdmin(panel, request) {
+    const form = panel.querySelector('form');
+    const submit = form.querySelector('[type="submit"]');
+    const cancel = form.querySelector('[data-cancel-edit]');
+    const feedback = panel.querySelector('[role="status"]');
+    const list = panel.querySelector('[data-notice-list]');
+    let editing = null;
+    let revision = 0;
+
+    function clearEditor() {
+      editing = null;
+      form.reset();
+      submit.textContent = '发布公告';
+      cancel.hidden = true;
+    }
+    cancel.addEventListener('click', clearEditor);
+
+    async function refresh() {
+      const current = ++revision;
+      try {
+        const {items} = await request();
+        if (current !== revision) return;
+        list.textContent = items.length ? '' : '暂无酒馆公告';
+        for (const item of items) {
+          const row = document.createElement('article');
+          const heading = document.createElement('h3');
+          const date = document.createElement('small');
+          const content = document.createElement('p');
+          heading.textContent = item.title;
+          date.textContent = new Date(item.published * 1000).toLocaleDateString('zh-CN') + (item.withdrawn ? ' · 已撤下' : '');
+          content.textContent = item.content;
+          row.append(heading, date, content);
+          if (!item.withdrawn) {
+            const edit = document.createElement('button');
+            edit.type = 'button';
+            edit.className = 'btn';
+            edit.textContent = '修改';
+            edit.onclick = () => {
+              editing = item.id;
+              form.elements.title.value = item.title;
+              form.elements.content.value = item.content;
+              cancel.hidden = false;
+              submit.textContent = '保存修改';
+              form.elements.title.focus();
+            };
+            const withdraw = document.createElement('button');
+            withdraw.type = 'button';
+            withdraw.className = 'btn';
+            withdraw.textContent = '撤下';
+            withdraw.onclick = async () => {
+              withdraw.disabled = true;
+              try {
+                await request({action: 'withdraw', id: item.id});
+                if (editing === item.id) clearEditor();
+                feedback.textContent = '公告已撤下';
+                await refresh();
+              } catch (error) { feedback.textContent = error.message; }
+              finally { withdraw.disabled = false; }
+            };
+            row.append(edit, withdraw);
+          }
+          list.append(row);
+        }
+      } catch (error) { feedback.textContent = error.message; }
+    }
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (form.inert) return;
+      form.inert = true;
+      try {
+        const action = editing === null ? 'publish' : 'edit';
+        await request({action, id: editing, title: form.elements.title.value, content: form.elements.content.value});
+        clearEditor();
+        feedback.textContent = action === 'publish' ? '公告已发布' : '修改已保存';
+        await refresh();
+      } catch (error) { feedback.textContent = error.message; }
+      finally { form.inert = false; }
+    });
+    return refresh;
+  }
+
+  const noticePanel = document.querySelector('[data-notice-admin]');
+  const refreshNotices = noticePanel && mountNoticeAdmin(noticePanel, body => apiJson('/association/api/admin/announcements', body));
+
   function openDialog(id) {
     document.getElementById(id)?.showModal();
   }
@@ -82,6 +166,7 @@
     panes.forEach(pane => {
       pane.hidden = pane.dataset.pane !== name;
     });
+    if (name === 'announcements') refreshNotices();
     if (name === 'redemptions' && state) loadRedemptions();
   }
 
@@ -97,16 +182,33 @@
       deliveriesTab.textContent = s.pending_reviews > 0 ? `交付审核 (${s.pending_reviews})` : '交付审核';
     }
     const cards = [
-      ['发布中委托', s.active_quests],
-      ['已撤回委托', s.withdrawn_quests],
-      ['待审核交付', s.pending_reviews || 0],
-      ['累计领取 / 已通过', `${s.total_claims} / ${s.total_deliveries}`],
-      ['外部冒险家（封禁）', `${s.external_users}（${s.banned_users}）`],
-      ['在架奖赏', s.active_rewards],
+      ['发布中委托', s.active_quests, 'quests', 'active'],
+      ['已撤回委托', s.withdrawn_quests, 'quests', 'withdrawn'],
+      ['待审核交付', s.pending_reviews || 0, 'deliveries', 'pending'],
+      ['累计领取 / 已通过', `${s.total_claims} / ${s.total_deliveries}`, 'quests'],
+      ['外部冒险家（封禁）', `${s.external_users}（${s.banned_users}）`, 'users'],
+      ['在架奖赏', s.active_rewards, 'rewards'],
     ];
-    statsEl.replaceChildren(...cards.map(([label, value]) => {
-      const card = el('div', 'guild-stat-card');
+    statsEl.replaceChildren(...cards.map(([label, value, target, status = '']) => {
+      const tab = tabsEl.querySelector(`[data-tab="${target}"]`);
+      const card = el(tab ? 'button' : 'div', 'guild-stat-card');
       card.append(el('small', '', label), el('strong', '', value));
+      if (tab) {
+        card.type = 'button';
+        card.addEventListener('click', () => {
+          switchTab(target);
+          const pane = panes.find(item => item.dataset.pane === target);
+          if (target === 'quests' || target === 'deliveries' || target === 'users') {
+            const prefix = {quests: 'quest', deliveries: 'delivery', users: 'user'}[target];
+            document.getElementById(prefix + '-filter-q').value = '';
+            document.getElementById(prefix + '-filter-status').value = status;
+            if (target === 'quests') document.getElementById('quest-filter-mark').value = '';
+            ({quests: renderQuests, deliveries: renderDeliveries, users: renderUsers})[target]();
+          }
+          tab.focus({preventScroll: true});
+          pane.scrollIntoView({block: 'nearest'});
+        });
+      }
       return card;
     }));
   }

@@ -11,7 +11,7 @@ import re
 from flask import Blueprint, jsonify, request, session
 from werkzeug.security import generate_password_hash
 
-from common import avatar_url, current_user, get_db, login_required
+from common import ROLE_NAMES, avatar_url, current_user, get_db, login_required
 from modules.task_catalogs import _set_member_groups, _set_member_projects
 from modules.task_validation import MAX_SQLITE_INTEGER, active_ids, normalize_ids
 from modules.workspace_settings import DARK_THEMES, LIGHT_THEMES, THEME_MODES, preferences
@@ -19,7 +19,7 @@ from modules.workspace_settings import DARK_THEMES, LIGHT_THEMES, THEME_MODES, p
 bp = Blueprint("member_profiles", __name__)
 SELF_FIELDS = frozenset({"username", "group_ids", "project_ids"})
 ADMIN_FIELDS = SELF_FIELDS | {"name", "role", "is_active", "new_password"}
-ROLES = frozenset({"member", "manager", "admin"})
+ROLES = frozenset(ROLE_NAMES)
 
 
 def _profile(db: sqlite3.Connection, member_id: int) -> dict | None:
@@ -262,7 +262,7 @@ def delete_member(member_id: int):
     if data["confirm_username"] != row["username"]:
         db.rollback()
         return jsonify(ok=False, error="确认用户名不匹配"), 400
-    from common import now_str
+    from common import ROLE_NAMES, now_str
     db.execute(
         "UPDATE members SET deleted_at=?,is_active=0,session_version=session_version+1 WHERE id=?",
         (now_str(), member_id),

@@ -184,6 +184,10 @@ def initialize(directory):
                 reviewed_at INTEGER,
                 UNIQUE(name, quest)
             );
+            CREATE TABLE IF NOT EXISTS announcements(
+                id INTEGER PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL,
+                published INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS quest_history(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 quest_id INTEGER NOT NULL,
@@ -369,6 +373,33 @@ class Handler(BaseHTTPRequestHandler):
 def member_action(db, path, body, name, role, *, actor_id=None, actor_display=None, review_rewards=False):
     now = int(time.time())
     actor_label = actor_display or name
+    if path == "/api/announcements" and body is None:
+        return {"items": [dict(row) for row in db.execute(
+            "SELECT id,title,content,published FROM announcements WHERE withdrawn=0 ORDER BY published DESC,id DESC"
+        )]}
+    if path == "/api/admin/announcements":
+        if role != "admin":
+            raise Problem(403, "需要管理员权限")
+        if body is None:
+            return {"items": [dict(row) for row in db.execute(
+                "SELECT * FROM announcements ORDER BY published DESC,id DESC"
+            )]}
+        action = body.get("action")
+        if action in ("publish", "edit"):
+            title, content = field(body, "title", 80), field(body, "content", 4000)
+            if action == "publish":
+                db.execute("INSERT INTO announcements(title,content,published) VALUES(?,?,?)", (title,content,now))
+                return {}
+        if action not in ("edit", "withdraw") or type(body.get("id")) is not int:
+            raise Problem(400, "公告操作无效")
+        if action == "edit":
+            changed = db.execute("UPDATE announcements SET title=?,content=? WHERE id=? AND withdrawn=0",
+                                 (title,content,body["id"]))
+        else:
+            changed = db.execute("UPDATE announcements SET withdrawn=1 WHERE id=? AND withdrawn=0", (body["id"],))
+        if not changed.rowcount:
+            raise Problem(409, "公告已撤下或不存在")
+        return {}
     if path == "/api/profile":
         if body is not None:
             nickname = field(body, "nickname", 48)

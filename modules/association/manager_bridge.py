@@ -20,7 +20,7 @@ from . import registration, rewards, server, web_push
 
 bp = Blueprint("association", __name__, url_prefix="/association")
 PAGES = {"index.html", "admin.html", "profile.html", "rewards.html"}
-ADMIN_ONLY_OPERATIONS = {"create-user", "role", "rewards/mail", "rewards/add", "rewards/stock", "rewards/remove"}
+ADMIN_ONLY_OPERATIONS = {"admin/announcements", "create-user", "role", "rewards/mail", "rewards/add", "rewards/stock", "rewards/remove"}
 ASSET_REFERENCE = re.compile(r"""(?P<quote>["'])(?P<url>assets/(?P<name>[A-Za-z0-9_.-]+))(?P=quote)""")
 
 

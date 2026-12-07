@@ -55,6 +55,27 @@ class AssociationIntegrationTest(unittest.TestCase):
                 )
         return uname, pwd, mid
 
+    def test_announcement_management_and_tavern_visibility(self):
+        admin = self._login_admin()
+        edit_url = '/association/api/admin/announcements'
+        read_url = '/association/api/announcements'
+        self.assertIn('data-notice-admin', admin.get('/guild').text)
+        self.assertEqual(admin.post(edit_url, json=dict(action='publish', title=self.name, content='First')).status_code, 200)
+        notice = next(item for item in admin.get(read_url).json['items'] if item['title'] == self.name)
+        self.client.post('/login', json=dict(username=self.name, password=self.local_password))
+        self.assertIn(notice, self.client.get(read_url).json['items'])
+        change = dict(action='edit', id=notice['id'], title=self.name, content='Updated')
+        self.assertEqual(self.client.post(edit_url, json=change).status_code, 403)
+        internal, password, _ = self._create_internal_member(admin)
+        staff = app_module.app.test_client()
+        staff.post('/login', json=dict(username=internal, password=password))
+        self.assertEqual(staff.post(edit_url, json=change).status_code, 403)
+        self.assertEqual(admin.post(edit_url, json=change).status_code, 200)
+        self.assertIn(dict(notice, content='Updated'), self.client.get(read_url).json['items'])
+        self.assertEqual(admin.post(edit_url, json=dict(action='withdraw', id=notice['id'])).status_code, 200)
+        self.assertNotIn(notice['id'], [item['id'] for item in self.client.get(read_url).json['items']])
+        self.assertTrue(next(item for item in admin.get(edit_url).json['items'] if item['id'] == notice['id'])['withdrawn'])
+
     def test_local_member_uses_guild_only(self):
         credentials = dict(username=self.name, password=self.local_password)
         self.assertEqual(self.client.post('/api/client/login', json=credentials).status_code, 400)

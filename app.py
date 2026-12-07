@@ -136,6 +136,34 @@ app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 app.config.setdefault("TASK_ATTACHMENTS_DIR", os.environ.get("TASK_ATTACHMENTS_DIR", os.path.join(BASE_DIR, "data", "task_attachments")))
 configure_mail(app)
 
+# Reserve members use the two collaboration modules under normal member-level rules.
+RESERVE_BLUEPRINTS = {
+    "collaboration_tasks", "task_progress", "task_attachments", "daily_projects",
+    "item_topics", "discussions",
+}
+RESERVE_ENDPOINTS = {
+    "login", "logout", "tasks", "account", "export_csv", "api_password", "favicon", "web_vendor",
+    "security.get_csrf", "client_api.bootstrap", "client_api.login", "client_api.logout",
+    "member_profiles.account_profile", "member_profiles.account_preferences", "member_avatars.account_avatar",
+    "email.get_email", "email.save_own_preferences", "email.request_email", "email.verify", "email.verify_page",
+    "task_catalogs.groups_get", "task_catalogs.projects_get",
+    "pwa.manifest", "pwa.public_resource", "pwa.worker", "pwa.device_account",
+}
+
+
+@app.before_request
+def restrict_reserve_modules():
+    if not session.get("uid") or request.endpoint in (None, "static"):
+        return None
+    user = current_user()
+    if not user or user["role"] != "reserve":
+        return None
+    if request.endpoint == "index":
+        return redirect(url_for("account" if user["must_change_password"] else "tasks"))
+    if request.blueprint not in RESERVE_BLUEPRINTS and request.endpoint not in RESERVE_ENDPOINTS:
+        return error_response(403, "梯队队员仅可访问任务中心和协作")
+
+
 @app.before_request
 def request_body_limit():
     if 'member_id' in (request.view_args or {}):
@@ -531,6 +559,8 @@ def authenticate_login(data, *, allow_association=False):
         target = "/account" if row["must_change_password"] else (
             "/association/" if portal == "association" and destination == "/" else destination
         )
+        if row["role"] == "reserve" and not row["must_change_password"]:
+            target = destination if destination.split("?")[0] in ("/tasks", "/discussions") else "/tasks"
         return jsonify(ok=True, must_change_password=bool(row["must_change_password"]),
                        account_type="internal", redirect=target)
     if allow_association and valid_password(password) and not association.manager_identifier(username):
