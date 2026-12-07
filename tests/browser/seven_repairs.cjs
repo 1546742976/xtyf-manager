@@ -50,8 +50,12 @@ async function login(page,base,first){
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       await page.screenshot({path:path.join(output,name+'-alerts.png'),fullPage:true});
       await page.goto(base+'/tasks?task='+task.id);await page.locator('#progress-form [name=progress]').fill('100');await page.locator('#progress-form [type=submit]').click();
-      await page.locator('#modal-mask').waitFor({state:'hidden'});await page.goto(base+'/tasks?task='+task.id);await page.locator('#modal .modal-info').filter({hasText:'已完成'}).waitFor();
-      await page.locator('#task-form [name=status]').selectOption('进行中');await page.locator('#task-form [name=progress]').fill('45');await page.locator('#task-form [name=note]').fill('实测仍需调试');await page.locator('#task-form [type=submit]').click();await page.locator('#modal-mask').waitFor({state:'hidden'});await page.goto(base+'/tasks?task='+task.id);await page.locator('#modal .modal-info').filter({hasText:'进行中'}).waitFor();
+      await page.locator('#modal-mask').waitFor({state:'hidden'});
+      // Let the post-save dashboard refresh finish before forcing a new navigation.
+      await page.waitForLoadState('networkidle');await page.goto(base+'/tasks?task='+task.id);await page.locator('#modal .modal-info').filter({hasText:'已完成'}).waitFor();
+      await page.locator('#task-form [name=status]').selectOption('进行中');await page.locator('#task-form [name=progress]').fill('45');await page.locator('#task-form [name=note]').fill('实测仍需调试');await page.locator('#task-form [type=submit]').click();await page.locator('#modal-mask').waitFor({state:'hidden'});
+      // Let the post-save dashboard refresh finish before forcing a new navigation.
+      await page.waitForLoadState('networkidle');await page.goto(base+'/tasks?task='+task.id);await page.locator('#modal .modal-info').filter({hasText:'进行中'}).waitFor();
       const updated=(await api(page,'/api/data')).body.tasks.find(t=>t.id===task.id);assert.equal(updated.progress,45);assert.equal(updated.completed_at,null);
       checks.push(name+': alerts, blocked completion and explicit actual-progress reopen');
       await page.goto(base+'/tasks?type=daily#create');await page.locator('#task-create-panel[aria-busy="false"] #daily-form').waitFor();

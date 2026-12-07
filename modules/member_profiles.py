@@ -262,7 +262,7 @@ def delete_member(member_id: int):
     if data["confirm_username"] != row["username"]:
         db.rollback()
         return jsonify(ok=False, error="确认用户名不匹配"), 400
-    from common import ROLE_NAMES, now_str
+    from common import now_str
     db.execute(
         "UPDATE members SET deleted_at=?,is_active=0,session_version=session_version+1 WHERE id=?",
         (now_str(), member_id),
