@@ -1,11 +1,11 @@
 {% if pwa_enabled %}
 <section class="panel pwa-install" aria-labelledby="pwa-title">
-  <h2 id="pwa-title">应用与通知</h2>
+  <h2 id="pwa-title">{{ '应用安装与更新' if me.role == 'reserve' else '应用与通知' }}</h2>
   <p>使用同一套网站，可从桌面或主屏幕直接打开。主题随账户同步，登录状态遵循服务器策略。</p>
   <button type="button" class="btn primary" id="pwa-install" hidden>安装巡天御风</button>
   <p id="pwa-status" role="status" aria-live="polite">Chrome / Edge：使用地址栏或浏览器菜单的“安装应用”。iPhone / iPad Safari：分享 → 添加到主屏幕。未提供安装入口时可直接在浏览器使用。</p>
   <p class="ux-note">更新准备好后，可先保存手头工作，再点「立即更新」重新打开当前页面。</p>
-  {% if not me.must_change_password %}
+  {% if not me.must_change_password and me.role != 'reserve' %}
   <details class="ux-account-subsection" data-account-push>
     <summary>应用通知</summary>
     <p class="ux-note">此浏览器的通知设置与酒馆共用。其他设备需要分别开启。</p>

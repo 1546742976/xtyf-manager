@@ -184,6 +184,10 @@ def initialize(directory):
                 reviewed_at INTEGER,
                 UNIQUE(name, quest)
             );
+            CREATE TABLE IF NOT EXISTS announcements(
+                id INTEGER PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL,
+                published INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS quest_history(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 quest_id INTEGER NOT NULL,
@@ -213,6 +217,9 @@ def initialize(directory):
         registration.initialize(db)
         db.commit()
         db.execute("BEGIN IMMEDIATE")
+        if not any(col[1] == "revision" for col in db.execute("PRAGMA table_info(announcements)")):
+            db.execute("ALTER TABLE announcements ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        rewards.migrate_settled_coins(db)
         if not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
             password = secrets.token_urlsafe(18)
             new_user(db, "admin", password, "admin")
@@ -369,6 +376,41 @@ class Handler(BaseHTTPRequestHandler):
 def member_action(db, path, body, name, role, *, actor_id=None, actor_display=None, review_rewards=False):
     now = int(time.time())
     actor_label = actor_display or name
+    if path == "/api/announcements" and body is None:
+        return {"items": [dict(row) for row in db.execute(
+            "SELECT id,title,content,published FROM announcements WHERE withdrawn=0 ORDER BY published DESC,id DESC"
+        )]}
+    if path == "/api/admin/announcements":
+        if role != "admin":
+            raise Problem(403, "需要管理员权限")
+        if body is None:
+            return {"items": [dict(row) for row in db.execute(
+                "SELECT * FROM announcements ORDER BY published DESC,id DESC"
+            )]}
+        action = body.get("action")
+        if action in ("publish", "edit"):
+            title, content = field(body, "title", 80), field(body, "content", 4000)
+        if action == "publish":
+            notice_id = db.execute("INSERT INTO announcements(title,content,published) VALUES(?,?,?)",
+                                   (title, content, now)).lastrowid
+            details = {"title": title}
+        else:
+            notice_id = body.get("id")
+            if action not in ("edit", "withdraw", "restore") or type(notice_id) is not int or not 0 < notice_id < 2**63:
+                raise Problem(400, "公告操作无效")
+            previous = db.execute("SELECT title,content,withdrawn,revision FROM announcements WHERE id=?", (notice_id,)).fetchone()
+            revision = body.get("revision")
+            if (not previous or type(revision) is not int or previous["revision"] != revision
+                    or bool(previous["withdrawn"]) != (action == "restore")):
+                raise Problem(409, "请重新核对最新公告及发布状态后再操作")
+            details = {"title": previous["title"]}
+            if action == "edit":
+                db.execute("UPDATE announcements SET title=?,content=?,revision=revision+1 WHERE id=?", (title, content, notice_id))
+                details.update(previous_title=previous["title"], title=title, content_changed=previous["content"] != content)
+            else:
+                db.execute("UPDATE announcements SET withdrawn=?,revision=revision+1 WHERE id=?", (int(action == "withdraw"), notice_id))
+        record_audit(db, "announcements", action, f"#{notice_id}", actor_id, actor_label, details)
+        return {}
     if path == "/api/profile":
         if body is not None:
             nickname = field(body, "nickname", 48)
@@ -399,7 +441,7 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
         }
         result.update(name=name, role=role, balance=rewards.balance(db, name))
         result["tasks"] = [dict(r) for r in db.execute("""
-            SELECT q.name, q.mark, q.coins, p.status, p.updated,
+            SELECT q.name, q.mark, COALESCE(p.awarded_coins,q.coins) AS coins, p.status, p.updated,
                    COALESCE(s.review_status,'') AS review_status,
                    COALESCE(s.review_note,'') AS review_note
             FROM progress p
@@ -418,7 +460,7 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
         return {"name": name, "role": role}
     if body is None and path == "/api/quests":
         return {"role": role, "quests": [dict(r) for r in db.execute("""
-            SELECT q.id, q.name, q.detail, q.mark, q.coins, q.capacity,
+            SELECT q.id, q.name, q.detail, q.mark, COALESCE(p.awarded_coins,q.coins) AS coins, q.capacity,
                    q.status AS quest_status,
                    (SELECT COUNT(*) FROM progress WHERE quest=q.id) AS claimed,
                    p.status AS status,
@@ -443,7 +485,7 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
                                  FROM quests WHERE id=?""", (q,q)).fetchone()[0]
             if full:
                 raise Problem(409, "任务名额已满")
-            changed = db.execute("INSERT OR IGNORE INTO progress VALUES(?,?,'taken',?)", (name,q,now))
+            changed = db.execute("INSERT OR IGNORE INTO progress(name,quest,status,updated) VALUES(?,?,'taken',?)", (name,q,now))
         elif body.get("action") == "deliver":
             note = field(body, "note", 1000)
             mime, data = read_image(body)

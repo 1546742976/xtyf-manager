@@ -71,7 +71,7 @@ assert client.get('/vendor/pdfjs/../bridge.js').status_code==404
 print('EXTRACTED_OFFLINE_PDF_ROUTES_OK')
 ''', encoding='utf-8')
         env = dict(os.environ, PROGRESS_DB=str(temporary/'data.db'), FUNDS_DIR=str(temporary/'funds'),
-                   INVOICES_DIR=str(temporary/'invoices'), TASK_ATTACHMENTS_DIR=str(temporary/'attachments'),
+                   ASSOCIATION_DATA_DIR=str(temporary/"data/association"), INVOICES_DIR=str(temporary/'invoices'), TASK_ATTACHMENTS_DIR=str(temporary/'attachments'),
                    PROGRESS_SECRET_PATH=str(temporary/'secret.key'), PROGRESS_INITIAL_ADMIN_PASSWORD='synthetic-package-password', MAIL_MODE='preview')
         subprocess.run([sys.executable, str(probe), str(root)], cwd=root, env=env, check=True)
         print(json.dumps({'source_head': actual_head, 'pdf_resources': len(resources), 'package_sha256': hashlib.sha256(package.read_bytes()).hexdigest(), 'disposable_public_key': True, 'offline_routes': 'passed'}))

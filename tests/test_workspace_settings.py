@@ -120,7 +120,7 @@ class TestWorkspaceSettings(unittest.TestCase):
         self.assertIn('id="countdown-config"', self.admin.get('/').get_data(as_text=True))
         body = {'title': '完整形态考核', 'target_date': '2026-12-12', 'version': initial['version']}
         self.assertEqual(self.member.put('/api/workspace/countdown', json=body).status_code, 403)
-        self.admin.post(f'/api/member/{self.member_id}/profile', json={'role': 'manager'})
+        self.admin.post(f'/api/member/{self.member_id}/profile', json={'role': 'manager', 'role_revision': 0})
         manager = self.member_login()
         self.assertEqual(manager.put('/api/workspace/countdown', json=body).status_code, 403)
         self.assertEqual(manager.get('/api/workspace/countdown').status_code, 200)

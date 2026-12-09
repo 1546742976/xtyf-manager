@@ -36,7 +36,7 @@ class TestMemberProfiles(unittest.TestCase):
         old_session = self.member_client()
         new_username = self.username + "_new"
         response = self.admin.post(f"/api/member/{self.member_id}/profile", json={
-            "name": "管理员统一姓名", "username": new_username, "role": "manager",
+            "name": "管理员统一姓名", "username": new_username, "role": "manager", "role_revision": 0,
             "is_active": True, "group_ids": [group], "project_ids": [project],
             "new_password": "new-admin-reset-pass",
         })

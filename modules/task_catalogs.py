@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import secrets
+from modules.association.manager_bridge import external_identity_conflict, with_guild_identity_lock
 from modules.input_validation import clean_text, valid_password
 import sqlite3
 
 from flask import Blueprint, Response, jsonify, request
 from werkzeug.security import generate_password_hash
 
-from common import current_user, get_db, login_required, manager_required, now_str
+from common import ROLE_NAMES, current_user, get_db, login_required, manager_required, now_str
 from modules.task_validation import MAX_SQLITE_INTEGER, active_ids, normalize_ids
 
 bp = Blueprint("task_catalogs", __name__)
@@ -245,7 +246,7 @@ def member_projects(member_id: int):
 def members_get():
     db = get_db()
     rows = [dict(row) for row in db.execute(
-        "SELECT id,name,username,group_name,role,is_active,deleted_at,must_change_password FROM members "
+        "SELECT id,name,username,group_name,role,role_revision,is_active,deleted_at,must_change_password FROM members "
         "WHERE deleted_at IS NULL OR ? ORDER BY group_name,id",
         (current_user()["role"] == "admin" and request.args.get("include_deleted") == "1",)
     )]
@@ -263,7 +264,8 @@ def members_get():
 
 @bp.route("/api/member", methods=["POST"])
 @manager_required
-def member_create():
+@with_guild_identity_lock
+def member_create(guild_db):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(ok=False, error="请求格式不正确"), 400
@@ -272,12 +274,14 @@ def member_create():
         username = clean_text(data.get('username') or name, '用户名', 64, allow_newlines=False)
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
+    if conflict := external_identity_conflict(guild_db, username):
+        return jsonify(ok=False, error=conflict), 409
     generated = data.get("password") in (None, "")
     password = secrets.token_urlsafe(10) if generated else data["password"]
     if not valid_password(password):
         return jsonify(ok=False, error="初始密码必须为 8 至 1024 位文字"), 400
     role = data.get("role", "member")
-    if not isinstance(role, str) or role not in ("admin", "manager", "member"):
+    if not isinstance(role, str) or role not in ROLE_NAMES:
         return jsonify(ok=False, error="角色必须为有效的文字选项"), 400
     user = current_user()
     if user["role"] != "admin":
@@ -310,7 +314,8 @@ def member_create():
 
 @bp.route("/api/members/import", methods=["POST"])
 @manager_required
-def members_import():
+@with_guild_identity_lock
+def members_import(guild_db):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(ok=False, error="请求格式不正确"), 400
@@ -353,6 +358,8 @@ def members_import():
                 group_name = clean_text(parts[1] if len(parts) > 1 else '', '组别', 200, required=False, allow_newlines=False)
                 if username in existing:
                     raise ValueError(f'用户名 {username} 已存在或在本批重复')
+                if conflict := external_identity_conflict(guild_db, username):
+                    raise ValueError(conflict)
                 existing.add(username)
                 names = [v.strip() for v in group_name.split(';') if v.strip()]
                 if any(v not in groups for v in names):

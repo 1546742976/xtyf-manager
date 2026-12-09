@@ -22,6 +22,15 @@
   gap: 4px;
 }
 
+button.guild-stat-card {
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+}
+button.guild-stat-card:hover, button.guild-stat-card:focus-visible {
+  border-color: currentColor;
+}
 .guild-stat-card small {
   color: var(--muted);
   font-size: 12px;
@@ -566,3 +575,9 @@
     transition: none;
   }
 }
+
+[data-notice-form] { display: grid; gap: .75rem; }
+[data-notice-form] label { display: grid; gap: .35rem; }
+[data-notice-form] button { justify-self: start; }
+[data-notice-list] article { border-top: 1px solid currentColor; margin-top: 1rem; overflow-wrap: anywhere; }
+[data-notice-list] p { white-space: pre-wrap; }

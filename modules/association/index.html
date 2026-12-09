@@ -85,7 +85,10 @@
     </dialog>
   </main>
   <main id="hall" class="hall" hidden>
-    <button type="button" id="music" class="hud-sound" aria-label="声音" aria-pressed="false">声音</button>
+    <nav class="hall-tools room-corner-tools" aria-label="酒馆工具">
+      <a class="wood-sign" id="back-manager" data-staff-link data-scene-spot="staff" href="/guild" hidden title="内部工作台">协会管理</a>
+      <button type="button" id="music" class="hud-sound" aria-label="声音" aria-pressed="false">声音</button>
+    </nav>
     <div class="counter">
       <div class="wide-shot" aria-hidden="true"></div>
       <div class="close-shot">
@@ -100,10 +103,10 @@
               <span class="spot-beacon" aria-hidden="true"></span>
               <span class="spot-plaque"><strong>冒险家名册</strong><small>个人主页</small></span>
             </a>
-            <a class="scene-spot is-staff" id="back-manager" data-staff-link href="/guild" data-scene-spot="staff" style="left:42.8%;top:28%;" hidden>
+            <button class="scene-spot notice-plaque" data-read-notices type="button" aria-haspopup="dialog" aria-label="酒馆公告">
               <span class="spot-beacon" aria-hidden="true"></span>
-              <span class="spot-plaque"><strong>员工通道</strong><small>内部工作台</small></span>
-            </a>
+              <span class="spot-plaque"><strong>酒馆公告</strong><small>协会通告</small></span>
+            </button>
             <a class="scene-spot" href="rewards.html" data-scene-spot="rewards" style="left:56.2%;top:37%;">
               <span class="spot-beacon" aria-hidden="true"></span>
               <span class="spot-plaque"><strong>珍宝柜台</strong><small>奖赏兑换</small></span>
@@ -123,10 +126,15 @@
       <nav class="mobile-scene-dock" aria-label="酒馆快捷去处">
         <a href="profile.html">冒险家名册</a>
         <a href="rewards.html">珍宝柜台</a>
-        <a data-staff-link href="/guild" hidden>员工通道</a>
+        <button data-read-notices type="button" aria-haspopup="dialog">酒馆公告</button>
         <button type="button" data-action="logout">推门离店</button>
       </nav>
     </section>
+    <dialog id="notices" aria-labelledby="notices-title">
+      <h2 id="notices-title" tabindex="-1">酒馆公告</h2>
+      <div class="notice-pages" aria-live="polite"></div>
+      <button class="dark-button" type="button">收起</button>
+    </dialog>
     <dialog id="board" aria-labelledby="board-title">
       <aside class="board-install" aria-labelledby="board-install-title" data-guild-install hidden>
         <strong id="board-install-title">酒保</strong>

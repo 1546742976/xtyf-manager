@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}{{ '我的酒馆档案' if mode == 'archive' else '酒馆成员转正' }}{% endblock %}
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+{% set status = {'done':'已完成','submitted':'待审核','taken':'已领取','approved':'已批准','pending':'待审核','cancelled':'已取消','rejected':'已打回'} %}
+{% block content %}
+<section class="panel">
+{% if mode == 'error' %}
+  <h1>操作未完成</h1><p role="alert">{{ message }}</p>
+  {% if request.view_args.get('file_id') and me.role == 'admin' %}<a href="{{ url_for('promotions.candidate',file_id=request.view_args.file_id) }}">重新核对档案</a> · {% endif %}
+  <a href="{{ url_for('guild_hub.index') if me.role == 'admin' else url_for('account') }}">返回{{ '协会' if me.role == 'admin' else '账户设置' }}</a>
+{% elif mode == 'success' %}
+  <h1>转正已完成</h1><p>梯队成员 ID {{ member_id }}。转正补发的 30 枚铜币已入账。请私下交付初始密码，成员首次改密后可在账户设置查看「我的酒馆档案」。</p>
+  <a href="{{ url_for('guild_hub.index') }}">返回协会</a>
+{% else %}
+  <a href="{{ url_for('account') if mode == 'archive' else url_for('guild_hub.index') }}">返回{{ '账户设置' if mode == 'archive' else '协会' }}</a>
+  <h1>{{ {'candidate':'核对转正账号','preview':'转正结果预览','archive':'我的酒馆档案'}[mode] }}</h1>
+  <p><strong>{{ user.nickname }}</strong> · 酒馆用户名 {{ user.name }} · 档案 #{{ user.id }}</p>
+  <p>姓名 {{ user.real_name or '未登记' }}　学号 {{ user.student_id or '未登记' }}　邮箱 {{ user.email or '未绑定' }}</p>
+  {% if mode == 'candidate' %}
+  <form method="post" class="ux-account-form">
+    {{ csrf() }}
+    <label>内部姓名<input name="name" value="{{ user.real_name }}" required maxlength="64"></label>
+    <label>梯队登录名<input name="username" value="{{ user.name }}" required maxlength="64"></label>
+    <fieldset><legend>专业组（可多选）</legend>{% for group in groups %}<label><input type="checkbox" name="group_ids" value="{{ group.id }}"> {{ group.name }}</label>{% else %}暂无专业组，可先以未分组身份转正。{% endfor %}</fieldset>
+    <label>本人核验方式<select name="method"><option value="code">原酒馆账号确认码</option><option value="manual">已核实联系方式或当面核验</option></select></label>
+    <label>确认码或人工核验依据<input name="evidence" required maxlength="250" autocomplete="off"></label>
+    <p>请与招新名册核对姓名和学号。成员可在酒馆「冒险家名册」取得确认码；人工核验请记录渠道和本人确认情况。</p>
+    <button class="btn primary">预览转正结果</button>
+  </form>
+  {% elif mode == 'preview' %}
+    <p>将创建梯队队员 <strong>{{ target.name }}（{{ target.username }}）</strong> · {{ selected|map(attribute='name')|join('、') or '未分组' }}。</p>
+    <p>核验依据：{{ evidence }}。旧酒馆登录及会话将失效，历史记录接续到新账号。</p>
+    {% if matches %}<p role="alert">存在同名内部成员，请核对：{% for m in matches %}{{ m.name }}（{{ m.username }}，#{{ m.id }}，匹配{{ m.matched_on|join("、") }}） {% endfor %}。若为同一人，请停止办理并核对已有账号。</p>{% endif %}
+    <p>本次补发 <strong>{{ bonus }} 铜币</strong>，转正后可用 <strong>{{ after }} 铜币</strong>。</p>
+  {% endif %}
+  <h2>铜币与兑换</h2>
+  <p>完成委托所得 {{ history.earned }} · 已批准花费 {{ history.spent }} · 待审核预留 {{ history.pending }}{% if mode == 'archive' %} · 转正补发 {{ history.bonus }}{% endif %} · 当前可用 <strong>{{ history.balance }}</strong></p>
+  <ul>{% for order in history.orders %}<li>#{{ order.id }} {{ order.title }} · {{ order.cost }} 铜币 · {{ status[order.status] }} · {{ order.created|guild_time }} {{ order.cancel_reason or '' }}</li>{% else %}<li>暂无兑换记录</li>{% endfor %}</ul>
+  <h2>委托与结案记录</h2>
+  <ul>{% for t in history.tasks %}<li>{{ t.name }} · {{ status[t.status] }}{% if t.status == 'done' %} · +{{ t.coins }} 铜币{% endif %}
+    {% if t.note %}<p>交付：{{ t.note }}</p>{% endif %}{% if t.review_note %}<p>审核：{{ t.review_note }} {{ t.reviewed_by_name }}</p>{% endif %}
+    {% if mode == 'archive' and t.has_image %}<a href="{{ url_for('promotions.attachment',kind='submission',item=t.submission) }}">查看交付图片</a>{% endif %}
+    {% if mode == 'candidate' and t.status != 'done' %}
+      <details><summary>无法继续，手动结案</summary><form method="post" action="{{ url_for('promotions.close_claim',file_id=user.id,quest=t.quest) }}" class="ux-account-form">
+        {{ csrf() }}<input type="hidden" name="state" value="{{ t.status }}/{{ t.updated }}">
+        <label>结案原因<input name="reason" required maxlength="300"></label><button class="btn">确认结案并释放名额（不发委托报酬）</button>
+      </form></details>
+    {% endif %}</li>{% endfor %}
+    {% for t in history.closed %}<li>{{ t.title }} · {{ status[t.former_status] }}后结案 · {{ t.closed|guild_time }} · {{ t.actor }}：{{ t.reason }}
+    {% if t.note %}<p>原交付：{{ t.note }}</p>{% endif %}{% if t.review_note %}<p>原审核：{{ t.review_note }} {{ t.original.reviewed_by_name or '' }}</p>{% endif %}
+    {% if mode == 'archive' and t.has_image %}<a href="{{ url_for('promotions.attachment',kind='closed',item=t.id) }}">查看原交付图片</a>{% endif %}</li>{% endfor %}
+    {% if not history.tasks and not history.closed %}<li>暂无委托</li>{% endif %}</ul>
+  {% if mode == 'preview' %}
+    {% if history.tasks|rejectattr('status','equalto','done')|list %}<p role="alert">还有未结委托。请先完成交付和审核，或记录原因后结案。</p>
+    {% else %}<form method="post" action="{{ url_for('promotions.confirm',file_id=user.id) }}" class="ux-account-form">
+      {{ csrf() }}<input type="hidden" name="token" value="{{ token }}">
+      <label>梯队初始密码<input type="password" name="password" required minlength="8" maxlength="1024" autocomplete="new-password"></label>
+      {% if matches %}<label><input type="checkbox" name="distinct_people" value="yes" required> 已逐一核对列出的同名内部成员，均为不同人员。</label>{% endif %}
+      <label><input type="checkbox" name="verified" value="yes" required> 已核对本人身份、同名成员及以上明细，确认需要创建新梯队账号。</label>
+      <button class="btn primary">确认将「{{ user.name }}」转为梯队队员</button>
+    </form>{% endif %}
+    <a href="{{ url_for('promotions.candidate',file_id=user.id) }}">返回核对</a>
+  {% elif mode == 'archive' %}
+    <h2>可兑换奖赏</h2>
+    {% for item in items %}<form method="post" action="{{ url_for('promotions.redeem') }}">
+      {{ csrf() }}<input type="hidden" name="id" value="{{ item.id }}"><input type="hidden" name="price" value="{{ item.price }}">
+      <input type="hidden" name="key" value="{{ key }}-{{ item.id }}"><p>{{ item.title }} · {{ item.price }} 铜币 · 剩余 {{ item.stock }}
+      <button class="btn" {% if not item.stock or item.price > history.balance %}disabled{% endif %}>申请兑换</button></p>
+    </form>{% else %}<p>暂无上架奖赏</p>{% endfor %}
+  {% endif %}
+{% endif %}
+</section>
+{% endblock %}

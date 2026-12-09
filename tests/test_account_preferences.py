@@ -53,7 +53,8 @@ class TestAccountPreferences(unittest.TestCase):
     def test_roles_can_only_save_their_own_theme(self):
         member_id = self.member.get('/api/account/profile').get_json()['profile']['id']
         for role in ('member', 'manager', 'admin'):
-            self.admin.post(f'/api/member/{member_id}/profile', json={'role': role})
+            revision = next(m['role_revision'] for m in self.admin.get('/api/members').json['members'] if m['id'] == member_id)
+            self.admin.post(f'/api/member/{member_id}/profile', json={'role': role, 'role_revision': revision})
             client = self.login_member()
             self.assertEqual(client.post('/api/account/preferences', json={'theme': 'dark'}).status_code, 200)
             self.assertEqual(client.post('/api/account/preferences', json={'theme': 'light', 'member_id': 1}).status_code, 400)

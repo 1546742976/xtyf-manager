@@ -6,6 +6,7 @@ import atexit
 from unittest.mock import patch
 
 _TEMP = tempfile.TemporaryDirectory()
+os.environ["ASSOCIATION_DATA_DIR"] = os.path.join(_TEMP.name, "data", "association")
 os.environ["PROGRESS_DB"] = os.path.join(_TEMP.name, "data.db")
 os.environ["FUNDS_DIR"] = os.path.join(_TEMP.name, "funds")
 os.environ["INVOICES_DIR"] = os.path.join(_TEMP.name, "invoices")

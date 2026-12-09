@@ -13,8 +13,8 @@
 
   const MARK_LABELS = { '视': '视觉', '机': '机械', '控': '电控', '宣': '宣传', '硬': '硬件' };
   const ROLE_LABELS = { member: '成员', reader: '只读', admin: '协会管理员' };
-  const ACTION_LABELS = { publish: '发布', edit: '修改', withdraw: '撤回', restore: '恢复发布', approve: '审核通过', reject: '审核打回', remove: '下架', relist: '重新上架', delete: '删除', cancel: '撤销' };
-  const CATEGORY_LABELS = { quests: '委托任务', deliveries: '交付审核', users: '外部用户', rewards: '奖赏柜台', mail: '邮件配置', redemptions: '兑换管理' };
+  const ACTION_LABELS = { promote: '转为梯队队员', close: '委托结案', publish: '发布', edit: '修改', withdraw: '撤回', restore: '恢复发布', approve: '审核通过', reject: '审核打回', remove: '下架', relist: '重新上架', delete: '删除', cancel: '撤销' };
+  const CATEGORY_LABELS = { announcements: '酒馆公告', quests: '委托任务', deliveries: '交付审核', users: '外部用户', rewards: '奖赏柜台', mail: '邮件配置', redemptions: '兑换管理' };
   const REDEMPTION_LABELS = { pending: '待审核', approved: '已通过', cancelled: '已撤销' };
   const REDEMPTION_MAIL_LABELS = { pending: '邮件排队中', sent: '邮件已处理', failed: '邮件发送失败，将重试', skipped: '未通知' };
   const MAIL_SOURCE_LABELS = {
@@ -59,6 +59,107 @@
     return data;
   }
 
+  function mountNoticeAdmin(panel, request) {
+    const form = panel.querySelector('form');
+    const submit = form.querySelector('[type="submit"]');
+    const cancel = form.querySelector('[data-cancel-edit]');
+    const feedback = panel.querySelector('[role="status"]');
+    const list = panel.querySelector('[data-notice-list]');
+    let editing = null;
+    let revision = 0;
+
+    function clearEditor() {
+      editing = null;
+      form.reset();
+      submit.textContent = '发布公告';
+      cancel.hidden = true;
+    }
+    cancel.addEventListener('click', clearEditor);
+
+    async function refresh() {
+      const current = ++revision;
+      try {
+        const {items} = await request();
+        if (current !== revision) return;
+        list.textContent = items.length ? '' : '暂无酒馆公告';
+        for (const item of items) {
+          const row = document.createElement('article');
+          const heading = document.createElement('h3');
+          const date = document.createElement('small');
+          const content = document.createElement('p');
+          heading.textContent = item.title;
+          date.textContent = new Date(item.published * 1000).toLocaleDateString('zh-CN') + (item.withdrawn ? ' · 已撤下' : '');
+          content.textContent = item.content;
+          row.append(heading, date, content);
+          if (!item.withdrawn) {
+            const edit = document.createElement('button');
+            edit.type = 'button';
+            edit.className = 'btn';
+            edit.textContent = '修改';
+            edit.onclick = () => {
+              const hasStaleDraft = editing?.id === item.id && editing.revision !== item.revision;
+              editing = item;
+              if (!hasStaleDraft) {
+                form.elements.title.value = item.title;
+                form.elements.content.value = item.content;
+              } else {
+                feedback.textContent = '已选中最新版本，请核对下方公告与草稿后保存。';
+              }
+              cancel.hidden = false;
+              submit.textContent = '保存修改';
+              form.elements.title.focus();
+            };
+            row.append(edit);
+          }
+          const action = item.withdrawn ? 'restore' : 'withdraw';
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'btn';
+          toggle.textContent = item.withdrawn ? '恢复发布' : '撤下';
+          toggle.onclick = async () => {
+            if (action === 'withdraw' && !window.confirm(`撤下公告《${item.title}》？撤下后酒馆成员将看不到这条公告，可在此恢复发布。`)) return;
+            toggle.disabled = true;
+            try {
+              await request({action, id: item.id, revision: item.revision});
+              if (editing?.id === item.id) clearEditor();
+              feedback.textContent = action === 'restore' ? '公告已恢复发布' : '公告已撤下';
+              await refresh();
+            } catch (error) {
+              feedback.textContent = error.message;
+              if (error.status === 409) await refresh();
+            }
+            finally { toggle.disabled = false; }
+          };
+          row.append(toggle);
+          list.append(row);
+        }
+      } catch (error) { feedback.textContent = error.message; }
+    }
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (form.inert) return;
+      form.inert = true;
+      try {
+        const action = editing === null ? 'publish' : 'edit';
+        await request({action, id: editing?.id, revision: editing?.revision, title: form.elements.title.value, content: form.elements.content.value});
+        clearEditor();
+        feedback.textContent = action === 'publish' ? '公告已发布' : '修改已保存';
+        await refresh();
+      } catch (error) {
+        feedback.textContent = error.message;
+        if (error.status === 409) {
+          await refresh();
+          feedback.textContent += ' 当前草稿已保留；请对照下方最新公告，重新选择修改。';
+        }
+      }
+      finally { form.inert = false; }
+    });
+    return refresh;
+  }
+
+  const noticePanel = document.querySelector('[data-notice-admin]');
+  const refreshNotices = noticePanel && mountNoticeAdmin(noticePanel, body => apiJson('/association/api/admin/announcements', body));
+
   function openDialog(id) {
     document.getElementById(id)?.showModal();
   }
@@ -82,6 +183,8 @@
     panes.forEach(pane => {
       pane.hidden = pane.dataset.pane !== name;
     });
+    if (name === 'announcements') refreshNotices();
+    if (name === 'logs') loadLogs();
     if (name === 'redemptions' && state) loadRedemptions();
   }
 
@@ -97,16 +200,33 @@
       deliveriesTab.textContent = s.pending_reviews > 0 ? `交付审核 (${s.pending_reviews})` : '交付审核';
     }
     const cards = [
-      ['发布中委托', s.active_quests],
-      ['已撤回委托', s.withdrawn_quests],
-      ['待审核交付', s.pending_reviews || 0],
-      ['累计领取 / 已通过', `${s.total_claims} / ${s.total_deliveries}`],
-      ['外部冒险家（封禁）', `${s.external_users}（${s.banned_users}）`],
-      ['在架奖赏', s.active_rewards],
+      ['发布中委托', s.active_quests, 'quests', 'active'],
+      ['已撤回委托', s.withdrawn_quests, 'quests', 'withdrawn'],
+      ['待审核交付', s.pending_reviews || 0, 'deliveries', 'pending'],
+      ['累计领取 / 已通过', `${s.total_claims} / ${s.total_deliveries}`, 'quests'],
+      ['外部冒险家（封禁）', `${s.external_users}（${s.banned_users}）`, 'users'],
+      ['在架奖赏', s.active_rewards, 'rewards'],
     ];
-    statsEl.replaceChildren(...cards.map(([label, value]) => {
-      const card = el('div', 'guild-stat-card');
+    statsEl.replaceChildren(...cards.map(([label, value, target, status = '']) => {
+      const tab = tabsEl.querySelector(`[data-tab="${target}"]`);
+      const card = el(tab ? 'button' : 'div', 'guild-stat-card');
       card.append(el('small', '', label), el('strong', '', value));
+      if (tab) {
+        card.type = 'button';
+        card.addEventListener('click', () => {
+          switchTab(target);
+          const pane = panes.find(item => item.dataset.pane === target);
+          if (target === 'quests' || target === 'deliveries' || target === 'users') {
+            const prefix = {quests: 'quest', deliveries: 'delivery', users: 'user'}[target];
+            document.getElementById(prefix + '-filter-q').value = '';
+            document.getElementById(prefix + '-filter-status').value = status;
+            if (target === 'quests') document.getElementById('quest-filter-mark').value = '';
+            ({quests: renderQuests, deliveries: renderDeliveries, users: renderUsers})[target]();
+          }
+          tab.focus({preventScroll: true});
+          pane.scrollIntoView({block: 'nearest'});
+        });
+      }
       return card;
     }));
   }
@@ -308,18 +428,40 @@
     }));
   }
 
-  function renderLogs() {
-    const tbody = document.getElementById('guild-logs-body');
-    const cat = document.getElementById('log-filter-category').value;
-    const q = (document.getElementById('log-filter-q').value || '').trim().toLowerCase();
-    const filtered = state.logs.filter(item => {
-      if (cat && item.category !== cat) return false;
-      if (q) {
-        const hay = `${item.actor_name} ${item.action} ${item.target} ${JSON.stringify(item.details)}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+  let logPages = [null];
+  let nextLogPage = null;
+  let logRequest = 0;
+
+  async function loadLogs(pages = [null]) {
+    const current = ++logRequest;
+    const previous = document.getElementById('log-prev');
+    const next = document.getElementById('log-next');
+    const label = document.getElementById('log-page');
+    const params = new URLSearchParams({
+      category: document.getElementById('log-filter-category').value,
+      q: document.getElementById('log-filter-q').value.trim(),
     });
+    if (pages.at(-1)) params.set('before', pages.at(-1));
+    previous.disabled = next.disabled = true;
+    label.textContent = '读取中…';
+    try {
+      const data = await apiJson('/api/guild-hub/logs?' + params);
+      if (current !== logRequest) return;
+      logPages = pages;
+      nextLogPage = data.next_before;
+      renderLogs(data.items);
+      label.textContent = '第 ' + pages.length + ' 页';
+      previous.disabled = pages.length === 1;
+      next.disabled = nextLogPage === null;
+    } catch (error) {
+      if (current !== logRequest) return;
+      document.getElementById('guild-logs-body').replaceChildren();
+      label.textContent = error.message;
+    }
+  }
+
+  function renderLogs(filtered) {
+    const tbody = document.getElementById('guild-logs-body');
     if (!filtered.length) {
       const tr = el('tr');
       const td = el('td', '', '暂无操作日志。');
@@ -343,7 +485,7 @@
         cell('时间', formatTime(item.created_at)),
         cell('分类', CATEGORY_LABELS[item.category] || item.category),
         cell('操作人', item.actor_name || '—'),
-        cell('动作', item.action),
+        cell('动作', item.category === 'announcements' && item.action === 'withdraw' ? '撤下' : (ACTION_LABELS[item.action] || item.action)),
         cell('目标', item.target || '—'),
         cell('详情', detailText || '—', 'detail'),
       );
@@ -377,7 +519,7 @@
 
     tbody.replaceChildren(...filtered.map(u => {
       const tr = el('tr');
-      const nickLine = [u.nickname, u.real_name, u.student_id].filter(Boolean).join(' / ') || '—';
+      const nickLine = [u.nickname, u.real_name, u.student_id ? '***' + u.student_id.slice(-4) : ''].filter(Boolean).join(' / ') || '—';
       const cell = (label, text) => {
         const td = el('td', '', text);
         td.dataset.label = label;
@@ -430,6 +572,11 @@
           openUserAction('ban', u);
         }
       });
+      if (u.role === 'member' && !u.is_banned) {
+        const promote = el('a', 'btn sm primary', '转为梯队队员');
+        promote.href = '/guild/promotions/' + u.file_id;
+        ops.append(promote);
+      }
       addOp('重置密码', '', () => openUserAction('reset-password', u));
       addOp('改邮箱', '', () => openUserAction('email', u));
       addOp('改用户名', '', () => openUserAction('rename', u));
@@ -883,8 +1030,10 @@
   ['delivery-filter-q', 'delivery-filter-status'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', () => state && renderDeliveries());
   });
+  document.getElementById('log-prev').addEventListener('click', () => loadLogs(logPages.slice(0, -1)));
+  document.getElementById('log-next').addEventListener('click', () => loadLogs([...logPages, nextLogPage]));
   ['log-filter-category', 'log-filter-q'].forEach(id => {
-    document.getElementById(id).addEventListener('input', () => state && renderLogs());
+    document.getElementById(id).addEventListener('input', () => loadLogs());
   });
   ['user-filter-q', 'user-filter-status'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', () => state && renderUsers());
@@ -1100,7 +1249,7 @@
     renderStats();
     renderQuests();
     renderDeliveries();
-    renderLogs();
+    if (activeTab === 'logs') await loadLogs(logPages);
     renderUsers();
     renderRewardsAndMail();
     if (activeTab === 'redemptions') await loadRedemptions();

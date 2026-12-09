@@ -215,6 +215,7 @@ class UpgradeFromMainTests(unittest.TestCase):
             env = os.environ.copy()
             env.pop("PYTHONPATH", None)
             env.update({
+                "ASSOCIATION_DATA_DIR": str(root / "data/association"),
                 "PROGRESS_DB": str(root / "data.db"),
                 "PROGRESS_SECRET_PATH": str(root / "secret.key"),
                 "PROGRESS_INITIAL_ADMIN_PASSWORD": "ci-upgrade-fixture-only",

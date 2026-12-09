@@ -12,7 +12,7 @@ from flask import Blueprint, current_app, jsonify, render_template, request
 
 from common import ROLE_NAMES, current_user, get_db, login_required
 from modules import mail_service
-from . import manager_bridge, registration, rewards, server, web_push
+from . import manager_bridge, promotion_storage, registration, rewards, server, web_push
 
 bp = Blueprint("guild_hub", __name__)
 
@@ -74,7 +74,7 @@ def _validate_quest_payload(body, *, partial_require_capacity=True):
 def _require_external_user(db, username):
     row = db.execute(
         """SELECT * FROM users WHERE name=?
-           AND name NOT IN (SELECT owner FROM manager_identities)""",
+           AND name NOT IN (SELECT owner FROM manager_identities) AND name NOT IN (SELECT owner FROM guild_promotions)""",
         (username,),
     ).fetchone()
     if not row:
@@ -97,6 +97,48 @@ def _check_email_available_everywhere(db, email, *, exclude_user=None):
 @login_required
 def index():
     return render_template("guild.html", me=current_user(), page="guild", role_names=ROLE_NAMES)
+
+
+def _audit_logs(db, is_admin, limit, *, category="", query="", before=None):
+    conditions = []
+    args = []
+    if not is_admin:
+        conditions.append("category!='redemptions' AND action NOT IN ('promote','close')")
+    if category:
+        conditions.append("category=?")
+        args.append(category)
+    if query:
+        conditions.append("instr(lower(actor_name || ' ' || action || ' ' || target || ' ' || details_json), lower(?))>0")
+        args.append(query)
+    if before is not None:
+        conditions.append("id<?")
+        args.append(before)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    logs = []
+    for row in db.execute("SELECT * FROM guild_audit_logs" + where + " ORDER BY id DESC LIMIT ?", (*args, limit)):
+        entry = dict(row)
+        try:
+            entry["details"] = json.loads(entry.pop("details_json") or "{}")
+        except ValueError:
+            entry["details"] = {}
+        logs.append(entry)
+    return logs
+
+
+@bp.get("/api/guild-hub/logs")
+@login_required
+def audit_logs():
+    before = request.args.get("before")
+    if before is not None:
+        before = request.args.get("before", type=int)
+        if before is None or not 0 < before < 2**63:
+            raise server.Problem(400, "日志分页位置无效")
+    page_size = 30
+    with closing(_connect()) as db:
+        rows = _audit_logs(db, current_user()["role"] == "admin", page_size + 1,
+                           category=request.args.get("category", ""), query=request.args.get("q", "").strip(),
+                           before=before)
+    return jsonify(items=rows[:page_size], next_before=rows[page_size-1]["id"] if len(rows)>page_size else None)
 
 
 @bp.get("/api/guild-hub/overview")
@@ -145,7 +187,7 @@ def overview():
             dict(r)
             for r in db.execute(
                 """SELECT s.id AS submission, p.quest AS quest_id, q.name AS quest_name,
-                          q.mark AS quest_mark, q.coins, q.status AS quest_status,
+                          q.mark AS quest_mark, COALESCE(p.awarded_coins,q.coins) AS coins, q.status AS quest_status,
                           p.name AS user_name, COALESCE(NULLIF(pr.nickname,''), p.name) AS display_name,
                           COALESCE(u.email,'') AS user_email,
                           p.status AS progress_status, p.updated,
@@ -162,18 +204,11 @@ def overview():
             )
         ]
 
-        logs = []
-        for r in db.execute("SELECT * FROM guild_audit_logs WHERE ? OR category!='redemptions' ORDER BY id DESC LIMIT 120", (is_admin,)):
-            entry = dict(r)
-            try:
-                entry["details"] = json.loads(entry.pop("details_json") or "{}")
-            except ValueError:
-                entry["details"] = {}
-            logs.append(entry)
+        logs = _audit_logs(db, is_admin, 120)
 
         ext_count_row = db.execute(
             """SELECT COUNT(*) AS total, COALESCE(SUM(is_banned), 0) AS banned
-               FROM users WHERE name NOT IN (SELECT owner FROM manager_identities)"""
+               FROM users WHERE name NOT IN (SELECT owner FROM guild_promotions) AND name NOT IN (SELECT owner FROM manager_identities)"""
         ).fetchone()
         active_rewards_count = db.execute("SELECT COUNT(*) FROM rewards WHERE active=1").fetchone()[0]
 
@@ -202,15 +237,15 @@ def overview():
 
         if is_admin:
             user_rows = db.execute(
-                """SELECT u.name, u.role, COALESCE(u.email,'') AS email, u.real_name, u.student_id,
+                """SELECT f.id AS file_id, u.name, u.role, COALESCE(u.email,'') AS email, u.real_name, u.student_id,
                           u.is_banned, u.banned_reason, u.banned_at, u.created_at, u.updated_at,
                           COALESCE(pr.nickname,'') AS nickname, COALESCE(pr.bio,'') AS bio,
                           (SELECT COUNT(*) FROM progress p WHERE p.name=u.name) AS claimed_count,
                           (SELECT COUNT(*) FROM progress p WHERE p.name=u.name AND p.status='done') AS done_count,
                           (SELECT COUNT(*) FROM redemptions d WHERE d.member=u.name) AS redemption_count
-                   FROM users u
+                   FROM users u JOIN guild_files f ON f.username=u.name
                    LEFT JOIN profiles pr ON pr.name = u.name
-                   WHERE u.name NOT IN (SELECT owner FROM manager_identities)
+                   WHERE u.name NOT IN (SELECT owner FROM guild_promotions) AND u.name NOT IN (SELECT owner FROM manager_identities)
                    ORDER BY u.is_banned ASC, u.created_at DESC, u.name ASC"""
             ).fetchall()
             payload["users"] = [
@@ -266,7 +301,7 @@ def create_quest():
     name, detail, mark, coins, capacity = _validate_quest_payload(body, partial_require_capacity=False)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         qid = db.execute(
             """INSERT INTO quests(name,detail,mark,coins,capacity,status,created_by_id,created_by_name,created_at,updated_by_id,updated_by_name,updated_at)
                VALUES(?,?,?,?,?,'active',?,?,?,?,?,?)""",
@@ -287,7 +322,7 @@ def edit_quest(qid):
     name, detail, mark, coins, capacity = _validate_quest_payload(body)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = db.execute("SELECT * FROM quests WHERE id=?", (qid,)).fetchone()
         if not row:
             raise server.Problem(404, "委托不存在")
@@ -320,7 +355,7 @@ def withdraw_quest(qid):
     reason = raw_reason.strip()
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = db.execute("SELECT * FROM quests WHERE id=?", (qid,)).fetchone()
         if not row:
             raise server.Problem(404, "委托不存在")
@@ -347,7 +382,7 @@ def restore_quest(qid):
     actor = current_user()
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = db.execute("SELECT * FROM quests WHERE id=?", (qid,)).fetchone()
         if not row:
             raise server.Problem(404, "委托不存在")
@@ -429,7 +464,7 @@ def approve_delivery(sid):
     review_note = raw_note.strip()
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = db.execute(
             """SELECT s.id, s.name, s.quest, p.status AS progress_status,
                       q.name AS quest_name, q.coins,
@@ -445,7 +480,8 @@ def approve_delivery(sid):
             raise server.Problem(404, "交付记录不存在")
         if row["progress_status"] != "submitted":
             raise server.Problem(409, "该交付当前不在待审核状态")
-        db.execute("UPDATE progress SET status='done', updated=? WHERE name=? AND quest=?", (now, row["name"], row["quest"]))
+        db.execute("UPDATE progress SET status='done', updated=?, awarded_coins=? WHERE name=? AND quest=?",
+                   (now, row["coins"], row["name"], row["quest"]))
         db.execute(
             """UPDATE submissions SET review_status='approved', review_note=?,
                reviewed_by_id=?, reviewed_by_name=?, reviewed_at=? WHERE id=?""",
@@ -482,7 +518,7 @@ def reject_delivery(sid):
     reason = server.field(body, "reason", 300)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = db.execute(
             """SELECT s.id, s.name, s.quest, p.status AS progress_status,
                       q.name AS quest_name, q.coins,
@@ -584,10 +620,10 @@ def create_external_user():
         raise server.Problem(400, "昵称最多 48 个字符")
     real_name = registration.validate_real_name(body.get("real_name", ""), server.Problem)
     student_id = registration.validate_student_id(body.get("student_id", ""), server.Problem)
-    if manager_bridge.manager_identifier(username):
-        raise server.Problem(409, "该用户名已被内部成员占用")
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
+        if manager_bridge.manager_identifier(username):
+            raise server.Problem(409, "该用户名已被内部成员占用")
         if db.execute("SELECT 1 FROM manager_identities WHERE owner=?", (username,)).fetchone():
             raise server.Problem(409, "该用户名为系统保留账号")
         if email:
@@ -617,7 +653,7 @@ def ban_external_user(username):
     reason = raw_reason.strip() if banned else ""
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         _require_external_user(db, username)
         db.execute(
             """UPDATE users SET is_banned=?, banned_reason=?, banned_at=?, updated_at=?
@@ -648,7 +684,7 @@ def reset_external_password(username):
     salt = secrets.token_hex(16)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         _require_external_user(db, username)
         db.execute(
             "UPDATE users SET salt=?, hash=?, updated_at=? WHERE name=?",
@@ -674,7 +710,7 @@ def update_external_email(username):
     email = registration.normalize_email(raw_email, server.Problem) if raw_email.strip() else None
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = _require_external_user(db, username)
         old_email = row["email"] or ""
         if email:
@@ -699,11 +735,11 @@ def rename_external_user(username):
     new_name = server.validate_username(body.get("new_name"))
     if new_name == username:
         raise server.Problem(400, "新用户名与当前用户名相同")
-    if manager_bridge.manager_identifier(new_name):
-        raise server.Problem(409, "该用户名已被内部成员占用")
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
+        if manager_bridge.manager_identifier(new_name):
+            raise server.Problem(409, "该用户名已被内部成员占用")
         _require_external_user(db, username)
         if db.execute(
             "SELECT 1 FROM users WHERE name=? UNION ALL SELECT 1 FROM manager_identities WHERE owner=?",
@@ -736,7 +772,7 @@ def update_external_role(username):
         raise server.Problem(400, "无效权限")
     now = int(time.time())
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = _require_external_user(db, username)
         db.execute("UPDATE users SET role=?, updated_at=? WHERE name=?", (new_role, now, username))
         server.record_audit(
@@ -753,7 +789,7 @@ def delete_external_user(username):
     if body.get("confirm_name") != username:
         raise server.Problem(400, "请输入完整的目标用户名以确认彻底删除")
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = _require_external_user(db, username)
         email = row["email"] or ""
         deleted_sessions = db.execute("DELETE FROM sessions WHERE name=?", (username,)).rowcount
@@ -786,7 +822,7 @@ def add_reward():
     actor = _require_internal_admin()
     body = _json_body()
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         rewards.dispatch(db, "/api/rewards/add", body, actor["name"], "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "add", body.get("title", ""), actor["id"], actor["name"], {"price": body.get("price"), "stock": body.get("stock", 1)})
     return jsonify(ok=True)
@@ -799,7 +835,7 @@ def update_reward_stock(rid):
     body = _json_body()
     payload = dict(body, id=rid)
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         rewards.dispatch(db, "/api/rewards/stock", payload, actor["name"], "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "stock", f"#{rid}", actor["id"], actor["name"], {"stock": body.get("stock")})
     return jsonify(ok=True)
@@ -817,7 +853,7 @@ def edit_reward(rid):
     stock = rewards.validate_stock(body.get("stock"), server.Problem)
     image = server.read_image(body) if "image" in body else None
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         rewards.update_details(db, rid, revision, price, stock, image, server.Problem)
         server.record_audit(db, "rewards", "edit", f"#{rid}", actor["id"], actor["name"],
                             {"price": price, "stock": stock, "photo_changed": image is not None})
@@ -829,7 +865,7 @@ def edit_reward(rid):
 def remove_reward(rid):
     actor = _require_internal_admin()
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         rewards.dispatch(db, "/api/rewards/remove", {"id": rid}, actor["name"], "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "remove", f"#{rid}", actor["id"], actor["name"], {})
     return jsonify(ok=True)
@@ -840,7 +876,7 @@ def remove_reward(rid):
 def relist_reward(rid):
     actor = _require_internal_admin()
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = db.execute("SELECT active FROM rewards WHERE id=?", (str(rid),)).fetchone()
         if row is None:
             raise server.Problem(404, "奖赏不存在或已删除")
@@ -855,7 +891,7 @@ def relist_reward(rid):
 def delete_reward(rid):
     actor = _require_internal_admin()
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         title = rewards.delete_unused(db, rid, server.Problem)
         server.record_audit(db, "rewards", "delete", f"#{rid}", actor["id"], actor["name"], {"title": title})
     return jsonify(ok=True)
@@ -930,7 +966,7 @@ def manage_redemption(oid, action):
         raise server.Problem(400, "邮件通知选项不合法")
     recipient = ""
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         order = db.execute("""SELECT d.*,r.title FROM redemptions d JOIN rewards r ON r.id=d.reward
                               WHERE d.id=?""", (str(oid),)).fetchone()
         if not order:
@@ -989,7 +1025,7 @@ def save_mail_settings():
         raise server.Problem(400, "管理员收件邮箱格式不正确")
 
     with closing(_connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         existing = db.execute("SELECT * FROM mail_config WHERE id=1").fetchone()
         if not use_override:
             if recipient:

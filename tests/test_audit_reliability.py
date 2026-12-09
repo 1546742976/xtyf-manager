@@ -38,7 +38,7 @@ class TestAccountInputBounds(unittest.TestCase):
         original_hash = app_module.generate_password_hash
 
         def hash_with_promotion(value):
-            promoted = self.client.post(f'/api/member/{ids[1]}/role', json={'role': 'admin'})
+            promoted = self.client.post(f'/api/member/{ids[1]}/role', json={'role': 'admin', 'role_revision': 0})
             self.assertEqual(promoted.status_code, 200)
             return original_hash(value)
 

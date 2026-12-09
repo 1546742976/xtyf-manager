@@ -16,7 +16,7 @@
       <label>用户名（默认姓名）<input name="username" maxlength="64"></label>
       <label{% if me.role != 'admin' %} class="span-2"{% endif %}>初始密码（留空随机生成）<input name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" placeholder="8 至 1024 位"></label>
       {% if me.role == 'admin' %}
-      <label>角色<select name="role"><option value="member">成员</option><option value="manager">项管</option><option value="admin">超级管理员</option></select></label>
+      <label>角色<select name="role"><option value="member">成员</option><option value="reserve">梯队队员</option><option value="manager">项管</option><option value="admin">超级管理员</option></select></label>
       {% endif %}
       <fieldset class="span-2"><legend>专业组（技能方向，可多选）</legend><div id="member-create-groups" class="choice-host"></div></fieldset>
       <fieldset class="span-2"><legend>造车组别（可多选）</legend><div id="member-create-projects" class="choice-host"></div></fieldset>
@@ -36,7 +36,7 @@
     {% if me.role == "admin" %}<label class="toolbar-field"><input type="checkbox" id="m-show-deleted"> 显示已删除成员</label>{% endif %}
     <select id="m-filter-role">
       <option value="">全部角色</option>
-      <option value="member">成员</option>
+      <option value="member">成员</option><option value="reserve">梯队队员</option>
       <option value="manager">项管</option>
       <option value="admin">超级管理员</option>
     </select>

@@ -11,20 +11,21 @@ import re
 from flask import Blueprint, jsonify, request, session
 from werkzeug.security import generate_password_hash
 
-from common import avatar_url, current_user, get_db, login_required
+from common import ROLE_NAMES, avatar_url, current_user, get_db, login_required
+from modules.association.manager_bridge import external_identity_conflict, with_guild_identity_lock
 from modules.task_catalogs import _set_member_groups, _set_member_projects
 from modules.task_validation import MAX_SQLITE_INTEGER, active_ids, normalize_ids
 from modules.workspace_settings import DARK_THEMES, LIGHT_THEMES, THEME_MODES, preferences
 
 bp = Blueprint("member_profiles", __name__)
 SELF_FIELDS = frozenset({"username", "group_ids", "project_ids"})
-ADMIN_FIELDS = SELF_FIELDS | {"name", "role", "is_active", "new_password"}
-ROLES = frozenset({"member", "manager", "admin"})
+ADMIN_FIELDS = SELF_FIELDS | {"name", "role", "role_revision", "is_active", "new_password"}
+ROLES = frozenset(ROLE_NAMES)
 
 
 def _profile(db: sqlite3.Connection, member_id: int) -> dict | None:
     row = db.execute(
-        "SELECT id,name,username,role,is_active,deleted_at,avatar_key FROM members WHERE id=?", (member_id,)
+        "SELECT id,name,username,role,role_revision,is_active,deleted_at,avatar_key FROM members WHERE id=?", (member_id,)
     ).fetchone()
     if row is None:
         return None
@@ -50,9 +51,16 @@ def _clean_text(value: object, label: str, max_length: int) -> tuple[str, str | 
     return cleaned, None
 
 
-def _save(member_id: int, as_admin: bool):
+def role_version_conflict(data, target):
+    revision = data.get("role_revision")
+    if type(revision) is not int or revision != target["role_revision"]:
+        return jsonify(ok=False, reason="role_conflict", error="请刷新成员资料，重新核对当前角色后再保存"), 409
+
+
+@with_guild_identity_lock
+def _save(guild_db, member_id: int, as_admin: bool):
     actor = current_user()
-    if as_admin and actor["role"] != "admin":
+    if not actor or (as_admin and actor["role"] != "admin"):
         return jsonify(ok=False, error="仅超级管理员可修改其他成员资料"), 403
     if member_id <= 0 or member_id > MAX_SQLITE_INTEGER:
         return jsonify(ok=False, error="ID 格式不正确"), 400
@@ -60,14 +68,18 @@ def _save(member_id: int, as_admin: bool):
     if not isinstance(data, dict):
         return jsonify(ok=False, error="请求格式不正确"), 400
     allowed = ADMIN_FIELDS if as_admin else SELF_FIELDS
-    if not data or data.keys() - allowed:
+    if not data or data.keys() - allowed or ("role_revision" in data and "role" not in data):
         return jsonify(ok=False, error="包含空请求或不允许修改的字段"), 400
 
     db = get_db()
     db.execute("BEGIN IMMEDIATE")
     try:
+        actor = current_user()
+        if not actor or (as_admin and actor["role"] != "admin"):
+            db.rollback()
+            return jsonify(ok=False, error="账号权限已变化，请重新登录"), 403
         target = db.execute(
-            "SELECT id,name,username,role,is_active,deleted_at,session_version FROM members WHERE id=?",
+            "SELECT id,name,username,role,role_revision,is_active,deleted_at,session_version FROM members WHERE id=?",
             (member_id,),
         ).fetchone()
         if target is None:
@@ -88,6 +100,10 @@ def _save(member_id: int, as_admin: bool):
                 if value != target[field]:
                     updates[field] = value
 
+        if "username" in updates and (conflict := external_identity_conflict(guild_db, updates["username"])):
+            db.rollback()
+            return jsonify(ok=False, error=conflict), 409
+
         if as_admin:
             if "role" in data:
                 role = data["role"]
@@ -99,6 +115,9 @@ def _save(member_id: int, as_admin: bool):
                         db.rollback()
                         return jsonify(ok=False, error="不能修改自己的角色"), 400
                     updates["role"] = role
+                if conflict := role_version_conflict(data, target):
+                    db.rollback()
+                    return conflict
 
             if "is_active" in data:
                 if type(data["is_active"]) is not bool:
@@ -149,6 +168,8 @@ def _save(member_id: int, as_admin: bool):
         if updates:
             columns = ", ".join(f"{key}=?" for key in updates)
             statement = f"UPDATE members SET {columns}"
+            if "role" in updates:
+                statement += ", role_revision=role_revision+1"
             if revoke:
                 statement += ", session_version=session_version+1"
             db.execute(statement + " WHERE id=?", (*updates.values(), member_id))

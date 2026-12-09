@@ -5,7 +5,7 @@ const memberFilters = { q: "", group: "", project: "", role: "", showDeleted: fa
 
 function roleSelect(member) {
   const disabled = Number(member.id) === Number(state.me?.id) ? "disabled" : "";
-  return `<select aria-label="${esc(member.name)}的系统角色" class="role-select" data-role-id="${Number(member.id)}" ${disabled}><option value="member" ${member.role === "member" ? "selected" : ""}>成员</option><option value="manager" ${member.role === "manager" ? "selected" : ""}>项管</option><option value="admin" ${member.role === "admin" ? "selected" : ""}>超级管理员</option></select>`;
+  return `<select aria-label="${esc(member.name)}的系统角色" class="role-select" data-role-id="${Number(member.id)}" ${disabled}><option value="member" ${member.role === "member" ? "selected" : ""}>成员</option><option value="reserve" ${member.role === "reserve" ? "selected" : ""}>梯队队员</option><option value="manager" ${member.role === "manager" ? "selected" : ""}>项管</option><option value="admin" ${member.role === "admin" ? "selected" : ""}>超级管理员</option></select>`;
 }
 
 function filteredMembers() {
@@ -98,10 +98,14 @@ async function loadMembers() {
   renderVehicleCatalog();
 }
 
+function confirmMemberRole(member, nextRole) {
+  return confirm(`将 ${member.name}（${member.username}）从「${roleName(member.role)}」改为「${roleName(nextRole)}」？保存后，该成员的原会话会失效，需要重新登录。`);
+}
+
 function editMemberProfile(member) {
   const isSelf = Number(member.id) === Number(state.me?.id);
   const roleOptions = [
-    ["member", "成员"], ["manager", "项管"], ["admin", "超级管理员"],
+    ["member", "成员"], ["reserve", "梯队队员"], ["manager", "项管"], ["admin", "超级管理员"],
   ].map(([value, label]) => `<option value="${value}" ${member.role === value ? "selected" : ""}>${label}</option>`).join("");
   showModal(
     `<div class="modal-head"><h2>编辑成员：${esc(member.name)}</h2><button class="btn ghost sm" type="button" data-close>关闭</button></div>
@@ -133,7 +137,12 @@ function editMemberProfile(member) {
       project_ids: checkedValues(form, "project_ids"),
     };
     if (!isSelf) {
-      payload.role = values.get("role");
+      const role = values.get("role");
+      if (role !== member.role) {
+        if (!confirmMemberRole(member, role)) return;
+        payload.role = role;
+        payload.role_revision = member.role_revision;
+      }
       payload.is_active = values.get("is_active") === "1";
       if (values.get("new_password")) payload.new_password = values.get("new_password");
     }
@@ -145,7 +154,14 @@ function editMemberProfile(member) {
       hideModal();
       await refresh();
       await loadMembers();
-    } else form.querySelector(".form-message").textContent = result?.error || "保存失败";
+    } else {
+      form.querySelector(".form-message").textContent = result?.error || "保存失败";
+      if (result?.reason === "role_conflict") {
+        button.disabled = true;
+        await loadMembers();
+        form.querySelector(".form-message").textContent += " 请关闭此窗口并重新打开资料。";
+      }
+    }
   });
 }
 
@@ -328,13 +344,26 @@ function bindMemberTable() {
   const table = document.getElementById("member-table");
   table?.addEventListener("change", async (event) => {
     if (!event.target.matches(".role-select")) return;
-    const result = await api(`/api/member/${event.target.dataset.roleId}/role`, { role: event.target.value });
-    if (!result?.ok) {
-      const original = allMembers.find(item=>Number(item.id)===Number(event.target.dataset.roleId));
-      if(original)event.target.value=original.role;
-      alert(result?.error || "角色修改失败");
+    const select = event.target;
+    const member = allMembers.find(item => Number(item.id) === Number(select.dataset.roleId));
+    if (!member || select.value === member.role) return;
+    if (!confirmMemberRole(member, select.value)) {
+      select.value = member.role;
+      return;
     }
-    loadMembers();
+    select.disabled = true;
+    try {
+      const result = await api(`/api/member/${member.id}/role`, { role: select.value, role_revision: member.role_revision });
+      if (!result?.ok) {
+        select.value = member.role;
+        alert(result?.error || "角色修改失败");
+      } else {
+        member.role = select.value;
+      }
+      await loadMembers();
+    } finally {
+      select.disabled = false;
+    }
   });
   table?.addEventListener("click", async (event) => {
     const erase = event.target.closest("[data-member-delete]");

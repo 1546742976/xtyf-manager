@@ -97,6 +97,9 @@ def full_restore(app):
         "request_id": key, "record_type": "进", "amount": "12.34",
         "record_date": "2026-10-24", "source_dest": "合成恢复", "notes": "合成资料"}).get_json()
     assert funds["code"] == 0, funds
+    announcement = client.post("/association/api/admin/announcements", json={
+        "action": "publish", "title": key, "content": "合成恢复验证公告"})
+    assert announcement.status_code == 200, announcement.get_json()
     with tempfile.TemporaryDirectory(prefix="xtyf-full-restore-") as directory:
         base = Path(directory)
         source = base / "offline-source"
@@ -104,8 +107,17 @@ def full_restore(app):
         with sqlite3.connect(os.environ["PROGRESS_DB"]) as original, sqlite3.connect(source / "data.db") as copied:
             original.backup(copied)
         shutil.copyfile(os.environ["PROGRESS_SECRET_PATH"], source / "secret.key")
-        for variable, relative in (("FUNDS_DIR", "data/funds"), ("INVOICES_DIR", "data/invoices"),
-                                   ("TASK_ATTACHMENTS_DIR", "data/task_attachments")):
+        for variable, relative, database in (
+            ("ASSOCIATION_DATA_DIR", "data/association", "guild.sqlite3"),
+            ("FUNDS_DIR", "data/funds", "funds.db"),
+        ):
+            folder = Path(os.environ[variable])
+            target = source / relative
+            shutil.copytree(folder, target, ignore=shutil.ignore_patterns(database, database+"-wal",
+                                                                          database+"-shm", database+"-journal"))
+            with sqlite3.connect(folder / database) as reader, sqlite3.connect(target / database) as writer:
+                reader.backup(writer)
+        for variable, relative in (("INVOICES_DIR", "data/invoices"), ("TASK_ATTACHMENTS_DIR", "data/task_attachments")):
             shutil.copytree(os.environ[variable], source / relative)
         archive = base / "synthetic.zip"
         # This is an offline copy without any writer process; no system service is stopped.
@@ -127,6 +139,11 @@ def full_restore(app):
             receipt = json.loads(db.execute("SELECT result_json FROM funds_requests WHERE request_id=?", (key,)).fetchone()[0])
             assert receipt["id"] == funds["id"]
             assert db.execute("SELECT id FROM records WHERE id=?", (receipt["id"],)).fetchone()
+        with sqlite3.connect(restored / "data/association/guild.sqlite3") as db:
+            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            notice = db.execute("SELECT id FROM announcements WHERE title=?", (key,)).fetchone()
+            assert notice and db.execute("""SELECT 1 FROM guild_audit_logs
+                WHERE category='announcements' AND action='publish' AND target=?""", (f"#{notice[0]}",)).fetchone()
         # Metadata keys and paths must continue pointing at the restored invoice file.
         metadata = json.loads((restored / "data/invoices/.invoice_meta.json").read_text(encoding="utf-8"))
         invoice_paths = [name for name in manifest["files"] if name.endswith(".pdf") and "/.uploads/" not in name]
@@ -135,8 +152,9 @@ def full_restore(app):
         assert invoice_meta["submitter_id"] == 1
         assert invoice_meta["rel_path"] == invoice["rel_path"]
         assert (restored / "data/invoices" / invoice_meta["rel_path"]).is_file()
-        return {"files_verified": len(manifest["files"]), "sqlite_integrity": "both ok",
-                "references": ["member avatar", "task attachment", "funds receipt and record", "invoice and metadata"],
+        return {"files_verified": len(manifest["files"]), "sqlite_integrity": "main, funds and association ok",
+                "references": ["member avatar", "task attachment", "funds receipt and record", "invoice and metadata",
+                               "guild announcement and audit log"],
                 "service_state_check": "mocked for offline synthetic copy", "live_restore_performed": False}
 
 

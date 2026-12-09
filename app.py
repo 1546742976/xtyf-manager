@@ -46,7 +46,7 @@ from modules.task_mutations import PRIORITIES as TASK_PRIORITIES, STATUSES as TA
 from modules.task_attachments import bp as task_attachments_bp
 from modules.task_progress import bp as task_progress_bp
 from modules.task_catalogs import bp as task_catalogs_bp
-from modules.member_profiles import bp as member_profiles_bp
+from modules.member_profiles import bp as member_profiles_bp, role_version_conflict
 from modules.member_introductions import bp as introductions_bp, migrate as migrate_introductions
 from modules.member_avatars import bp as member_avatars_bp, migrate as migrate_avatars
 from modules.task_migrations import migrate as migrate_tasks
@@ -135,6 +135,35 @@ app.config["SESSION_COOKIE_SECURE"] = os.environ.get('PROGRESS_COOKIE_SECURE', '
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 app.config.setdefault("TASK_ATTACHMENTS_DIR", os.environ.get("TASK_ATTACHMENTS_DIR", os.path.join(BASE_DIR, "data", "task_attachments")))
 configure_mail(app)
+
+# Reserve members use the two collaboration modules under normal member-level rules.
+RESERVE_BLUEPRINTS = {
+    "collaboration_tasks", "task_progress", "task_attachments", "daily_projects",
+    "item_topics", "discussions",
+}
+RESERVE_ENDPOINTS = {
+    "login", "logout", "tasks", "account", "export_csv", "api_password", "favicon", "web_vendor",
+    "security.get_csrf", "client_api.bootstrap", "client_api.login", "client_api.logout",
+    "member_profiles.account_profile", "member_profiles.account_preferences", "member_avatars.account_avatar",
+    "email.get_email", "email.save_own_preferences", "email.request_email", "email.verify", "email.verify_page",
+    "promotions.archive", "promotions.redeem", "promotions.attachment",
+    "task_catalogs.groups_get", "task_catalogs.projects_get",
+    "pwa.manifest", "pwa.public_resource", "pwa.worker", "pwa.device_account",
+}
+
+
+@app.before_request
+def restrict_reserve_modules():
+    if not session.get("uid") or request.endpoint in (None, "static"):
+        return None
+    user = current_user()
+    if not user or user["role"] != "reserve":
+        return None
+    if request.endpoint == "index":
+        return redirect(url_for("account" if user["must_change_password"] else "tasks"))
+    if request.blueprint not in RESERVE_BLUEPRINTS and request.endpoint not in RESERVE_ENDPOINTS:
+        return error_response(403, "梯队队员仅可访问任务中心和协作")
+
 
 @app.before_request
 def request_body_limit():
@@ -251,6 +280,12 @@ CREATE TABLE IF NOT EXISTS members (
     session_version INTEGER NOT NULL DEFAULT 0,
     deleted_at TEXT
 );
+CREATE TABLE IF NOT EXISTS guild_transfers (
+    file_id INTEGER PRIMARY KEY, member_id INTEGER UNIQUE NOT NULL REFERENCES members(id),
+    owner TEXT NOT NULL UNIQUE, request_key TEXT NOT NULL UNIQUE, bonus INTEGER NOT NULL,
+    actor_id INTEGER NOT NULL, actor_name TEXT NOT NULL, details TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS guild_pending_transfers ON guild_transfers(applied) WHERE applied=0;
 CREATE TABLE IF NOT EXISTS login_attempts (
     attempt_key TEXT PRIMARY KEY,
     failures INTEGER NOT NULL,
@@ -299,7 +334,10 @@ def init_db():
     try:
         db.executescript(SCHEMA)
         # 兼容已有 data.db，不丢账号、不清空密码。
+        db.execute("BEGIN IMMEDIATE")
         cols = {row[1] for row in db.execute("PRAGMA table_info(members)")}
+        if "role_revision" not in cols:
+            db.execute("ALTER TABLE members ADD COLUMN role_revision INTEGER NOT NULL DEFAULT 0")
         if "session_version" not in cols:
             db.execute("ALTER TABLE members ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
         if "deleted_at" not in cols:
@@ -531,6 +569,8 @@ def authenticate_login(data, *, allow_association=False):
         target = "/account" if row["must_change_password"] else (
             "/association/" if portal == "association" and destination == "/" else destination
         )
+        if row["role"] == "reserve" and not row["must_change_password"]:
+            target = destination if destination.split("?")[0] in ("/tasks", "/discussions") else "/tasks"
         return jsonify(ok=True, must_change_password=bool(row["must_change_password"]),
                        account_type="internal", redirect=target)
     if allow_association and valid_password(password) and not association.manager_identifier(username):
@@ -590,6 +630,8 @@ def tasks():
 def account():
     """所有登录角色的账户设置页面，统一各模块的密码修改入口。"""
     return render_template("account.html", me=current_user(),
+                           has_guild_file=get_db().execute("SELECT 1 FROM guild_transfers WHERE member_id=?",
+                                                           (current_user()["id"],)).fetchone(),
                            page="account", role_names=ROLE_NAMES)
 
 
@@ -694,13 +736,20 @@ def api_member_role(member_id):
     if not isinstance(role, str) or role not in ROLE_NAMES:
         return jsonify(ok=False, error="角色不合法"), 400
     db = get_db()
-    row = db.execute("SELECT id, deleted_at FROM members WHERE id = ?", (member_id,)).fetchone()
-    if row is None:
-        return jsonify(ok=False, error="成员不存在"), 404
-    if row["deleted_at"] is not None:
-        return jsonify(ok=False, error="请先恢复已删除成员"), 409
-    db.execute("UPDATE members SET role = ?, session_version = session_version + 1 WHERE id = ?", (role, member_id))
-    db.commit()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        actor = current_user()
+        if not actor or actor["role"] != "admin":
+            return jsonify(ok=False, error="管理员身份已变化，请重新登录"), 403
+        row = db.execute("SELECT deleted_at,role_revision FROM members WHERE id=?", (member_id,)).fetchone()
+        if row is None:
+            return jsonify(ok=False, error="成员不存在"), 404
+        if row["deleted_at"] is not None:
+            return jsonify(ok=False, error="请先恢复已删除成员"), 409
+        if conflict := role_version_conflict(data, row):
+            return conflict
+        db.execute("""UPDATE members SET role=?, session_version=session_version+1, role_revision=role_revision+1
+                      WHERE id=? AND role!=?""", (role, member_id, role))
     return jsonify(ok=True)
 
 
@@ -804,6 +853,16 @@ def export_csv():
 association.install(app)
 from modules.association.guild_hub import bp as guild_hub_bp
 app.register_blueprint(guild_hub_bp)
+from modules.association.promotions import bp as promotions_bp
+app.register_blueprint(promotions_bp)
+
+@app.before_request
+def finish_interrupted_guild_transfer():
+    if request.endpoint in {"association.asset", "association.ui_asset"}:
+        return
+    if request.blueprint in {"association", "guild_hub", "promotions"} or request.endpoint in {"login", "account"}:
+        association.promotion_storage.recover(association.connect)
+
 app.register_blueprint(create_client_blueprint(authenticate_login, STATUSES, PRIORITIES))
 app.register_blueprint(client_updates_bp)
 app.register_blueprint(site_updates_bp)

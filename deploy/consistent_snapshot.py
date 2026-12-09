@@ -20,11 +20,14 @@ from datetime import datetime, timezone
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 
-DATABASES = ("data.db", "data/funds/funds.db")
+LEGACY_DATABASES = ("data.db", "data/funds/funds.db")
+GUILD_DIRECTORY = "data/association"
+DATABASES = (*LEGACY_DATABASES, GUILD_DIRECTORY + "/guild.sqlite3")
 REQUIRED = (*DATABASES, "secret.key")
-DIRECTORIES = ("data/funds", "data/invoices", "data/task_attachments")
+DIRECTORIES = ("data/funds", "data/invoices", "data/task_attachments", GUILD_DIRECTORY)
 SKIP = {"data/funds/.funds-ledger.lock", "data/invoices/.invoice.lock"}
-VERSION = 1
+SKIP.update(db + suffix for db in DATABASES for suffix in ("-wal", "-shm", "-journal"))
+VERSION = 2
 MANIFEST = "snapshot-manifest.json"
 
 
@@ -88,10 +91,7 @@ def _collect(root: Path) -> list[str]:
             for name in files:
                 full = Path(parent) / name
                 relative = full.relative_to(root).as_posix()
-                if relative in SKIP or any(
-                    relative == db + extension for db in DATABASES
-                    for extension in ("-wal", "-shm", "-journal")
-                ):
+                if relative in SKIP:
                     continue
                 _regular(full)
                 if not _valid_member(relative):
@@ -198,15 +198,18 @@ def verify_snapshot(archive_path: Path) -> dict:
             if len(set(names)) != len(names) or MANIFEST not in names:
                 raise SnapshotError("备份条目重复或缺少清单")
             manifest = json.loads(archive.read(MANIFEST))
-            if manifest.get("format_version") != VERSION or not isinstance(manifest.get("files"), dict):
+            version = manifest.get("format_version")
+            if version not in (1, VERSION) or not isinstance(manifest.get("files"), dict):
                 raise SnapshotError("快照清单版本或结构不合法")
             records = manifest["files"]
-            if not set(REQUIRED).issubset(records):
+            databases = LEGACY_DATABASES if version == 1 else DATABASES
+            if not {*databases, "secret.key"}.issubset(records):
                 raise SnapshotError("快照缺少必需的数据库或会话密钥")
             if set(names) != set(records) | {MANIFEST}:
                 raise SnapshotError("压缩包与清单条目不一致")
             for name, expected in records.items():
-                if not _valid_member(name) or name in SKIP or not isinstance(expected, dict):
+                if (not _valid_member(name) or name in SKIP or not isinstance(expected, dict)
+                        or (version == 1 and name.startswith(GUILD_DIRECTORY + "/"))):
                     raise SnapshotError(f"非法备份路径：{name}")
                 info = archive.getinfo(name)
                 if info.is_dir() or stat.S_ISLNK(info.external_attr >> 16):
@@ -220,7 +223,7 @@ def verify_snapshot(archive_path: Path) -> dict:
                 if digest.hexdigest() != expected.get("sha256") or size != expected.get("size"):
                     raise SnapshotError(f"备份校验失败：{name}")
             with tempfile.TemporaryDirectory(prefix="xtyf-verify-db-") as tmp:
-                for name in DATABASES:
+                for name in databases:
                     path = Path(tmp) / Path(name).name
                     with archive.open(name) as source, path.open("wb") as destination:
                         shutil.copyfileobj(source, destination)
@@ -273,12 +276,17 @@ def main() -> None:
     args = parser.parse_args()
     try:
         if args.command == "create":
+            configured = os.environ.get("ASSOCIATION_DATA_DIR")
+            if configured and Path(configured).resolve() != (args.app_dir / GUILD_DIRECTORY).resolve():
+                raise SnapshotError("自定义协会目录须先停写并将其置于隔离快照源的 data/association 下")
             result = create_snapshot(args.app_dir, args.output,
                                      offline_confirmed=args.offline_confirmed)
         elif args.command == "verify":
             result = verify_snapshot(args.archive)
         else:
             result = restore_snapshot(args.archive, args.target)
+        if result["format_version"] == 1:
+            print("旧版快照未收录协会库；恢复酒馆业务还需要同一恢复点的协会库。")
         print(f"快照 {args.command} 校验成功：{len(result['files'])} 个文件")
     except SnapshotError as exc:
         parser.exit(1, f"快照操作拒绝：{exc}\n")

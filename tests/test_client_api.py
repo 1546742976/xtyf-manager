@@ -128,7 +128,8 @@ class TestClientAPI(unittest.TestCase):
         self.onboard()
         for role in ("member", "manager", "admin"):
             with self.subTest(role=role):
-                changed = self.admin.post(f"/api/member/{self.member_id}/profile", json={"role": role})
+                revision = next(m['role_revision'] for m in self.admin.get('/api/members').json['members'] if m['id'] == self.member_id)
+                changed = self.admin.post(f"/api/member/{self.member_id}/profile", json={"role": role, 'role_revision': revision})
                 self.assertEqual(changed.status_code, 200, self.permission_diagnostic('profile-' + role, changed))
                 logged = self.login()
                 self.assertEqual(logged.status_code, 200, self.permission_diagnostic('login-' + role, logged))

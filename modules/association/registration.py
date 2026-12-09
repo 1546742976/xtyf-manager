@@ -140,11 +140,11 @@ def bound_user_and_email(db, identifier):
     ident = identifier.strip()
     if not ident:
         return None, None
-    row = db.execute("SELECT name, email FROM users WHERE name=?", (ident,)).fetchone()
+    row = db.execute("SELECT name, email FROM users WHERE name=? AND name NOT IN (SELECT owner FROM guild_promotions)", (ident,)).fetchone()
     if row:
         return (row["name"], row["email"]) if row["email"] else (None, None)
     if "@" in ident:
-        row = db.execute("SELECT name, email FROM users WHERE lower(email)=lower(?)", (ident,)).fetchone()
+        row = db.execute("SELECT name, email FROM users WHERE lower(email)=lower(?) AND name NOT IN (SELECT owner FROM guild_promotions)", (ident,)).fetchone()
         if row and row["email"]:
             return row["name"], row["email"]
     return None, None

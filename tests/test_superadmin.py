@@ -54,7 +54,7 @@ class SuperadminTests(unittest.TestCase):
             db = get_db()
             db.execute('INSERT INTO member_permissions VALUES(?,?,?,?)', (self.mid, 'invoices.manage', 1, '2026-10-24 00:00:00'))
             db.commit()
-        self.owner.post(f'/api/member/{self.mid}/role', json={'role': 'manager'})
+        self.owner.post(f'/api/member/{self.mid}/role', json={'role': 'manager', 'role_revision': 0})
         self.assertEqual(self.client.get('/api/client/bootstrap').get_json()['authenticated'], False)
         with app_module.app.app_context():
             user = dict(get_db().execute('SELECT * FROM members WHERE id=?', (self.mid,)).fetchone())

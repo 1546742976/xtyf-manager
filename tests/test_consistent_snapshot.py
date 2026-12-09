@@ -1,4 +1,5 @@
 """Synthetic, offline recovery point creation, verification and isolation tests."""
+import json
 import os
 import sqlite3
 import stat
@@ -20,14 +21,14 @@ class TestConsistentSnapshot(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "live-fixture"
         self.root.mkdir()
-        for directory in ("data/funds", "data/invoices/.uploads", "data/task_attachments/42"):
+        for directory in ("data/association", "data/funds", "data/invoices/.uploads", "data/task_attachments/42"):
             (self.root / directory).mkdir(parents=True)
         (self.root / "secret.key").write_text("synthetic-secret-not-real", encoding="utf-8")
         (self.root / "data/invoices/.invoice_meta.json").write_text('{"fixture": true}', encoding="utf-8")
         (self.root / "data/invoices/.uploads/pending.pdf").write_bytes(b"%PDF-synthetic-draft")
         (self.root / "data/task_attachments/42/progress.png").write_bytes(b"synthetic-picture")
         (self.root / "data/funds/资金管理记录.txt").write_text("￥0.30", encoding="utf-8")
-        for path in ("data.db", "data/funds/funds.db"):
+        for path in ("data.db", "data/funds/funds.db", "data/association/guild.sqlite3"):
             db = sqlite3.connect(self.root / path)
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE entries (name TEXT, cents INTEGER)")
@@ -53,7 +54,7 @@ class TestConsistentSnapshot(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(self.archive.stat().st_mode), 0o600)
         restored = Path(self.temp.name) / "restored"
         restore_snapshot(self.archive, restored)
-        for path in ("data.db", "data/funds/funds.db"):
+        for path in ("data.db", "data/funds/funds.db", "data/association/guild.sqlite3"):
             with closing(sqlite3.connect(restored / path)) as db, db:
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 self.assertEqual(db.execute("SELECT name,cents FROM entries").fetchone(),
@@ -68,6 +69,31 @@ class TestConsistentSnapshot(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((restored / "secret.key").stat().st_mode), 0o600)
         with self.assertRaises(SnapshotError):
             restore_snapshot(self.archive, restored)
+
+    def test_v2_requires_guild_database_and_v1_remains_restorable(self):
+        manifest = self.create()
+        guild = 'data/association/guild.sqlite3'
+        del manifest['files'][guild]
+        for version in (1, 2):
+            manifest['format_version'] = version
+            archive = Path(self.temp.name) / f'v{version}.zip'
+            with zipfile.ZipFile(self.archive) as src, zipfile.ZipFile(archive, 'w') as dst:
+                for name in manifest['files']:
+                    dst.writestr(name, src.read(name))
+                dst.writestr('snapshot-manifest.json', json.dumps(manifest))
+            if version == 2:
+                with self.assertRaises(SnapshotError):
+                    verify_snapshot(archive)
+            else:
+                target = Path(self.temp.name) / 'legacy-restore'
+                self.assertEqual(restore_snapshot(archive, target)['format_version'], 1)
+                self.assertFalse((target / guild).exists())
+
+        (self.root / guild).unlink()
+        self.archive = Path(self.temp.name) / 'missing.zip'
+        with self.assertRaises(SnapshotError):
+            self.create()
+        self.assertFalse(self.archive.exists())
 
     def test_copy_of_wal_mode_database_is_transactionally_readable(self):
         # Live WAL-mode databases are normalized into clean SQLite .backup files.

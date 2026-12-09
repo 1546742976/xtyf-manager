@@ -44,7 +44,7 @@ sudo rsync -a --delete \
   --exclude /clients/signing/ --exclude .build-tools --exclude .git \
   --exclude .venv --exclude node_modules --exclude dist \
   --exclude .env --exclude '.env.*' --exclude 'initial-admin-password.txt' --exclude '*.log' --exclude .omo \
-  --exclude /clients/desktop/target --exclude /clients/android/build \
+  --exclude 'clients/*/target' --exclude /clients/desktop/target --exclude /clients/android/build \
   "$SRC_DIR"/ "$APP_DIR"/
 sudo chmod +x "$APP_DIR"/deploy/*.sh
 

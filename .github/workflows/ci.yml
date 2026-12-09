@@ -222,7 +222,7 @@ jobs:
       matrix:
         include:
           - group: foundation-core
-            suites: 'review_fixes pr22_merge funds_filter_race funds_recovery'
+            suites: 'review_fixes pr22_merge funds_filter_race funds_recovery invoice_application'
           - group: foundation-login
             suites: 'action_failures login_mobile'
           - group: tasks-core
@@ -287,6 +287,7 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/browser-python/bin/python" -r requirements-dev.txt
           echo "$RUNNER_TEMP/browser-python/bin" >> "$GITHUB_PATH"
           npm install --no-save --package-lock=false playwright@1.57.0 bootstrap@5.3.3 bootstrap-icons@1.11.3
+          npx playwright install --with-deps chromium webkit
       - name: Prepare verified public browser resources
         # Every matrix group starts from a fresh checkout. PDF previews must not
         # depend on an earlier suite incidentally building the client frontend.

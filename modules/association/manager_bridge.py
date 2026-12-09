@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from functools import wraps
 from pathlib import Path
 
 from flask import (
@@ -16,11 +17,11 @@ from flask import (
 from common import DB_PATH, current_user, get_db
 from modules import email_api, password_recovery
 from modules.asset_cache import digest, file_version, pinned, send_public_bytes, send_public_file
-from . import registration, rewards, server, web_push
+from . import promotion_storage, registration, rewards, server, web_push
 
 bp = Blueprint("association", __name__, url_prefix="/association")
 PAGES = {"index.html", "admin.html", "profile.html", "rewards.html"}
-ADMIN_ONLY_OPERATIONS = {"create-user", "role", "rewards/mail", "rewards/add", "rewards/stock", "rewards/remove"}
+ADMIN_ONLY_OPERATIONS = {"admin/announcements", "create-user", "role", "rewards/mail", "rewards/add", "rewards/stock", "rewards/remove"}
 ASSET_REFERENCE = re.compile(r"""(?P<quote>["'])(?P<url>assets/(?P<name>[A-Za-z0-9_.-]+))(?P=quote)""")
 
 
@@ -36,6 +37,7 @@ def install(app):
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS manager_identities(member_id INTEGER PRIMARY KEY, owner TEXT UNIQUE NOT NULL)")
         db.executescript(web_push.SCHEMA)
+        db.executescript(promotion_storage.SCHEMA)
     app.config["ASSOCIATION_DB"] = str(path)
     web_push.load_config(app)
     app.register_blueprint(bp)
@@ -62,6 +64,22 @@ def start_push_worker(app):
     web_push.start_worker(app, connect)
 
 
+def with_guild_identity_lock(view):
+    @wraps(view)
+    def locked(*args, **kwargs):
+        # Both account stores reserve the guild writer first, through the member commit.
+        with closing(connect()) as guild_db, guild_db:
+            promotion_storage.begin_write(guild_db)
+            return view(guild_db, *args, **kwargs)
+    return locked
+
+
+def external_identity_conflict(guild_db, username):
+    if server.find_user_by_identifier(guild_db, username):
+        return f"用户名 {username} 已被酒馆账号使用，请使用其他用户名"
+    return None
+
+
 def manager_identifier(identifier):
     if not isinstance(identifier, str):
         return False
@@ -86,8 +104,9 @@ def manager_email_taken(email):
     if not isinstance(email, str) or not email.strip():
         return False
     return get_db().execute(
-        "SELECT 1 FROM member_email WHERE lower(address)=lower(?) AND verified=1",
-        (email.strip(),),
+        "SELECT 1 FROM members WHERE lower(username)=lower(?) UNION ALL "
+        "SELECT 1 FROM member_email WHERE lower(address)=lower(?) AND verified=1 LIMIT 1",
+        (email.strip(), email.strip()),
     ).fetchone() is not None
 
 
@@ -111,7 +130,7 @@ def verify_local_credentials(identifier, password):
 def login_local(identifier, password):
     """Called only after Manager's login gate and a negative Manager identifier lookup."""
     with closing(connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         row = server.find_user_by_identifier(db, identifier)
         if not row or not hmac.compare_digest(row["hash"], server.password_hash(password, row["salt"])):
             return None
@@ -250,7 +269,7 @@ def problem_response(problem):
 @bp.route("/api/push", methods=["GET", "POST"])
 def push_settings():
     with closing(connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         owner, _role = principal(db)
         manager = current_user()
         if request.method == "GET":
@@ -300,7 +319,7 @@ def api(operation):
             )
     if body is not None and operation == "profile/email/code":
         with closing(connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            promotion_storage.begin_write(db)
             name, _role = principal(db)
         manager = current_user()
         if manager:
@@ -323,8 +342,13 @@ def api(operation):
                 raise server.Problem(403, "请先修改 Manager 初始密码")
             return email_api.verify()
     with closing(connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        promotion_storage.begin_write(db)
         if body is not None and operation == "register":
+            username, email = registration.identity(body, server.Problem)
+            if manager_identifier(username):
+                raise server.Problem(409, "该用户名已被内部成员占用")
+            if manager_email_taken(email):
+                raise server.Problem(409, "该邮箱已绑定内部账号")
             result = registration.register(db, body, server.Problem, server.new_user, dev_bypass=dev_bypass)
         elif body is not None and operation == "password-reset":
             result = registration.reset_password(db, body, server.Problem, server.password_hash)
@@ -346,6 +370,14 @@ def api(operation):
                     account_type="internal" if manager else "external",
                     hub_url=url_for("guild_hub.index") if manager else None,
                 )
+            if body is not None and operation == "promotion-proof":
+                if manager or role != "member":
+                    raise server.Problem(403, "仅普通外部成员可确认本人身份")
+                from .promotions import issue_proof
+                return jsonify(code=issue_proof(db, name))
+            if body is not None and operation == "role" and isinstance(body.get("name"), str):
+                if db.execute("SELECT 1 FROM guild_promotions WHERE owner=?", (body["name"],)).fetchone():
+                    raise server.Problem(409, "该成员已转正")
             if manager and manager["role"] != "admin" and operation in ADMIN_ONLY_OPERATIONS:
                 raise server.Problem(403, "无权限，仅内部管理员可操作")
             if body is not None and operation == "create-user" and role == "admin":
@@ -386,6 +418,9 @@ def api(operation):
                     result["email_verified"] = bool(row and row["verified"])
                     result["account_url"] = url_for("account")
                 else:
+                    result["closed_claims"] = [dict(r) for r in db.execute(
+                        """SELECT c.title,c.reason FROM guild_closed_claims c JOIN guild_files f ON f.id=c.file_id
+                           WHERE f.username=? ORDER BY c.id""", (name,))]
                     result["email_verified"] = bool(result.get("email"))
                     result["account_url"] = None
     if isinstance(result, server.Problem):

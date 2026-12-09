@@ -5,7 +5,9 @@ import io
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Barrier
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -54,6 +56,125 @@ class AssociationIntegrationTest(unittest.TestCase):
                     (mid, email, uuid4().hex),
                 )
         return uname, pwd, mid
+
+    def test_announcement_management_and_tavern_visibility(self):
+        admin = self._login_admin()
+        edit_url = '/association/api/admin/announcements'
+        read_url = '/association/api/announcements'
+        self.assertIn('data-notice-admin', admin.get('/guild').text)
+        self.assertEqual(admin.post(edit_url, json=dict(action='publish', title=self.name, content='First')).status_code, 200)
+        notice = next(item for item in admin.get(read_url).json['items'] if item['title'] == self.name)
+        self.client.post('/login', json=dict(username=self.name, password=self.local_password))
+        self.assertIn(notice, self.client.get(read_url).json['items'])
+        change = dict(action='edit', id=notice['id'], revision=0, title=self.name, content='Updated')
+        self.assertEqual(self.client.post(edit_url, json=change).status_code, 403)
+        internal, password, _ = self._create_internal_member(admin, role='manager')
+        staff = app_module.app.test_client()
+        staff.post('/login', json=dict(username=internal, password=password))
+        self.assertEqual(staff.post(edit_url, json=change).status_code, 403)
+        self.assertEqual(admin.post(edit_url, json=change).status_code, 200)
+        self.assertIn(dict(notice, content='Updated'), self.client.get(read_url).json['items'])
+        self.assertEqual(admin.post(edit_url, json=dict(action='withdraw', id=notice['id'], revision=1)).status_code, 200)
+        self.assertNotIn(notice['id'], [item['id'] for item in self.client.get(read_url).json['items']])
+        self.assertTrue(next(item for item in admin.get(edit_url).json['items'] if item['id'] == notice['id'])['withdrawn'])
+
+        restore = dict(action='restore', id=notice['id'], revision=2)
+        for client in (staff, self.client):
+            self.assertEqual(client.post(edit_url, json=restore).status_code, 403)
+        self.assertEqual(admin.post(edit_url, json=change).status_code, 409)
+        self.assertEqual(admin.post(edit_url, json=restore).status_code, 200)
+        self.assertIn(dict(notice, content='Updated'), self.client.get(read_url).json['items'])
+        self.assertEqual(admin.post(edit_url, json=restore).status_code, 409)
+        logs = [row for row in admin.get('/api/guild-hub/overview').json['logs']
+                if row['category'] == 'announcements' and row['target'] == f"#{notice['id']}"]
+        self.assertEqual([row['action'] for row in reversed(logs)], ['publish', 'edit', 'withdraw', 'restore'])
+        with admin.session_transaction() as session:
+            self.assertTrue(all(row['actor_id'] == session['uid'] for row in logs))
+        self.assertTrue(logs[2]['details']['content_changed'])
+
+    def test_two_admins_cannot_overwrite_roles_or_notices(self):
+        admin = self._login_admin()
+        name, password, _ = self._create_internal_member(admin, role='admin')
+        other = app_module.app.test_client()
+        self.assertTrue(other.post('/login', json=dict(username=name,password=password)).json['ok'])
+
+        def race(first, second):
+            barrier = Barrier(2)
+            def submit(client, operation):
+                barrier.wait(timeout=10)
+                url, payload = operation
+                return client.post(url, json=payload)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(submit, client, op) for client, op in zip((admin, other), (first, second))]
+                results = [f.result(timeout=25) for f in futures]
+            self.assertEqual(sorted(r.status_code for r in results), [200,409])
+            rejected = next(r for r in results if r.status_code == 409)
+            self.assertIn('重新核对', rejected.json['error'])
+            return results[0].status_code == 200
+
+        _, _, mid = self._create_internal_member(admin)
+        def member(client):
+            return next(m for m in client.get('/api/members').json['members'] if m['id'] == mid)
+        left, right = member(admin), member(other)
+        role_url = f'/api/member/{mid}/role'
+        first_won = race((role_url, dict(role='reserve', role_revision=left['role_revision'])),
+                         (f'/api/member/{mid}/profile', dict(role='manager', name='编辑者修改姓名',
+                                                            role_revision=right['role_revision'])))
+        saved = member(admin)
+        self.assertEqual((saved['role'], saved['role_revision'], saved['name']),
+                         ('reserve' if first_won else 'manager', left['role_revision']+1,
+                          left['name'] if first_won else '编辑者修改姓名'))
+        self.assertEqual(other.post(role_url, json=dict(role='member')).status_code, 409)
+        self.assertEqual(other.post(role_url, json=dict(role='member',role_revision=saved['role_revision'])).status_code, 200)
+        self.assertEqual(admin.post(role_url, json=dict(role='admin',role_revision=left['role_revision'])).status_code, 409)
+
+        url = '/association/api/admin/announcements'
+        self.assertEqual(admin.post(url, json=dict(action='publish',title=self.name,content='初稿')).status_code, 200)
+        def notice(client):
+            return next(n for n in client.get(url).json['items'] if n['title'] == self.name)
+        left, right = notice(admin), notice(other)
+        def change(item, action, content='新稿'):
+            return dict(id=item['id'], action=action, title=self.name, content=content, revision=item['revision'])
+        first_won = race((url, change(left,'edit','甲稿')), (url, change(right,'edit','乙稿')))
+        edited = notice(admin)
+        self.assertEqual((edited['content'],edited['revision']), ('甲稿' if first_won else '乙稿',1))
+        self.assertEqual(other.post(url,json=change(right,'withdraw')).status_code,409)
+        race((url, change(edited,'withdraw')), (url, change(notice(other),'withdraw')))
+        withdrawn = notice(admin)
+        race((url, change(withdrawn,'restore')), (url, change(notice(other),'restore')))
+        restored = notice(admin)
+        self.assertEqual((restored['revision'], restored['withdrawn'], restored['content']), (3,0,edited['content']))
+        self.assertEqual(other.post(url,json=change(edited,'withdraw')).status_code,409)
+        with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db:
+            events = db.execute("SELECT action FROM guild_audit_logs WHERE category='announcements' AND target=? ORDER BY id",
+                                (f"#{restored['id']}",)).fetchall()
+            self.assertEqual(events, [('publish',),('edit',),('withdraw',),('restore',)])
+
+    def test_server_filtered_audit_pages_preserve_visibility(self):
+        admin = self._login_admin()
+        username,password,_ = self._create_internal_member(admin)
+        staff = app_module.app.test_client()
+        staff.post('/login',json=dict(username=username,password=password))
+        with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
+            expected = []
+            for i in range(36):
+                server = app_module.association.server
+                server.record_audit(db, 'announcements','publish',self.name,None,'审核员',{'number':i})
+                expected.append(db.execute('SELECT last_insert_rowid()').fetchone()[0])
+            for i in range(125):
+                server.record_audit(db, 'quests','edit',self.name,None,'审核员',{})
+            for category,action in [('users','promote'),('deliveries','close'),('redemptions','edit')]:
+                server.record_audit(db, category,action,self.name,None,'审核员',{})
+        url = '/api/guild-hub/logs'
+        filters = dict(category='announcements',q=self.name)
+        first = staff.get(url,query_string=filters).json
+        second = staff.get(url,query_string=dict(filters,before=first['next_before'])).json
+        self.assertIsNone(second['next_before'])
+        self.assertEqual([r['id'] for r in first['items']+second['items']], expected[::-1])
+        for category in ('users','deliveries','redemptions'):
+            params = dict(category=category,q=self.name)
+            self.assertEqual(staff.get(url,query_string=params).json['items'], [])
+            self.assertTrue(admin.get(url,query_string=params).json['items'])
 
     def test_local_member_uses_guild_only(self):
         credentials = dict(username=self.name, password=self.local_password)
@@ -170,7 +291,7 @@ class AssociationIntegrationTest(unittest.TestCase):
 
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',30)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0)", (self.name, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
         first = dict(id=rid, price=6, request=uuid4().hex)
         self.assertEqual(self.client.post(f'{tavern}/redeem', json=first).status_code, 200)
         self.assertEqual(reward()['photo_revision'], version)
@@ -239,7 +360,7 @@ class AssociationIntegrationTest(unittest.TestCase):
         db_path = app_module.app.config['ASSOCIATION_DB']
         with closing(sqlite3.connect(db_path)) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',20)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0)", (self.name, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
         image = _tiny_png_b64()
         for title, price in [('徽章', 6), ('贴纸', 9)]:
             self.assertEqual(admin.post(f'{hub}/rewards', json=dict(title=title+self.name, price=price, stock=1, image=image)).status_code, 200)
@@ -312,6 +433,27 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(listing('cancelled')[0]['mail'], 'sent')
         self.assertFalse(any(log['category'] == 'redemptions' for log in other.get(f'{hub}/overview').json['logs']))
 
+    def test_legacy_payout_migration_prefers_approval_and_preserves_legacy_fallback(self):
+        from modules.association import server
+        with tempfile.TemporaryDirectory() as directory:
+            path = server.initialize(Path(directory))
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('ALTER TABLE progress DROP COLUMN awarded_coins')
+                quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('历史','验收','控',15)").lastrowid
+                for name in ('zero', 'earned', 'legacy'):
+                    db.execute("INSERT INTO progress VALUES(?,?,'done',1)", (name, quest))
+                db.execute("INSERT INTO progress VALUES('open',?,'submitted',1)", (quest,))
+                for name, coins in [('zero', 0), ('earned', 80)]:
+                    server.record_quest_history(db, quest, 'approve', None, '审核', '',
+                                                {'submitter':name}, {'coins':coins})
+            server.initialize(Path(directory))
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('UPDATE quests SET coins=2')
+            server.initialize(Path(directory))
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(dict(db.execute('SELECT name,awarded_coins FROM progress')),
+                                 {'zero':0, 'earned':80, 'legacy':15, 'open':None})
+
     def test_existing_redemptions_migrate_as_approved(self):
         with closing(sqlite3.connect(':memory:')) as db:
             db.executescript("""CREATE TABLE redemptions(id INTEGER PRIMARY KEY, member TEXT, reward INTEGER,
@@ -321,11 +463,71 @@ class AssociationIntegrationTest(unittest.TestCase):
             app_module.association.rewards.initialize(db)
             self.assertEqual(db.execute('SELECT status, cost, mail FROM redemptions WHERE id=1').fetchone(), ('approved', 8, 'sent'))
 
+    def test_internal_creation_preserves_external_login_and_history(self):
+        admin = self._login_admin()
+        with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
+            quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('旧委托','测试','视',20)").lastrowid
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
+            reward = db.execute("INSERT INTO rewards(title,price,mime,photo) VALUES('徽章',6,'image/png',X'00')").lastrowid
+            db.execute("INSERT INTO redemptions(member,reward,cost,created,request,mail) VALUES(?,?,6,0,'test','sent')",
+                       (self.name, reward))
+        for identifier in (self.name, self.email.upper()):
+            response = admin.post('/api/member', json=dict(name=identifier, role='reserve'))
+            self.assertEqual(response.status_code, 409)
+            self.assertIn('酒馆账号', response.json['error'])
+        fresh = self.name + '_new'
+        batch = admin.post('/api/members/import', json={'text': f'{fresh}\n{self.name}\n{self.email}'})
+        self.assertEqual(batch.status_code, 400)
+        self.assertEqual([e['line'] for e in batch.json['failures']], [2, 3])
+        self.assertEqual(batch.json['created'], [])
+        self.assertTrue(admin.post('/api/member', json=dict(name='星火冒险家', username=fresh)).json['ok'])
+        member, password, mid = self._create_internal_member(admin)
+        staff = app_module.app.test_client()
+        staff.post('/login', json=dict(username=member, password=password))
+        self.assertEqual(staff.post('/api/account/profile', json=dict(username=self.name)).status_code, 409)
+        self.assertEqual(admin.post(f'/api/member/{mid}/profile', json=dict(username=self.email)).status_code, 409)
+        for identifier in (self.email, self.name):
+            self.assertEqual(self.client.post('/login', json=dict(username=identifier, password=self.local_password)).status_code, 200)
+            profile = self.client.get('/association/api/profile').json
+            self.assertEqual((profile['nickname'], profile['balance']), ('星火冒险家', 14))
+            self.assertEqual(profile['tasks'][0]['status'], 'done')
+            self.assertEqual(profile['orders'][0]['title'], '徽章')
+            self.client.post('/logout')
+
+    def test_external_registration_creation_and_rename_respect_internal_name(self):
+        admin = self._login_admin()
+        internal, _, _ = self._create_internal_member(admin)
+        payload = dict(username=internal, password=self.local_password, email=internal+'@example.invalid',
+                       real_name='测试', student_id='202600001')
+        with patch.dict(app_module.app.config, DEV_AUTH_BYPASS=True):
+            self.assertEqual(self.client.post('/association/api/register', json=payload).status_code, 409)
+        self.assertEqual(admin.post('/api/guild-hub/users', json=payload).status_code, 409)
+        self.assertEqual(admin.post(f'/api/guild-hub/users/{self.name}/rename',
+                                    json=dict(new_name=internal)).status_code, 409)
+
+    def test_concurrent_internal_and_external_creation_has_one_owner(self):
+        admin = self._login_admin()
+        other_admin = self._login_admin()
+        name = self.name + '_race'
+        start = Barrier(2)
+        def create(client, url):
+            start.wait(timeout=10)
+            return client.post(url, json=dict(name=name, username=name)).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            internal = pool.submit(create, admin, '/api/member')
+            external = pool.submit(create, other_admin, '/api/guild-hub/users')
+            self.assertEqual(sorted((internal.result(), external.result())), [200, 409])
+        with closing(sqlite3.connect(DB_PATH)) as members, closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as guild:
+            self.assertEqual(members.execute('SELECT count(*) FROM members WHERE username=?', (name,)).fetchone()[0]
+                             + guild.execute('SELECT count(*) FROM users WHERE name=?', (name,)).fetchone()[0], 1)
+
     def test_manager_wins_collision_and_disable_revokes_access(self):
         admin = self._login_admin()
-        password = 'manager-test-password'
-        member = admin.post('/api/member', json=dict(name=self.name, username=self.name, password=password))
-        mid = member.json['id']
+        # Simulate a pre-existing collision from before cross-store validation.
+        _, password, mid = self._create_internal_member(admin)
+        with closing(sqlite3.connect(DB_PATH)) as db, db:
+            db.execute('UPDATE members SET username=? WHERE id=?', (self.name, mid))
         self.assertEqual(self.client.post('/login', json=dict(username=self.name, password=self.local_password)).status_code, 400)
         self.assertEqual(self.client.post('/login', json=dict(username=self.name, password=password)).status_code, 200)
         who = self.client.get('/association/api/me').json

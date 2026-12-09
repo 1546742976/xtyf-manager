@@ -6,7 +6,7 @@ root = Path(os.environ["XTYF_RELIABILITY_ROOT"]).resolve()
 if not (root / ".synthetic-only").is_file():
     raise RuntimeError("A newly created synthetic fixture directory is required")
 for key, relative in {
-    "PROGRESS_DB": "data.db", "FUNDS_DIR": "data/funds",
+    "ASSOCIATION_DATA_DIR": "data/association", "PROGRESS_DB": "data.db", "FUNDS_DIR": "data/funds",
     "INVOICES_DIR": "data/invoices", "TASK_ATTACHMENTS_DIR": "data/task_attachments",
     "PROGRESS_SECRET_PATH": "secret.key", "MPLCONFIGDIR": "mpl",
 }.items():

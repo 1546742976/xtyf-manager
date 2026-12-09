@@ -27,6 +27,9 @@ class IsolationContract(unittest.TestCase):
 
     def test_data_directories_are_isolated(self):
         from modules import funds, invoices
+        expected = os.path.join(os.path.dirname(DB_PATH), 'data', 'association', 'guild.sqlite3')
+        self.assertEqual(app_module.app.config['ASSOCIATION_DB'], expected)
+        self.assert_inside_temp('协会库', expected)
         self.assert_inside_temp('资金目录', funds.FUNDS_DIR)
         self.assert_inside_temp('发票目录', invoices.BASE_DIR)
 

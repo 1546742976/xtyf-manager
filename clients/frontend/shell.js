@@ -146,6 +146,12 @@
     if(bootstrap.authenticated&&key==='/login'){
       setRoute(url.searchParams.get('next')||'/',true,false);return renderRoute();
     }
+    if(bootstrap.me?.role==='reserve' && key==='/'){
+      setRoute('/tasks',true,false);return renderRoute();
+    }
+    if(bootstrap.me?.role==='reserve' && !['/tasks','/discussions','/account'].includes(key)){
+      return localError('没有访问权限','梯队队员仅可访问任务中心和协作。');
+    }
     if(key.startsWith('/assets')&&!bootstrap.assets_enabled)return localError('服务器暂未启用资产管理','请联系管理员更新服务器；已有任务和其他业务仍可正常使用。');
     if(entry[2]&&!bootstrap.permissions[entry[2]])return localError('没有访问权限','当前账户不能访问此页面。');
     const taskType=url.searchParams.get('type')==='daily'?'daily':'vehicle',project=url.searchParams.get('project')||'';

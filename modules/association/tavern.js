@@ -25,6 +25,41 @@ function mountHall(page, signal) {
     { id: 'cellar', mark: questMarks.vision, name: '清点地窖酒桶', detail: '数清地窖里的麦酒桶，记在账簿上。', coins: 8 },
     { id: 'letter', mark: questMarks.publicity, name: '送信到驿站', detail: '把盖着协会火漆的信送到北门驿站。', coins: 12 },
   ];
+  const notices = page.querySelector('#notices');
+  const pages = notices.querySelector('.notice-pages');
+  let noticeRequest = 0;
+  let noticeOpener;
+  page.querySelectorAll('[data-read-notices]').forEach(button => button.addEventListener('click', async () => {
+    noticeOpener = button;
+    const request = ++noticeRequest;
+    pages.textContent = '正在读取公告…';
+    notices.showModal();
+    notices.querySelector('h2').focus();
+    try {
+      const {items} = offline ? {items: []} : await guildRequest('announcements');
+      if (request !== noticeRequest || !notices.open) return;
+      pages.textContent = items.length ? '' : '暂无酒馆公告';
+      for (const item of items) {
+        const entry = document.createElement('details');
+        const title = document.createElement('summary');
+        const date = document.createElement('time');
+        const body = document.createElement('p');
+        const published = new Date(item.published * 1000);
+        title.textContent = item.title;
+        date.dateTime = published.toISOString();
+        date.textContent = published.toLocaleDateString('zh-CN');
+        body.textContent = item.content;
+        entry.open = !pages.childElementCount;
+        entry.append(title, date, body);
+        pages.append(entry);
+      }
+    } catch (problem) {
+      if (request === noticeRequest) pages.textContent = problem.message;
+    }
+  }));
+  notices.querySelector('button').addEventListener('click', () => notices.close());
+  bindBackdropDismiss(notices, () => true, () => notices.close());
+  notices.addEventListener('close', () => { noticeRequest++; noticeOpener?.focus(); });
   const board = page.querySelector('#board');
   const showInstall = window.XTYFPWA?.mountGuildInstallHint(board.querySelector('[data-guild-install]'), signal);
   let boardLift = null;

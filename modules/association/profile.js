@@ -25,6 +25,7 @@ function mountProfile(page, signal) {
 
   function render(data) {
     profile = data;
+    page.querySelector('#promotion-proof').hidden = data.account_type !== 'external' || data.role !== 'member';
     page.querySelector('#display-name').textContent = data.nickname;
     const kindLabel = data.account_type === 'internal' ? ' · 内部成员' : '';
     page.querySelector('#identity').textContent = `账号 ${data.name} · ${roles[data.role] || data.role}${kindLabel}`;
@@ -60,7 +61,8 @@ function mountProfile(page, signal) {
     emailForm.elements.code.required = !(data.account_type === 'external' && data.dev_auth_bypass);
     page.querySelector('#intro').textContent = data.bio;
     page.querySelector('#balance').textContent = `余额 · ${data.balance} 铜币`;
-    drawList('#tasks', data.tasks, q => {
+    drawList('#tasks', data.tasks.concat(data.closed_claims || []), q => {
+      if (q.reason) return q.title + ' · 已结案：' + q.reason;
       if (q.status === 'done') return `【${q.mark}】${q.name} · 已通过（+${q.coins} 铜币）`;
       if (q.status === 'submitted') return `【${q.mark}】${q.name} · 待审核（通过后发放 ${q.coins} 铜币）`;
       if (q.review_status === 'rejected') return `【${q.mark}】${q.name} · 已打回待重交（${q.review_note || '请修改后重新提交'}）`;
@@ -103,6 +105,13 @@ function mountProfile(page, signal) {
     notice.textContent = problem.message;
     if (problem.status === 401) content.hidden = true;
   }
+
+  page.querySelector('#promotion-proof').addEventListener('click', async () => {
+    try {
+      const result = await guildRequest('promotion-proof', {});
+      page.querySelector('#promotion-code').textContent = '请将本人确认码交给办理转正的超级管理员：' + result.code + '（请在 10 分钟内使用）';
+    } catch (problem) { failed(problem); }
+  });
 
   edit.addEventListener('click', () => toggleEdit(form.hidden));
   editEmail.addEventListener('click', () => toggleEmail(emailForm.hidden));

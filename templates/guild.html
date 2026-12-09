@@ -23,11 +23,24 @@
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="deliveries" id="guild-tab-deliveries">交付审核</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="logs">操作日志</button>
   {% if me.role == 'admin' %}
+  <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="announcements">酒馆公告</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="users">外部用户管理</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="rewards">奖赏与邮件</button>
   <button class="guild-tab" type="button" role="tab" aria-selected="false" data-tab="redemptions">兑换管理</button>
   {% endif %}
 </nav>
+
+{% if me.role == 'admin' %}
+<section class="panel guild-pane" data-pane="announcements" role="tabpanel" data-notice-admin hidden><h2>酒馆公告</h2>
+      <form data-notice-form>
+        <label>公告标题<input name="title" maxlength="80" required></label>
+        <label>公告正文<textarea name="content" maxlength="4000" rows="4" required></textarea></label>
+        <button class="btn primary" type="submit">发布公告</button>
+        <button class="btn" data-cancel-edit type="button" hidden>取消修改</button>
+      </form>
+      <p data-notice-feedback role="status"></p>
+      <div data-notice-list></div></section>
+{% endif %}
 
 <section class="panel guild-pane" data-pane="quests" role="tabpanel">
   <div class="guild-toolbar">
@@ -76,6 +89,7 @@
       <select id="log-filter-category">
         <option value="">全部分类</option>
         <option value="quests">委托任务</option>
+        <option value="announcements">酒馆公告</option>
         <option value="deliveries">交付审核</option>
         <option value="users">外部用户</option>
         <option value="rewards">奖赏柜台</option>
@@ -93,6 +107,11 @@
       <tbody id="guild-logs-body"></tbody>
     </table>
   </div>
+  <div class="guild-toolbar">
+    <button class="btn" id="log-prev" type="button" disabled>上一页</button>
+    <span id="log-page" role="status"></span>
+    <button class="btn" id="log-next" type="button" disabled>下一页</button>
+  </div>
 </section>
 
 {% if me.role == 'admin' %}
@@ -105,7 +124,7 @@
     <button class="btn primary" id="guild-open-create-user" type="button">+ 创建外部账号</button>
   </div>
   <div class="guild-toolbar">
-    <input type="search" id="user-filter-q" placeholder="搜索用户名、昵称、姓名或邮箱">
+    <input type="search" id="user-filter-q" placeholder="搜索用户名、昵称、姓名、学号或邮箱">
     <label class="toolbar-field"><span>状态</span>
       <select id="user-filter-status">
         <option value="">全部</option>

@@ -17,6 +17,10 @@ REDEMPTION_STATES = ("pending", "approved", "cancelled")
 
 def initialize(db):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS guild_promotions(
+            file_id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL UNIQUE,
+            owner TEXT NOT NULL UNIQUE, bonus INTEGER NOT NULL CHECK(bonus >= 0)
+        );
         CREATE TABLE IF NOT EXISTS rewards(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
@@ -112,10 +116,29 @@ def effective_mail_config(db, manager_settings=None, *, dev_bypass=False):
     return None
 
 
+def migrate_settled_coins(db):
+    # Caller holds BEGIN IMMEDIATE across schema change and historical backfill.
+    if any(column[1] == "awarded_coins" for column in db.execute("PRAGMA table_info(progress)")):
+        return
+    db.execute("ALTER TABLE progress ADD COLUMN awarded_coins INTEGER CHECK(awarded_coins >= 0)")
+    # Approval history records the actual payout. Older standalone databases
+    # have no review history, so preserve the amount used by their old balance.
+    db.execute("""UPDATE progress AS p SET awarded_coins = COALESCE((
+        SELECT json_extract(h.after_json,'$.coins') FROM quest_history h
+        WHERE h.quest_id=p.quest AND h.action='approve'
+          AND json_valid(h.before_json) AND json_valid(h.after_json)
+          AND json_extract(h.before_json,'$.submitter')=p.name
+          AND json_type(h.after_json,'$.coins')='integer'
+          AND json_extract(h.after_json,'$.coins') >= 0
+          AND h.created_at >= p.updated
+        ORDER BY h.id LIMIT 1
+    ), (SELECT coins FROM quests WHERE id=p.quest)) WHERE status='done'""")
+
+
 def balance(db, name):
-    return db.execute("""SELECT (SELECT COALESCE(SUM(q.coins),0) FROM progress p JOIN quests q ON q.id=p.quest
-        WHERE p.name=? AND p.status='done') - (SELECT COALESCE(SUM(cost),0) FROM redemptions WHERE member=? AND status!='cancelled')""",
-                      (name, name)).fetchone()[0]
+    return db.execute("""SELECT (SELECT COALESCE(SUM(p.awarded_coins),0) FROM progress p
+        WHERE p.name=? AND p.status='done') + COALESCE((SELECT bonus FROM guild_promotions WHERE owner=?),0) - (SELECT COALESCE(SUM(cost),0) FROM redemptions WHERE member=? AND status!='cancelled')""",
+                      (name, name, name)).fetchone()[0]
 
 
 def photo(db, item, problem, *, include_inactive=False):

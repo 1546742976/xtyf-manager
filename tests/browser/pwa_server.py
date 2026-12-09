@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 with tempfile.TemporaryDirectory(prefix='xtyf-pwa-browser-') as directory:
     root = Path(directory)
     for key, name in {
-        'PROGRESS_DB': 'data.db', 'FUNDS_DIR': 'funds', 'INVOICES_DIR': 'invoices',
+        'ASSOCIATION_DATA_DIR': 'data/association', 'PROGRESS_DB': 'data.db', 'FUNDS_DIR': 'funds', 'INVOICES_DIR': 'invoices',
         'TASK_ATTACHMENTS_DIR': 'attachments', 'PROGRESS_SECRET_PATH': 'secret.key', 'MPLCONFIGDIR': 'matplotlib',
     }.items():
         os.environ[key] = str(root / name)

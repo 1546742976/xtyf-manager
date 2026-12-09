@@ -31,6 +31,20 @@ WEB_UNIT = Path('/etc/systemd/system/rm-progress.service')
 RELEASE = Path(__file__).resolve().parents[1]
 
 
+DATA_PATHS = {
+    'PROGRESS_DB': 'data.db', 'ASSOCIATION_DATA_DIR': 'data/association',
+    'FUNDS_DIR': 'data/funds', 'INVOICES_DIR': 'data/invoices',
+    'PROGRESS_SECRET_PATH': 'secret.key', 'TASK_ATTACHMENTS_DIR': 'data/task_attachments',
+}
+
+
+def migration_environment(runtime, stage):
+    env = dict(runtime)
+    env.update({key: str(stage / relative) for key, relative in DATA_PATHS.items()})
+    env['PYTHONPATH'] = str(stage)
+    return env
+
+
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 
@@ -240,9 +254,7 @@ def main():
     if account.pw_uid == 0:
         raise RuntimeError('Application must run as a non-root user')
     runtime = dict(s.split('=', 1) for s in Path('/proc/' + setting('MainPID') + '/environ').read_bytes().decode().split('\0') if '=' in s)
-    paths = {'PROGRESS_DB': 'data.db', 'FUNDS_DIR': 'data/funds', 'INVOICES_DIR': 'data/invoices',
-             'PROGRESS_SECRET_PATH': 'secret.key', 'TASK_ATTACHMENTS_DIR': 'data/task_attachments'}
-    for key, relative in paths.items():
+    for key, relative in DATA_PATHS.items():
         if Path(runtime.get(key, str(APP / relative))).resolve() != APP / relative:
             raise RuntimeError('Custom data path requires manual deployment: ' + key)
     # A template revision may update the standard generated unit, but not
@@ -339,13 +351,11 @@ def main():
                     shutil.copy2(item, target)
         print('Backup verified: ' + str(backup), flush=True)
         own(stage)
-        migration_env = dict(runtime)
-        migration_env.update({key: str(stage / relative) for key, relative in paths.items()})
-        migration_env['PYTHONPATH'] = str(stage)
         print('Migrating the isolated data copy...', flush=True)
-        run([migration_python, '-c', 'import app'], cwd=stage, env=migration_env, user=account.pw_uid, group=account.pw_gid)
+        run([migration_python, '-c', 'import app'], cwd=stage, env=migration_environment(runtime, stage), user=account.pw_uid, group=account.pw_gid)
         counts = {}
-        for relative, tables in [('data.db', ('members', 'tasks', 'logs')), ('data/funds/funds.db', ('records',))]:
+        for relative, tables in [('data.db', ('members', 'tasks', 'logs')), ('data/funds/funds.db', ('records',)),
+                                 ('data/association/guild.sqlite3', ('quests', 'submissions', 'redemptions'))]:
             with closing(sqlite3.connect(stage / relative)) as new, closing(sqlite3.connect(backup / 'restored' / relative)) as old:
                 if new.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                     raise RuntimeError('Database integrity check failed: ' + relative)
