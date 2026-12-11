@@ -206,9 +206,9 @@
     watchGuildInstall(() => {
       const isInstalled = standalone() || installedHere;
       action.hidden = !secure || isInstalled || !installPrompt;
-      if (isInstalled) instructions.textContent = '酒馆应用已安装。';
+      if (isInstalled) instructions.textContent = '巡天御风管理系统已安装。重新登录时请选择「外部酒馆」。';
       else if (!secure) instructions.textContent = '请通过 HTTPS 打开酒馆以使用应用安装。';
-      else if (installPrompt) instructions.textContent = '安装后可从桌面或主屏幕直接打开酒馆。';
+      else if (installPrompt) instructions.textContent = '安装后从桌面打开「巡天御风管理系统」，酒馆账号请选择「外部酒馆」登录。';
       else if (appleMobile) instructions.textContent = '在 Safari 的分享菜单里选择「添加到主屏幕」。';
       else instructions.textContent = '若浏览器支持安装，可在菜单中选择「安装应用」或「添加到主屏幕」。';
     }, signal);

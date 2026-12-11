@@ -275,13 +275,13 @@ async function cacheSnapshot(target) {
   await appSettings.waitFor({state:'visible'});
   assert.equal(await page.evaluate(()=>document.activeElement.id),'app-settings-title');
   assert.equal(await page.evaluate(()=>window.guildInstallPromptCalls),0);
-  await appSettings.getByRole('button',{name:'安装酒馆'}).click();
+  await appSettings.getByRole('button',{name:'安装巡天御风管理系统'}).click();
   await appSettings.locator('[data-install-status]').filter({hasText:'已取消安装'}).waitFor();
   assert.equal(await page.evaluate(()=>window.guildInstallPromptCalls),1);
   await appSettings.locator('summary').filter({hasText:'酒馆通知'}).click();
   await appSettings.locator('[data-push-status]').filter({hasText:'服务器尚未启用应用通知'}).waitFor();
   await page.evaluate(()=>window.dispatchEvent(new Event('appinstalled')));
-  await appSettings.locator('[data-install-status]').filter({hasText:'酒馆应用已安装'}).waitFor();
+  await appSettings.locator('[data-install-status]').filter({hasText:'巡天御风管理系统已安装'}).waitFor();
   assert.equal(await appSettings.locator('[data-install-action]').isVisible(),false);
   assert.equal(await appSettings.locator('[data-guild-push]').isVisible(),true);
   await page.locator('.return-sign').click();

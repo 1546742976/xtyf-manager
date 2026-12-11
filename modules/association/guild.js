@@ -23,6 +23,9 @@ async function guildRequest(path, body) {
   if (integratedGuild) guildCsrf = response.headers.get('X-CSRF-Token') || guildCsrf;
   const result = await response.json();
   if (!response.ok) {
+    if (integratedGuild && response.status === 401 && path !== 'login') {
+      location.replace('/login?portal=association');
+    }
     const problem = new Error(result.error || '请求失败');
     problem.status = response.status;
     throw problem;
