@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 from datetime import datetime
 
-from flask import Blueprint, Response, current_app, redirect, render_template, request, url_for
+from flask import Blueprint, Response, current_app, redirect, render_template, request, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import generate_password_hash
 
@@ -270,7 +270,9 @@ def archive():
         db.execute("BEGIN")
         user = own_file(db)
         items = [dict(r) for r in db.execute("SELECT id,title,price,stock FROM rewards WHERE active=1 ORDER BY id DESC")]
-        return page("archive", user=user, history=history(db, user), items=items, key=secrets.token_hex(16))
+        receipt = session.pop("tavern_redemption", None)
+        return page("archive", user=user, history=history(db, user), items=items, key=secrets.token_hex(16),
+                    receipt=receipt if receipt and receipt["owner"] == user["name"] else None)
 
 
 @bp.post("/account/tavern/redeem")
@@ -285,8 +287,9 @@ def redeem():
             raise server.Problem(400, "请重新选择奖赏") from err
         if not 0 < body["id"] < 2**63:
             raise server.Problem(400, "奖赏无效")
-        rewards.dispatch(db, "/api/rewards/redeem", body, user["name"], "member", server.field, server.read_image,
-                         server.Problem, review_required=True)
+        result = rewards.dispatch(db, "/api/rewards/redeem", body, user["name"], "member", server.field,
+                                  server.read_image, server.Problem, review_required=True)
+    session["tavern_redemption"] = dict(owner=user["name"], item=body["id"], status=result["status"])
     return redirect(url_for(".archive"), 303)
 
 

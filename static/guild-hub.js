@@ -473,7 +473,14 @@
     tbody.replaceChildren(...filtered.map(item => {
       const tr = el('tr');
       const detailText = Object.entries(item.details || {})
-        .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`)
+        .map(([key, value]) => {
+          const labels = {title:'公告标题', previous_title:'原公告标题', content_changed:'正文有修改'};
+          const isNotice = item.category === 'announcements';
+          const label = isNotice && Object.hasOwn(labels, key) ? labels[key] : key;
+          const text = isNotice && typeof value === 'boolean' ? (value ? '是' : '否')
+            : typeof value === 'object' ? JSON.stringify(value) : value;
+          return label + '：' + text;
+        })
         .join('；');
       const cell = (label, text, kind) => {
         const td = el('td', '', text);

@@ -89,6 +89,8 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll('#guild-logs-body tr td[data-label="动作"]').length === 4);
     assert.deepEqual(await page.locator('#guild-logs-body td[data-label="动作"]').allTextContents(),
       ['恢复发布', '撤下', '修改', '发布']);
+    const details = await page.locator('#guild-logs-body td[data-label="详情"]').allTextContents();
+    assert.ok(details.some(text => text.includes('正文有修改：是') && text.includes('原公告标题：Edge 公告')));
     // Two administrators open the same notice, then the other one saves first.
     const secondCredentials = {username:'notice-reviewer', password:'reviewer-initial'};
     await post(admin, '/api/member', {...secondCredentials, name:'复核人', role:'admin'});

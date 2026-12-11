@@ -91,7 +91,9 @@ class GuildPromotionTests(unittest.TestCase):
         purchase = dict(id=self.item, price=15, key=uuid4().hex)
         for _ in range(2):
             self.assertEqual(self.external.post('/account/tavern/redeem', data=purchase).status_code, 303)
-        self.assertIn('当前可用 <strong>45', self.external.get('/account/tavern').text)
+        receipt = self.external.get('/account/tavern').text
+        self.assertIn('已提交，待审核，当前可用 45 铜币', receipt)
+        self.assertIn('当前可用 <strong>45', receipt)
         with closing(self.guild()) as db:
             latest = db.execute('SELECT * FROM redemptions WHERE member=? AND request=?',(self.owner,purchase['key'])).fetchone()
             self.assertEqual(latest['status'],'pending')

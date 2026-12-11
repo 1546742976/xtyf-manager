@@ -2,6 +2,7 @@ function mountRewards(page) {
   const shop = page.querySelector('#shop');
   const notice = page.querySelector('#notice');
   const pending = new Map();
+  const receipts = new Map();
 
   function node(tag, text) {
     const el = document.createElement(tag);
@@ -51,6 +52,8 @@ function mountRewards(page) {
           : `用 ${item.price} 铜币兑换「${item.title}」？`;
         if (!confirm(question)) return;
         if (!pending.has(item.id)) pending.set(item.id, crypto.randomUUID());
+        receipts.delete(item.id);
+        feedback.textContent = '';
         let order;
         try {
           order = await guildRequest('rewards/redeem', { id: item.id, price: item.price, request: pending.get(item.id) });
@@ -59,6 +62,7 @@ function mountRewards(page) {
           throw problem;
         }
         pending.delete(item.id);
+        receipts.set(item.id, order.status);
         playCue('coins');
         notice.textContent = {
           pending: '兑换申请已提交，库存和铜币已预留，请等待审核。',
@@ -70,6 +74,11 @@ function mountRewards(page) {
       buy.disabled = item.stock === 0 || state.role === 'reader' || state.balance < item.price;
       if (buy.disabled) buy.textContent = !item.stock ? '已兑完' : state.role === 'reader' ? '只读账号' : '铜币不足';
       card.append(photo, node('h3', item.title), node('p', item.price + ' 铜币 · 剩余 ' + item.stock + ' 件'), buy);
+      const feedback = node('span', '');
+      feedback.setAttribute('role', 'status');
+      const message = {pending:'已提交，待审核', approved:'已审核通过', cancelled:'申请已撤销'}[receipts.get(item.id)];
+      if (message) feedback.textContent = message + '，当前可用 ' + state.balance + ' 铜币。';
+      card.append(feedback);
       catalogue.append(card);
     }
     const history = page.querySelector('#history');
