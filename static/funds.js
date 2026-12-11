@@ -476,6 +476,15 @@ edR = BusinessUI.guard(edR, id=>'funds-edit:'+id, id=>document.querySelectorAll(
 
 let newApplicationInvoices = [];
 let invoiceTransfer = null;
+function invoiceDraftKey(recordId) {
+  const server = window.XTYF ? (parent.XTYF || window.XTYF).config.serverUrl : location.origin;
+  return JSON.stringify(['xtyf:invoice-draft', server, window.XTYF_USER.memberId, String(recordId)]);
+}
+function clearInvoiceTransfer() {
+  sessionStorage.removeItem('xtyf:invoice-transfer');
+  invoiceTransfer = null;
+  document.getElementById('application-transfer-notice').hidden = true;
+}
 let applicationDialog;
 let applicationRequest = 0;
 
@@ -531,6 +540,8 @@ async function openApplicationInvoices(recordId, preselected = []) {
   save.disabled = true;
   save.hidden = false;
   applicationDialog = null;
+  const discard = document.getElementById('application-invoice-discard');
+  discard.hidden = true;
   if (!dialog.open) dialog.showModal();
   try {
     const result = await applicationApi(path);
@@ -547,6 +558,14 @@ async function openApplicationInvoices(recordId, preselected = []) {
     const target = recordId ? BigInt(result.amount_cents) : applicationFormAmount();
     const chosen = new Set(recordId ? preselected : [...preselected, ...newApplicationInvoices.map(item => item.id)]);
     const visible = editable ? result.data : result.data.filter(item => item.selected);
+    const draftKey = recordId && editable ? invoiceDraftKey(recordId) : null;
+    const excluded = new Set();
+    if (draftKey) {
+      const draft = JSON.parse(sessionStorage.getItem(draftKey) || '{}');
+      for (const id of draft.added || []) chosen.add(id);
+      for (const id of draft.removed || []) excluded.add(id);
+      discard.hidden = false;
+    }
     const inputs = [];
     list.replaceChildren();
     if (!visible.length) list.textContent = '暂无可用发票。可先登记垫付，上传后再补票。';
@@ -557,7 +576,7 @@ async function openApplicationInvoices(recordId, preselected = []) {
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.className = 'form-check-input me-2';
-      input.checked = invoice.selected || (editable && chosen.has(invoice.id));
+      input.checked = chosen.has(invoice.id) && editable || invoice.selected && !excluded.has(invoice.id);
       input.disabled = !editable;
       label.append(input, ['¥'+applicationMoney(BigInt(invoice.amount_cents)), invoice.date, invoice.vendor,
         invoice.invoice_number || invoice.filename].filter(Boolean).join(' · '));
@@ -576,11 +595,20 @@ async function openApplicationInvoices(recordId, preselected = []) {
       summary.textContent = applicationSummary(invoices, target);
       save.disabled = invoices.length > 100 || (target !== null && applicationTotal(invoices) > target);
     };
-    list.onchange = update;
+    const remember = () => {
+      if (!draftKey) return;
+      const added = inputs.filter(i => i.input.checked && !i.invoice.selected).map(i => i.invoice.id);
+      const removed = inputs.filter(i => !i.input.checked && i.invoice.selected).map(i => i.invoice.id);
+      if (added.length || removed.length) sessionStorage.setItem(draftKey, JSON.stringify({added, removed}));
+      else sessionStorage.removeItem(draftKey);
+    };
+    list.onchange = () => { remember(); update(); };
+    remember();
+    if (draftKey && invoiceTransfer?.mode === 'existing') clearInvoiceTransfer();
     save.hidden = !editable;
     update();
-    if (preselected.some(id => !visible.some(item => item.id === id))) error.textContent = '部分发票已移走、被占用或超限，请核对。';
-    applicationDialog = {path, recordId, version:result.version, selected, update};
+    if ([...chosen, ...excluded].some(id => !visible.some(item => item.id === id))) error.textContent = '部分发票已移走、被占用或超限，请核对。';
+    applicationDialog = {path, recordId, draftKey, version:result.version, selected, update};
   } catch (failure) {
     if (request !== applicationRequest || !dialog.open) return;
     list.replaceChildren();
@@ -590,7 +618,7 @@ async function openApplicationInvoices(recordId, preselected = []) {
 
 async function saveApplicationInvoices() {
   const active = applicationDialog;
-  if (!active) return;
+  if (!active || active.saving) return;
   const invoices = active.selected();
   const dialog = document.getElementById('application-invoice-dialog');
   const save = document.getElementById('application-invoice-save');
@@ -601,11 +629,11 @@ async function saveApplicationInvoices() {
     if (active.recordId) {
       const result = await applicationApi(active.path, {method:'PUT', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({version:active.version, invoice_ids:invoices.map(invoice => invoice.id)})});
-      invoiceTransfer = null;
-      document.getElementById('application-transfer-notice').hidden = true;
+      sessionStorage.removeItem(active.draftKey);
       fundsToast(result.msg, result.ledger_sync === 'failed' ? 'error' : 'success');
       reload();
       if (CAN_REVIEW) loadPending();
+      window.refreshFundsBadge?.();
     } else {
       newApplicationInvoices = invoices;
       updateApplicationSummary();
@@ -628,6 +656,11 @@ function initializeApplicationInvoices() {
   document.getElementById('new-application-pick').addEventListener('click', () => openApplicationInvoices(null));
   document.getElementById('application-invoice-save').addEventListener('click', saveApplicationInvoices);
   document.getElementById('application-invoice-close').addEventListener('click', () => dialog.close());
+  document.getElementById('application-invoice-discard').addEventListener('click', () => {
+    if (!applicationDialog?.draftKey || applicationDialog.saving) return;
+    sessionStorage.removeItem(applicationDialog.draftKey);
+    dialog.close();
+  });
   dialog.addEventListener('cancel', event => {if(applicationDialog?.saving) event.preventDefault();});
   document.getElementById('tbody').addEventListener('click', event => {
     const button = event.target.closest('[data-application-invoices]');
@@ -635,7 +668,6 @@ function initializeApplicationInvoices() {
   });
   try {
     const transfer = JSON.parse(sessionStorage.getItem('xtyf:invoice-transfer'));
-    sessionStorage.removeItem('xtyf:invoice-transfer');
     const server = window.XTYF ? (parent.XTYF || window.XTYF).config.serverUrl : location.origin;
     if (transfer?.server === server && transfer.member === window.XTYF_USER.memberId && Array.isArray(transfer.ids))
       invoiceTransfer = transfer;
@@ -647,7 +679,7 @@ function initializeApplicationInvoices() {
     toggleF();
     document.querySelector('[data-bs-target="#t-add"]').click();
     openApplicationInvoices(null, invoiceTransfer.ids);
-    invoiceTransfer = null;
+    clearInvoiceTransfer();
   } else if (invoiceTransfer?.mode === 'existing') {
     const notice = document.getElementById('application-transfer-notice');
     notice.textContent = '请选择本人申请旁的「补票或换票」。';

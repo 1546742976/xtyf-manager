@@ -55,7 +55,7 @@ async function addExpense(page, amount) {
       });
       server.once('exit', code => { clearTimeout(timeout); reject(Error('fixture exit '+code)); });
     });
-    browser = await playwright.chromium.launch({headless:true});
+    browser = await playwright.chromium.launch({headless:true, executablePath:process.env.REVIEW_CHROMIUM_PATH});
     const page = await browser.newPage({serviceWorkers:'block', viewport:{width:390,height:844}});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -101,15 +101,45 @@ async function addExpense(page, amount) {
     await upload(page, '500', 'partial');
     await page.getByRole('button', {name:'用这些发票申请报销'}).click();
     await page.locator('#new-application-summary').filter({hasText:'已选 1 张'}).waitFor();
-    const partial = await addExpense(page, '680');
-    await partial.getByText('还差 ¥180.00').waitFor();
+    const partial = await addExpense(page, '700');
+    await partial.getByText('还差 ¥200.00').waitFor();
     assert.equal(await partial.getByRole('button', {name:'审核',exact:true}).count(), 0);
     await page.goto(base+'/invoices/');
-    await upload(page, '180', 'remaining');
+    await upload(page, '200', 'remaining');
     await page.getByRole('button', {name:'补到已有申请'}).click();
     await page.locator('#application-transfer-notice').waitFor();
     await partial.getByRole('button', {name:'补票或换票'}).click();
     await page.locator('#application-invoice-summary').filter({hasText:'已选 2 张'}).waitFor();
+    await page.locator('#application-invoice-close').click();
+    await page.reload();
+    await partial.getByText('还差 ¥200.00').waitFor();
+    assert.equal(await partial.getByRole('button', {name:'审核',exact:true}).count(), 0);
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-invoice-summary').filter({hasText:'已选 2 张'}).waitFor();
+    await page.route('**/application-invoices', route => route.request().method()==='PUT'
+      ? route.fulfill({status:409, contentType:'application/json',body:JSON.stringify({code:1,msg:'请重新核对'})})
+      : route.continue());
+    await page.locator('#application-invoice-save').click();
+    await page.locator('#application-invoice-error').filter({hasText:'请重新核对'}).waitFor();
+    await page.unroute('**/application-invoices');
+    await page.locator('#application-invoice-close').click();
+    await page.route('**/application-invoices', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.data = body.data.filter(invoice => invoice.selected);
+      await route.fulfill({response,json:body});
+    });
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-invoice-error').filter({hasText:'被占用'}).waitFor();
+    await page.locator('#application-invoice-close').click();
+    await page.unroute('**/application-invoices');
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-invoice-summary').filter({hasText:'已选 1 张'}).waitFor();
+    await page.locator('#application-invoice-choices input:not(:checked)').check();
+    await page.locator('#application-invoice-discard').click();
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-invoice-summary').filter({hasText:'已选 1 张'}).waitFor();
+    await page.locator('#application-invoice-choices input:not(:checked)').check();
     assert.equal(await page.getByRole('dialog').getByRole('link', {name:'查看原件'}).count(), 2);
     await page.getByRole('button', {name:'保存发票'}).click();
     await partial.getByRole('button', {name:'审核',exact:true}).waitFor();
