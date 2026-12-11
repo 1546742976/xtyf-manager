@@ -3,7 +3,8 @@
 {% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
 {% set status = {'done':'已完成','submitted':'待审核','taken':'已领取','approved':'已批准','pending':'待审核','cancelled':'已取消','rejected':'已打回'} %}
 {% block content %}
-<section class="panel">
+<section class="panel" data-promotion-mode="{{ mode }}" data-operator="{{ me.id }}" data-file="{{ request.view_args.get('file_id', '') }}">
+<script defer src="{{ url_for('static', filename='promotion-draft.js') }}"></script>
 {% if mode == 'error' %}
   <h1>操作未完成</h1><p role="alert">{{ message }}</p>
   {% if request.view_args.get('file_id') and me.role == 'admin' %}<a href="{{ url_for('promotions.candidate',file_id=request.view_args.file_id) }}">重新核对档案</a> · {% endif %}
@@ -17,8 +18,10 @@
   <p><strong>{{ user.nickname }}</strong> · 酒馆用户名 {{ user.name }} · 档案 #{{ user.id }}</p>
   <p>姓名 {{ user.real_name or '未登记' }}　学号 {{ user.student_id or '未登记' }}　邮箱 {{ user.email or '未绑定' }}</p>
   {% if mode == 'candidate' %}
-  <form method="post" class="ux-account-form">
+  {% if message %}<p role="alert">{{ message }}</p>{% endif %}
+  <form method="post" class="ux-account-form" data-promotion-input>
     {{ csrf() }}
+    <button type="button" class="btn" data-discard-draft>放弃草稿</button>
     <label>内部姓名<input name="name" value="{{ user.real_name }}" required maxlength="64"></label>
     <label>梯队登录名<input name="username" value="{{ user.name }}" required maxlength="64"></label>
     <fieldset><legend>专业组（可多选）</legend>{% for group in groups %}<label><input type="checkbox" name="group_ids" value="{{ group.id }}"> {{ group.name }}</label>{% else %}暂无专业组，可先以未分组身份转正。{% endfor %}</fieldset>
@@ -59,7 +62,7 @@
       <label><input type="checkbox" name="verified" value="yes" required> 已核对本人身份、同名成员及以上明细，确认需要创建新梯队账号。</label>
       <button class="btn primary">确认将「{{ user.name }}」转为梯队队员</button>
     </form>{% endif %}
-    <a href="{{ url_for('promotions.candidate',file_id=user.id) }}">返回核对</a>
+    <a data-preview-back href="{{ url_for('promotions.candidate',file_id=user.id) }}">返回核对</a>
   {% elif mode == 'archive' %}
     <h2>可兑换奖赏</h2>
     {% for item in items %}<form method="post" action="{{ url_for('promotions.redeem') }}">

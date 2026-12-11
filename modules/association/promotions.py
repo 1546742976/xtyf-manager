@@ -27,6 +27,19 @@ def guild_time(epoch):
 
 @bp.errorhandler(server.Problem)
 def problem(exc):
+    file_id = request.view_args.get("file_id")
+    actor = current_user()
+    if request.method == "POST" and file_id and actor and actor["role"] == "admin" and exc.status in (400, 409):
+        with closing(manager_bridge.connect()) as db, db:
+            db.execute("BEGIN")
+            try:
+                user = source(db, file_id)
+                eligible(db, user)
+            except server.Problem:
+                pass
+            else:
+                return page("candidate", user=user, groups=groups(), history=history(db, user),
+                            message=str(exc)), exc.status
     return page("error", message=str(exc)), exc.status
 
 
@@ -37,7 +50,7 @@ def page(mode, **data):
 
 def admin():
     actor = current_user()
-    if actor["role"] != "admin":
+    if not actor or actor["role"] != "admin":
         raise server.Problem(403, "仅超级管理员可办理转正")
     return actor
 
@@ -208,6 +221,7 @@ def confirm(file_id):
         promotion_storage.begin_write(db)
         with manager:
             manager.execute("BEGIN IMMEDIATE")
+            admin()
             existing = manager.execute("SELECT * FROM guild_transfers WHERE file_id=?", (file_id,)).fetchone()
             if existing:
                 if existing["request_key"] != ticket["key"]:
