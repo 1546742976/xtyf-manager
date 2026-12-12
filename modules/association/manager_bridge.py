@@ -403,6 +403,16 @@ def api(operation):
                     actor_display=manager["name"] if manager else None,
                     review_rewards=True,
                 )
+            if operation == "rewards" and body is None:
+                # Reconcile a lost receipt in this tab without sharing retries
+                # across accounts or relying on the mutable tavern username.
+                if manager:
+                    result["request_scope"] = f"member/{manager['id']}"
+                else:
+                    file = db.execute("SELECT id FROM guild_files WHERE username=?", (name,)).fetchone()
+                    if not file:
+                        raise server.Problem(401, "登录状态已变化，请重新登录")
+                    result["request_scope"] = f"file/{file['id']}"
             if operation == "profile" and isinstance(result, dict):
                 result["account_type"] = "internal" if manager else "external"
                 result["dev_auth_bypass"] = dev_bypass
