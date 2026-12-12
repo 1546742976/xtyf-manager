@@ -6,7 +6,7 @@ from contextlib import closing
 from unittest.mock import patch
 from werkzeug.test import create_environ
 
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 from common import DB_PATH
 
 
@@ -20,7 +20,7 @@ class TestInvoiceSSE(unittest.TestCase):
         username = 'sse_' + uuid4().hex[:12]
         mid = admin.post('/api/member', json={'name': username, 'username': username,
             'password': 'synthetic-password', 'role': 'manager'}).get_json()['id']
-        admin.post(f'/api/admin/permissions/{mid}', json={'permissions': ['invoices.manage']})
+        self.assertEqual(set_permissions(admin, mid, ['invoices.manage']).status_code, 200)
         client = app_module.app.test_client()
         client.post('/login', json={'username': username, 'password': 'synthetic-password'})
         return client, mid

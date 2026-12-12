@@ -27,7 +27,20 @@ CREATE TABLE IF NOT EXISTS guild_closed_claims(
     reason TEXT NOT NULL, actor TEXT NOT NULL, closed INTEGER NOT NULL,
     note TEXT, review_note TEXT, image BLOB, mime TEXT, original TEXT NOT NULL, id INTEGER PRIMARY KEY
 );
+CREATE INDEX IF NOT EXISTS guild_closed_claims_by_owner ON guild_closed_claims(file_id,quest,id);
 """
+
+# Each cancellation archives the previous claim before its slot can be taken
+# again. Include that generation and the review versions even within one second.
+CLAIM_STATE = """coalesce(f.id,0) || '/' || p.quest || '/' || p.status || '/' || p.updated
+    || '/' || coalesce((SELECT MAX(c.id) FROM guild_closed_claims c
+                         WHERE c.file_id=f.id AND c.quest=p.quest),0)
+    || '/' || coalesce(s.id,0) || '/' || coalesce(s.revision,0)
+    || '/' || q.revision || '/' || coalesce(u.revision,0) AS state"""
+CLAIM_FROM = """ FROM progress p JOIN quests q ON q.id=p.quest
+    LEFT JOIN submissions s ON s.quest=p.quest AND s.name=p.name
+    LEFT JOIN guild_files f ON f.username=p.name
+    LEFT JOIN users u ON u.name=p.name"""
 
 
 def can_cancel(claim):
@@ -35,9 +48,11 @@ def can_cancel(claim):
 
 
 def claim_history(db, user):
-    tasks = [dict(r) for r in db.execute("""SELECT p.quest,q.name,q.status AS quest_status,COALESCE(p.awarded_coins,q.coins) AS coins,p.status,p.updated,s.id AS submission,
-        s.note,s.review_note,s.review_status,s.submitted_at,s.reviewed_at,s.reviewed_by_name,length(s.image)>0 AS has_image
-        FROM progress p JOIN quests q ON q.id=p.quest LEFT JOIN submissions s ON s.quest=p.quest AND s.name=p.name
+    tasks = [dict(r) for r in db.execute(f"""SELECT p.quest,q.name,q.status AS quest_status,
+        COALESCE(p.awarded_coins,q.coins) AS coins,p.status,p.updated,s.id AS submission,
+        s.note,s.review_note,s.review_status,s.submitted_at,s.reviewed_at,s.reviewed_by_name,
+        length(s.image)>0 AS has_image, {CLAIM_STATE}
+        {CLAIM_FROM}
         WHERE p.name=? ORDER BY p.quest""", (user["name"],))]
     closed = [dict(r) for r in db.execute("""SELECT id,quest,title,former_status,reason,actor,closed,note,review_note,original,
         length(image)>0 AS has_image FROM guild_closed_claims WHERE file_id=? ORDER BY id""", (user["id"],))]
@@ -50,11 +65,11 @@ def claim_history(db, user):
 
 def close_claim(db, user, quest, actor, reason, expected):
     """Called under the guild write lock by both user management and promotion."""
-    row = db.execute("""SELECT p.status,p.updated,q.name,s.note,s.review_note,s.image,s.mime,s.id,
-        s.submitted_at,s.reviewed_at,s.review_status,s.reviewed_by_id,s.reviewed_by_name FROM progress p
-        JOIN quests q ON q.id=p.quest LEFT JOIN submissions s ON s.name=p.name AND s.quest=p.quest
+    row = db.execute(f"""SELECT p.status,p.updated,q.name,s.note,s.review_note,s.image,s.mime,s.id,
+        s.submitted_at,s.reviewed_at,s.review_status,s.reviewed_by_id,s.reviewed_by_name,
+        {CLAIM_STATE} {CLAIM_FROM}
         WHERE p.name=? AND p.quest=?""", (user["name"], quest)).fetchone()
-    if not row or expected != f"{row['status']}/{row['updated']}":
+    if not row or expected != row["state"]:
         raise server.Problem(409, "委托状态已变化，请重新核对")
     if not can_cancel(row):
         raise server.Problem(409, "仅可取消未交付或已打回的委托，待审核和已完成的委托不能取消")

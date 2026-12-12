@@ -44,8 +44,9 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const permissions = [...row.querySelectorAll("[data-permission]:checked")].map((el) => el.dataset.permission);
       const displayed = new Set([...row.querySelectorAll("[data-permission]")].map(el=>el.dataset.permission));
-      permissions.push(...(members.find(m=>String(m.id)===row.dataset.memberId)?.permissions||[]).filter(p=>!displayed.has(p)));
-      await api(`/api/admin/permissions/${row.dataset.memberId}`, { permissions });
+      const member = members.find(m => String(m.id) === row.dataset.memberId);
+      permissions.push(...member.explicit_permissions.filter(p => !displayed.has(p)));
+      await api(`/api/admin/permissions/${row.dataset.memberId}`, { permissions, permission_revision: member.permission_revision });
       result.textContent = "权限已保存，后续请求立即生效";
       await loadMembers();
       await loadAudit(true);

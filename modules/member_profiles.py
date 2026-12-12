@@ -51,10 +51,17 @@ def _clean_text(value: object, label: str, max_length: int) -> tuple[str, str | 
     return cleaned, None
 
 
-def role_version_conflict(data, target):
+def role_change_conflict(guild_db, data, target):
     revision = data.get("role_revision")
     if type(revision) is not int or revision != target["role_revision"]:
         return jsonify(ok=False, reason="role_conflict", error="请刷新成员资料，重新核对当前角色后再保存"), 409
+    # Keep the guild writer through the role commit. A reserve account cannot
+    # deliver a claim and internal claims cannot be cancelled by the external-user UI.
+    if data["role"] == "reserve" and target["role"] != "reserve" and guild_db.execute(
+        "SELECT 1 FROM manager_identities i JOIN progress p ON p.name=i.owner "
+        "WHERE i.member_id=? AND p.status!='done' LIMIT 1", (target["id"],)
+    ).fetchone():
+        return jsonify(ok=False, reason="open_claims", error="该成员还有未结酒馆委托，请先结案再改为梯队队员"), 409
 
 
 @with_guild_identity_lock
@@ -115,7 +122,7 @@ def _save(guild_db, member_id: int, as_admin: bool):
                         db.rollback()
                         return jsonify(ok=False, error="不能修改自己的角色"), 400
                     updates["role"] = role
-                if conflict := role_version_conflict(data, target):
+                if conflict := role_change_conflict(guild_db, data, target):
                     db.rollback()
                     return conflict
 

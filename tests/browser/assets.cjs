@@ -43,7 +43,8 @@ async function main(){
   }
   const managerApi=await account('assets_project_manager','manager');
   const ordinaryApi=await account('assets_ordinary_member','member');
-  await post('/api/admin/permissions/'+member,{permissions:['invoices.manage']});
+  const current=(await (await api.get('/api/admin/permissions')).json()).members.find(m=>m.id===member);
+  await post('/api/admin/permissions/'+member,{permissions:['invoices.manage'],permission_revision:current.permission_revision});
   for(const [label,engine,options] of [['chromium',chromium,{viewport:{width:1280,height:900}}],['webkit',webkit,devices['iPhone 13']]]){
     // Fault-injection routes bypass Service Workers; pwa.cjs exercises the real worker.
     engineName=label;browser=await engine.launch();const context=await browser.newContext({...options,serviceWorkers:'block',storageState:await api.storageState()});

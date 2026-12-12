@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from flask.testing import FlaskClient
 
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 
 
 NATIVE = {"X-XTYF-Client-Protocol": "1"}
@@ -134,7 +134,7 @@ class TestClientAPI(unittest.TestCase):
                 logged = self.login()
                 self.assertEqual(logged.status_code, 200, self.permission_diagnostic('login-' + role, logged))
                 permitted = ["invoices.manage"] + (["funds.review"] if role != "member" else [])
-                grant = self.admin.post(f"/api/admin/permissions/{self.member_id}", json={"permissions": permitted})
+                grant = set_permissions(self.admin, self.member_id, permitted)
                 self.assertEqual(grant.status_code, 409 if role == "admin" else 200)
                 data = self.bootstrap().get_json()
                 manager = role in ("manager", "admin")
@@ -147,7 +147,7 @@ class TestClientAPI(unittest.TestCase):
                 self.assertTrue(data["can_manage_invoices"])
                 self.assertEqual(data["permissions"]["manage_mail"], role == "admin")
                 self.assertEqual(data["permissions"]["manage_security"], role == "admin")
-                self.admin.post(f"/api/admin/permissions/{self.member_id}", json={"permissions": []})
+                set_permissions(self.admin, self.member_id, [])
                 revoked = self.bootstrap().get_json()
                 self.assertEqual(revoked["is_finance"], role == "admin")
                 self.assertEqual(revoked["can_review_funds"], role == "admin")

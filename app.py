@@ -47,7 +47,7 @@ from modules.task_mutations import PRIORITIES as TASK_PRIORITIES, STATUSES as TA
 from modules.task_attachments import bp as task_attachments_bp
 from modules.task_progress import bp as task_progress_bp
 from modules.task_catalogs import bp as task_catalogs_bp
-from modules.member_profiles import bp as member_profiles_bp, role_version_conflict
+from modules.member_profiles import bp as member_profiles_bp, role_change_conflict
 from modules.member_introductions import bp as introductions_bp, migrate as migrate_introductions
 from modules.member_avatars import bp as member_avatars_bp, migrate as migrate_avatars
 from modules.task_migrations import migrate as migrate_tasks
@@ -730,9 +730,10 @@ def api_member_reset(member_id):
 
 @app.route("/api/member/<int:member_id>/role", methods=["POST"])
 @manager_required
-def api_member_role(member_id):
+@association.with_guild_identity_lock
+def api_member_role(guild_db, member_id):
     user = current_user()
-    if user["role"] != "admin":
+    if not user or user["role"] != "admin":
         return jsonify(ok=False, error="仅超级管理员可调整角色"), 403
     if member_id == user["id"]:
         return jsonify(ok=False, error="不能修改自己的角色"), 400
@@ -746,12 +747,12 @@ def api_member_role(member_id):
         actor = current_user()
         if not actor or actor["role"] != "admin":
             return jsonify(ok=False, error="管理员身份已变化，请重新登录"), 403
-        row = db.execute("SELECT deleted_at,role_revision FROM members WHERE id=?", (member_id,)).fetchone()
+        row = db.execute("SELECT id,role,deleted_at,role_revision FROM members WHERE id=?", (member_id,)).fetchone()
         if row is None:
             return jsonify(ok=False, error="成员不存在"), 404
         if row["deleted_at"] is not None:
             return jsonify(ok=False, error="请先恢复已删除成员"), 409
-        if conflict := role_version_conflict(data, row):
+        if conflict := role_change_conflict(guild_db, data, row):
             return conflict
         db.execute("""UPDATE members SET role=?, session_version=session_version+1, role_revision=role_revision+1
                       WHERE id=? AND role!=?""", (role, member_id, role))

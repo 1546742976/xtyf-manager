@@ -11,13 +11,13 @@ from textwrap import dedent
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 from uuid import uuid4
 
 from test_tasks import app_module
 from common import DB_PATH
-from modules.association import promotion_storage, server
+from modules.association import manager_bridge, promotion_storage, server
 
 
 class GuildPromotionTests(unittest.TestCase):
@@ -58,6 +58,54 @@ class GuildPromotionTests(unittest.TestCase):
     def confirm(self, data, client=None):
         return (client or self.admin).post(self.path + '/confirm', data=data)
 
+    def post_while_disabled(self, client, path, data):
+        with client.session_transaction() as session:
+            mid = session['uid']
+        waiting = Event()
+        connect = manager_bridge.connect
+
+        def observed_connection():
+            db = connect()
+            db.set_trace_callback(lambda sql: waiting.set() if sql == 'BEGIN IMMEDIATE' else None)
+            return db
+
+        with ThreadPoolExecutor(max_workers=1) as pool, closing(self.guild()) as blocker:
+            blocker.execute('BEGIN IMMEDIATE')
+            try:
+                with patch.object(manager_bridge, 'connect', observed_connection):
+                    result = pool.submit(client.post, path, data=data)
+                    self.assertTrue(waiting.wait(timeout=10), 'request did not reach guild lock')
+                self.assertEqual(self.admin.post(f'/api/member/{mid}/toggle', json={}).status_code, 200)
+            finally:
+                blocker.rollback()
+            return result.result(timeout=20)
+
+    def test_close_rechecks_admin_after_waiting_for_guild_lock(self):
+        login = dict(username='manager_'+self.owner, password='another-admin-password')
+        self.assertEqual(self.admin.post('/api/member', json=dict(login, role='admin', name=login['username'])).status_code, 200)
+        other = self.app.test_client()
+        self.assertEqual(other.post('/login', json=login).status_code, 200)
+        with closing(self.guild()) as db, db:
+            quest = db.execute("INSERT INTO quests(name,detail,mark) VALUES('保留名额','说明','机')").lastrowid
+            db.execute("INSERT INTO progress(name,quest,status,updated) VALUES(?,?,'taken',123)", (self.owner, quest))
+        state = re.search(r'name="state" value="([^"]+)"', other.get(self.path).text)[1]
+        response = self.post_while_disabled(other, f'{self.path}/close/{quest}', dict(reason='交接', state=state))
+        self.assertEqual(response.status_code, 401)
+        with closing(self.guild()) as db:
+            self.assertEqual(db.execute('SELECT status FROM progress WHERE quest=?', (quest,)).fetchone()[0], 'taken')
+            self.assertIsNone(db.execute('SELECT id FROM guild_closed_claims WHERE quest=?', (quest,)).fetchone())
+
+    def test_archive_redeem_rechecks_account_after_waiting_for_guild_lock(self):
+        self.assertEqual(self.confirm(self.form_data()).status_code, 200)
+        self.external.post('/login', json=dict(username=self.owner, password=self.password))
+        purchase = dict(id=self.item, price=15, key=uuid4().hex)
+        response = self.post_while_disabled(self.external, '/account/tavern/redeem', purchase)
+        self.assertEqual(response.status_code, 401)
+        with closing(self.guild()) as db:
+            self.assertEqual(server.rewards.balance(db, self.owner), 60)
+            self.assertEqual(db.execute('SELECT stock FROM rewards WHERE id=?', (self.item,)).fetchone()[0], 5)
+            self.assertIsNone(db.execute('SELECT id FROM redemptions WHERE request=?', (purchase['key'],)).fetchone())
+
     def test_receipt_history_permissions_and_redemption(self):
         group = self.admin.post('/api/groups', json={'name':self.owner}).json['id']
         page = self.admin.get(self.path)
@@ -70,7 +118,7 @@ class GuildPromotionTests(unittest.TestCase):
         self.assertEqual(self.confirm(token).status_code, 200)
         self.assertEqual(self.external.get('/association/api/me').status_code, 401)
         self.assertNotEqual(self.external.post('/login', json=dict(username=self.email,password='original-password')).status_code, 200)
-        self.assertEqual(self.admin.post('/api/guild-hub/users/'+self.owner+'/delete',
+        self.assertEqual(self.admin.post(f'/api/guild-hub/users/{self.file}/delete',
                                         json=dict(confirm_name=self.owner)).status_code, 404)
         self.assertNotIn(self.owner, [r['name'] for r in self.admin.get('/api/guild-hub/overview').json['users']])
         self.external.auto_onboard = False
@@ -127,9 +175,13 @@ class GuildPromotionTests(unittest.TestCase):
                        (self.owner, self.quest))
             sid = db.execute("""INSERT INTO submissions(name,quest,note,mime,image)
                 VALUES(?,?,'验收','image/png',X'01')""", (self.owner, self.quest)).lastrowid
-        self.assertEqual(self.admin.post(f'/api/guild-hub/deliveries/{sid}/approve', json={}).json['coins'], 80)
+        overview = self.admin.get('/api/guild-hub/overview').json
+        delivery = next(d for d in overview['deliveries'] if d['submission'] == sid)
+        quest = next(q for q in overview['quests'] if q['id'] == self.quest)
+        self.assertEqual(self.admin.post(f'/api/guild-hub/deliveries/{sid}/approve',
+                                       json={'revision': delivery['revision']}).json['coins'], 80)
         self.assertEqual(self.confirm(self.form_data()).status_code, 200)
-        edit = dict(name='已完成', detail='历史', mark='控', coins=5, capacity=1)
+        edit = dict(name='已完成', detail='历史', mark='控', coins=5, capacity=1, revision=quest['revision'])
         self.assertEqual(self.admin.post(f'/api/guild-hub/quests/{self.quest}/edit', json=edit).status_code, 200)
 
         with closing(self.guild()) as db:
@@ -205,18 +257,21 @@ class GuildPromotionTests(unittest.TestCase):
         self.assertEqual(self.confirm(token).status_code,409)
         blocked = self.admin.get(self.path)
         self.assertIn('个未结委托',blocked.text)
+        self.assertIn(f'#deliveries?file_id={self.file}"', blocked.text)
         self.assertNotIn('name="token"',blocked.text)
         close = self.path + '/close/' + str(quest)
         conflict = self.admin.post(close,data={'reason':'无法继续','state':'taken/123'})
         self.assertEqual(conflict.status_code,409)
         self.assertIn('data-promotion-input', conflict.text)
+        self.assertNotIn('data-resubmitted=', conflict.text)
         self.assertNotIn('name="token"', conflict.text)
         self.assertEqual(self.admin.post(close,data={'reason':'无法继续','state':'submitted/123'}).status_code,409)
         self.assertNotIn('手动结案</summary>', blocked.text)
         with closing(self.guild()) as db, db:
             db.execute("UPDATE progress SET status='taken',updated=124 WHERE name=? AND quest=?", (self.owner,quest))
             db.execute("UPDATE submissions SET review_status='rejected' WHERE name=? AND quest=?", (self.owner,quest))
-        self.assertEqual(self.admin.post(close,data={'reason':'无法继续','state':'taken/124'}).status_code,303)
+        state = re.search(r'name="state" value="([^"]+)"', self.admin.get(self.path).text)[1]
+        self.assertEqual(self.admin.post(close,data={'reason':'无法继续','state':state}).status_code,303)
         token = self.form_data()
         purchase = self.external.post('/association/api/rewards/redeem',json={'id':self.item,'price':15,'request':'while-previewing'})
         self.assertEqual(purchase.status_code,200)
@@ -245,7 +300,7 @@ class GuildPromotionTests(unittest.TestCase):
         self.assertNotEqual(self.external.get(path).status_code, 200)
         for task in tasks:
             url = path + '/' + str(task['quest']) + '/cancel'
-            body = dict(name=self.owner, state=f"{task['status']}/{task['updated']}", reason='取消测试')
+            body = dict(name=self.owner, state=task['state'], reason='取消测试')
             self.assertNotEqual(self.external.post(url, json=body).status_code, 200)
             expected = 200 if task['name'] in ('taken', 'rejected') else 409
             self.assertEqual(self.admin.post(url, json=body).status_code, expected)
@@ -334,6 +389,8 @@ class GuildPromotionTests(unittest.TestCase):
         for suffix, name in [('a', real), ('b', proposed)]:
             self.assertTrue(self.admin.post('/api/member', json=dict(username=self.owner+suffix, name=name)).json['ok'])
         preview = self.confirm(self.form_data(name=proposed))
+        self.assertIn('data-resubmitted="1"', preview.text)
+        self.assertIn(f'value="{proposed}"', preview.text)
         self.assertIn('匹配酒馆实名', preview.text)
         self.assertIn('匹配拟用姓名', preview.text)
         self.assertIn(self.owner+'a', preview.text)

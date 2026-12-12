@@ -1,7 +1,7 @@
 """前端资源与关键业务流程冒烟测试（隔离于生产数据）。"""
 import unittest
 from uuid import uuid4
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 
 from modules.funds import get_funds_db
 
@@ -67,10 +67,7 @@ class TestWorkflows(unittest.TestCase):
             'password': 'ci-review-password', 'role': 'manager',
         })
         self.assertTrue(reviewer_created.get_json()['ok'])
-        grant = self.admin.post(
-            f"/api/admin/permissions/{reviewer_created.get_json()['id']}",
-            json={"permissions": ["funds.review"]},
-        )
+        grant = set_permissions(self.admin, reviewer_created.get_json()['id'], ["funds.review"])
         self.assertEqual(grant.status_code, 200, grant.get_json())
         reviewer = app_module.app.test_client()
         reviewer_login = reviewer.post('/login', json={

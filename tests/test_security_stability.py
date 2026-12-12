@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from flask.testing import FlaskClient
 
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 from modules import funds
 from modules.funds_migrations import migrate as migrate_funds
 
@@ -125,8 +125,7 @@ class TestSecurityAndStability(unittest.TestCase):
         }).get_json()
         rid = created["id"]
         member_id, username, password = self._member("manager")
-        grant = self.admin.post(f"/api/admin/permissions/{member_id}",
-                                json={"permissions": ["funds.review"]})
+        grant = set_permissions(self.admin, member_id, ["funds.review"])
         self.assertEqual(grant.status_code, 200, grant.get_json())
         reviewer = app_module.app.test_client()
         self.assertTrue(reviewer.post("/login", json={

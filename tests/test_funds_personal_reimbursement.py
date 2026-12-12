@@ -7,7 +7,7 @@ from contextlib import closing
 from unittest.mock import patch
 from uuid import uuid4
 
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 from modules import funds, funds_revisions, invoices
 
 
@@ -15,9 +15,7 @@ class TestPersonalReimbursement(unittest.TestCase):
     def setUp(self):
         self.admin = self.login('admin', 'ci-test-password-only')
         self.reviewer, self.reviewer_id = self.member('审核测试', role='manager')
-        grant = self.admin.post(f'/api/admin/permissions/{self.reviewer_id}', json={
-            'permissions': ['funds.review', 'invoices.manage'],
-        })
+        grant = set_permissions(self.admin, self.reviewer_id, ['funds.review', 'invoices.manage'])
         self.assertEqual(grant.status_code, 200)
         designation = patch.dict(os.environ, {'FUNDS_PERSONAL_REVIEWER_ID': str(self.reviewer_id)})
         designation.start()

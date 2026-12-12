@@ -84,6 +84,36 @@ def find_user_by_identifier(db, identifier):
     return None
 
 
+def user_revision(file_id, revision):
+    # Bind the version to the immutable file; a reused login also starts at 0.
+    return f"{file_id}/{revision}"
+
+
+def external_user(db, file_id):
+    if type(file_id) is not int or not 0 < file_id < 2**63:
+        raise Problem(404, "外部账号不存在")
+    row = db.execute("""SELECT f.id, u.name, u.role, u.email, u.revision
+                       FROM guild_files f JOIN users u ON u.name=f.username
+                       WHERE f.id=? AND u.name NOT IN (SELECT owner FROM manager_identities)
+                         AND u.name NOT IN (SELECT owner FROM guild_promotions)""", (file_id,)).fetchone()
+    if not row:
+        raise Problem(404, "外部账号不存在")
+    return row
+
+
+def checked_external_user(db, file_id, body):
+    row = external_user(db, file_id)
+    if body.get("revision") != user_revision(row["id"], row["revision"]):
+        raise Problem(409, "外部账号已变化，请刷新后重新核对")
+    return row
+
+
+def check_quest_revision(row, body):
+    revision = body.get("revision")
+    if type(revision) is not int or revision != row["revision"]:
+        raise Problem(409, "委托已变化，请刷新后重新核对")
+
+
 def record_quest_history(db, quest_id, action, actor_id, actor_name, summary, before_obj=None, after_obj=None):
     db.execute(
         """INSERT INTO quest_history(quest_id,action,actor_id,actor_name,summary,before_json,after_json,created_at)
@@ -224,10 +254,18 @@ def initialize(directory):
         registration.initialize(db)
         db.commit()
         db.execute("BEGIN IMMEDIATE")
-        if not any(col[1] == "revision" for col in db.execute("PRAGMA table_info(announcements)")):
-            db.execute("ALTER TABLE announcements ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        for table in ("announcements", "users", "quests", "submissions"):
+            if not any(col[1] == "revision" for col in db.execute(f"PRAGMA table_info({table})")):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
         if not any(col[1] == "email_verified" for col in db.execute("PRAGMA table_info(users)")):
             db.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+        # These rows are written by both the guild hub and the tavern (including
+        # profile, email and password changes). Multiple writes may share a second.
+        for table in ("users", "quests", "submissions"):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS guild_{table}_revision
+                AFTER UPDATE ON {table} WHEN NEW.revision = OLD.revision BEGIN
+                    UPDATE {table} SET revision=revision+1 WHERE rowid=NEW.rowid;
+                END""")
         rewards.migrate_settled_coins(db)
         # Management is granted to internal member IDs only. Preserve external history.
         db.execute("UPDATE users SET role='member' WHERE role='admin'")
@@ -521,8 +559,12 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
     if role != "admin":
         raise Problem(403, "需要管理员权限")
     if path == "/api/admin" and body is None:
-        return {"users": [dict(r) for r in db.execute("SELECT name,role FROM users WHERE name NOT IN (SELECT owner FROM guild_promotions) ORDER BY name")],
-                "quests": [dict(r) for r in db.execute("SELECT id,name,capacity FROM quests ORDER BY id DESC")],
+        return {"users": [dict(r, revision=user_revision(r["file_id"], r["revision"])) for r in db.execute(
+                    """SELECT f.id AS file_id, u.name, u.role, u.revision FROM users u
+                       JOIN guild_files f ON f.username=u.name
+                       WHERE u.name NOT IN (SELECT owner FROM guild_promotions)
+                         AND u.name NOT IN (SELECT owner FROM manager_identities) ORDER BY u.name""")],
+                "quests": [dict(r) for r in db.execute("SELECT id,name,capacity,revision FROM quests ORDER BY id DESC")],
                 "progress": [dict(r) for r in db.execute("""SELECT p.*, s.id AS submission, s.note FROM progress p
                     LEFT JOIN submissions s ON s.quest=p.quest AND s.name=p.name ORDER BY p.updated DESC""")]}
     if body is None and path.startswith("/api/submission/"):
@@ -536,9 +578,10 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
             raise Problem(400, "领取人数上限必须是正整数")
         if path == "/api/capacity":
             quest = body.get("id")
-            row = db.execute("SELECT id,name,detail,mark,coins,capacity,status FROM quests WHERE id=?", (quest,)).fetchone() if type(quest) is int else None
+            row = db.execute("SELECT id,name,detail,mark,coins,capacity,status,revision FROM quests WHERE id=?", (quest,)).fetchone() if type(quest) is int else None
             if not row:
                 raise Problem(404, "任务不存在")
+            check_quest_revision(row, body)
             if capacity < db.execute("SELECT COUNT(*) FROM progress WHERE quest=?", (quest,)).fetchone()[0]:
                 raise Problem(409, "上限不能低于已领取人数")
             before_obj = {"name": row["name"], "detail": row["detail"], "mark": row["mark"], "coins": row["coins"], "capacity": row["capacity"]}
@@ -572,8 +615,10 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
                 raise Problem(400, "密码至少需要 8 个字符")
             new_user(db,target,password,new_role)
         else:
-            if not db.execute("UPDATE users SET role=? WHERE name=?", (new_role,target)).rowcount:
-                raise Problem(404, "账号不存在")
+            row = checked_external_user(db, body.get("file_id"), body)
+            if row["name"] != target:
+                raise Problem(409, "外部账号已变化，请刷新后重新核对")
+            db.execute("UPDATE users SET role=? WHERE name=?", (new_role,target))
         return {}
     raise Problem(404, "未找到操作")
 
