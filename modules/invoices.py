@@ -30,6 +30,7 @@ import csv
 import io
 import shutil
 import hashlib
+import hmac
 import uuid
 import time
 import threading
@@ -39,7 +40,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from functools import wraps
-from flask import (Blueprint, Response, g, has_request_context, jsonify, redirect, request, render_template,
+from flask import (Blueprint, Response, current_app, g, has_request_context, jsonify, redirect, request, render_template,
                    send_file)
 from urllib.parse import quote
 
@@ -1140,6 +1141,15 @@ def personal_invoice_catalog(user, *, internal_review=False):
         _invoice_lock.release()
 
 
+def invoice_selection_id(invoice):
+    """Opaque applicant-side reference. Never store an invoice's filename in a draft."""
+    # Unallocated legacy PDFs may not have a key. Reading their choices must
+    # not mutate metadata or allocate them to a reimbursement.
+    identity = invoice.get('personal_invoice_key') or invoice['id']
+    message = f"invoice-selection\0{invoice['submitter_id']}\0{identity}".encode()
+    return hmac.digest(current_app.secret_key.encode(), message, 'sha256').hex()
+
+
 def ensure_personal_invoice_keys(invoice_ids):
     """Store identities that follow these files when normal invoice operations move them."""
     meta = load_meta()
@@ -1998,6 +2008,9 @@ def _commit_upload(tmp_path, new_path, meta, rel_path, amount, vendor):
     publishes an ownerless PDF. Cache persistence is not part of the commit.
     """
     previous = load_meta()
+    # Give the invoice an identity that follows normal moves. Only an
+    # explicit application save can create a funds_personal_invoices row.
+    meta[rel_path]['personal_invoice_key'] = uuid.uuid4().hex
     try:
         save_meta(meta)
     except (OSError, RuntimeError) as exc:
@@ -2106,7 +2119,7 @@ def api_upload_confirm():
         return jsonify(success=False, code='UPLOAD_COMMIT_FAILED', error=str(exc)), 503
 
     return jsonify({'success': True, 'rel_path': rel_path, 'message': f'已入库: {os.path.basename(new_path)}',
-                    'submitter_id': submitter_id,
+                    'submitter_id': submitter_id, 'selection_id': invoice_selection_id(meta[rel_path]),
                     **money_fields(to_cents(amount))})
 
 
@@ -2229,6 +2242,7 @@ def api_upload_confirm_batch():
             if invoice_number:
                 dedupe_index.setdefault(invoice_number, []).append(rel_path)
             results.append({'file': original_name, 'status': 'ok', 'path': rel_path, 'submitter_id': submitter_id,
+                            'selection_id': invoice_selection_id(meta[rel_path]),
                             **money_fields(to_cents(amount))})
         except Exception as e:
             results.append({'file': original_name, 'status': 'error', 'reason': str(e)})

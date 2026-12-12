@@ -816,11 +816,16 @@ def application_keys(conn, rid):
 
 
 def application_allocations(conn, invoices, ids, owner_id, amount, rid=None):
-    from modules.invoices import ensure_personal_invoice_keys
+    from modules.invoices import ensure_personal_invoice_keys, invoice_selection_id
 
     if not ids:
         return []
+    # Resolve opaque references against the live, locked catalog. Older
+    # clients and existing recovery requests still send relative paths.
     by_id = {invoice['id']: invoice for invoice in invoices}
+    if any(value not in by_id for value in ids):
+        by_id.update((invoice_selection_id(item), item) for item in invoices
+                     if item['submitter_id'] == owner_id)
     selected = [by_id.get(value) for value in ids]
     if any(item is None or item['submitter_id'] != owner_id for item in selected):
         raise ValueError('请选择申请人本人的有效发票')
@@ -829,16 +834,25 @@ def application_allocations(conn, invoices, ids, owner_id, amount, rid=None):
         raise ValueError('个人报销发票单张金额须大于 0 且不超过 500 元')
     if sum(cents) > amount:
         raise ValueError('票面合计不能超过实际垫付金额')
-    keys = ensure_personal_invoice_keys(ids)
-    used = {row['invoice_key']: row['record_id'] for row in funds_reimbursements.allocated_invoices(conn)}
-    if keys is None or len(set(keys)) != len(keys) or any(key in used and used[key] != rid for key in keys):
+    # Allocating a key changes a legacy invoice's selection ID. Validate the
+    # whole batch first, including mixed path/reference aliases of one file.
+    paths = [item['id'] for item in selected]
+    existing = [item['personal_invoice_key'] for item in selected if item['personal_invoice_key']]
+    unavailable = {row['invoice_key'] for row in funds_reimbursements.allocated_invoices(conn)
+                   if row['record_id'] != rid}
+    if len(set(paths)) != len(paths) or len(set(existing)) != len(existing) or unavailable.intersection(existing):
+        raise ValueError('发票已变更或已用于另一笔个人报销，请重新选票')
+    keys = ensure_personal_invoice_keys(paths)
+    if keys is None:
         raise ValueError('发票已变更或已用于另一笔个人报销，请重新选票')
     return [(key, value, item['invoice_number'] or item['filename'])
             for key, value, item in zip(keys, cents, selected)]
 
 
 def application_choice(invoice, selected):
-    return dict(selected=selected, **{key: invoice[key] for key in
+    from modules.invoices import invoice_selection_id
+
+    return dict(selected=selected, selection_id=invoice_selection_id(invoice), **{key: invoice[key] for key in
                 ('id', 'amount_cents', 'date', 'vendor', 'invoice_number', 'filename')})
 
 
