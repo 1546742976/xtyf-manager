@@ -29,7 +29,7 @@ if errorlevel 1 (
     goto finish
 )
 
-python -c "import flask, cryptography, werkzeug" >nul 2>&1
+python -c "import flask, cryptography, werkzeug, mistune; assert mistune.__version__ == '3.4.0'" >nul 2>&1
 if errorlevel 1 (
     echo [INFO] Installing dependencies...
     python -m pip install -r requirements.txt
