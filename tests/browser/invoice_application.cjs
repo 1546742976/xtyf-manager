@@ -78,6 +78,18 @@ async function addExpense(page, amount) {
     await page.getByRole('button', {name:'复制开票信息'}).click();
     await page.getByText('已复制开票信息').waitFor();
     assert.match(await page.evaluate(() => window.copiedInvoiceInfo), /请将发票备注留空/);
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw Error('clipboard unavailable'); };
+      document.execCommand = () => false;
+    });
+    await page.getByRole('button', {name:'复制开票信息'}).click();
+    await page.getByText('已选中开票信息，请手动复制').waitFor();
+    await page.evaluate(() => document.addEventListener('copy', event => {
+      event.preventDefault();
+      window.manualInvoiceInfo = event.clipboardData.getData('text/plain');
+    }, {once:true}));
+    await page.keyboard.press('Control+c');
+    assert.ok(await page.evaluate(() => window.manualInvoiceInfo === window.copiedInvoiceInfo));
 
     await upload(page, '350', 'one');
     await page.getByRole('button', {name:'用这些发票申请报销'}).click();
@@ -104,15 +116,75 @@ async function addExpense(page, amount) {
     const partial = await addExpense(page, '700');
     await partial.getByText('还差 ¥200.00').waitFor();
     assert.equal(await partial.getByRole('button', {name:'审核',exact:true}).count(), 0);
+    await page.locator('[data-bs-target="#t-add"]').click();
+    await page.locator('#aT').selectOption('出');
+    await page.locator('#aSelfFunded').check();
+    const other = await addExpense(page, '250');
+    await other.getByText('还差 ¥250.00').waitFor();
     await page.goto(base+'/invoices/');
     await upload(page, '200', 'remaining');
     await page.getByRole('button', {name:'补到已有申请'}).click();
     await page.locator('#application-transfer-notice').waitFor();
+    const stored = (name, id) => page.evaluate(([name, id]) => {
+      const scope = [name, location.origin, window.XTYF_USER.memberId];
+      if (id) scope.push(id);
+      return JSON.parse(sessionStorage.getItem(JSON.stringify(scope)));
+    }, [name, id]);
+    const transfer = await stored('xtyf:invoice-transfer');
+    assert.equal(transfer.ids.length, 1);
+    assert.match(transfer.ids[0], /^[0-9a-f]{64}$/);
+    const partialId = await partial.locator('[data-application-invoices]').getAttribute('data-application-invoices');
+    const draft = () => stored('xtyf:invoice-draft', partialId);
+    await complete.getByRole('button', {name:'查看申请发票'}).click();
+    await page.locator('#application-invoice-summary').filter({hasText:'已选 1 张'}).waitFor();
+    await page.locator('#application-invoice-close').click();
+    assert.deepEqual(await stored('xtyf:invoice-transfer'), transfer);
+    const partialPath = '**/records/'+partialId+'/application-invoices';
+    await page.route(partialPath, route => route.fulfill({json:{
+      code:0, version:2, amount_cents:'70000', editable:false, data:[],
+    }}), {times:1});
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-transfer-notice').filter({hasText:'请选择另一笔'}).waitFor();
+    assert.deepEqual(await stored('xtyf:invoice-transfer'), {...transfer, recordId:null});
+    assert.equal(await draft(), null);
+    await page.locator('#application-invoice-close').click();
+    let releaseRead;
+    const heldRead = new Promise(resolve => { releaseRead = resolve; });
+    await page.route(partialPath, async route => {
+      await heldRead;
+      await route.continue();
+    }, {times:1});
+    const initialRead = page.waitForResponse(partialPath);
+    try {
+      await Promise.all([
+        page.waitForRequest(partialPath),
+        partial.getByRole('button', {name:'补票或换票'}).click(),
+      ]);
+      await page.locator('#application-invoice-close').click();
+      await other.getByRole('button', {name:'补票或换票'}).click();
+      await page.locator('#application-invoice-summary').filter({hasText:'已选'}).waitFor();
+      assert.equal(await page.locator('#application-invoice-choices input:checked').count(), 0);
+      assert.deepEqual(await stored('xtyf:invoice-transfer'), {...transfer, recordId:partialId});
+      assert.equal(await draft(), null);
+    } finally { releaseRead(); await initialRead; }
+    await page.waitForFunction(id => sessionStorage.getItem(JSON.stringify([
+      'xtyf:invoice-draft', location.origin, window.XTYF_USER.memberId, id,
+    ])) !== null, partialId);
+    assert.equal(await stored('xtyf:invoice-transfer'), null);
+    assert.deepEqual(await draft(), {added:transfer.ids,removed:[]});
+    await page.locator('#application-invoice-close').click();
+    await page.route(partialPath, route => route.fulfill({status:503, json:{code:1,msg:'模拟读取失败'}}), {times:1});
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-invoice-error').filter({hasText:'模拟读取失败'}).waitFor();
+    assert.deepEqual(await draft(), {added:transfer.ids,removed:[]});
+    await page.locator('#application-invoice-close').click();
+    await page.reload();
     await partial.getByRole('button', {name:'补票或换票'}).click();
     await page.locator('#application-invoice-summary').filter({hasText:'已选 2 张'}).waitFor();
     await page.locator('#application-invoice-close').click();
     await page.reload();
     await partial.getByText('还差 ¥200.00').waitFor();
+    assert.equal(await page.locator('#fundsPendingBadge .nav-badge').textContent(), '0');
     assert.equal(await partial.getByRole('button', {name:'审核',exact:true}).count(), 0);
     await partial.getByRole('button', {name:'补票或换票'}).click();
     await page.locator('#application-invoice-summary').filter({hasText:'已选 2 张'}).waitFor();
@@ -121,6 +193,8 @@ async function addExpense(page, amount) {
       : route.continue());
     await page.locator('#application-invoice-save').click();
     await page.locator('#application-invoice-error').filter({hasText:'请重新核对'}).waitFor();
+    assert.deepEqual(await draft(), {added:transfer.ids,removed:[]});
+    assert.equal(await page.locator('#application-invoice-choices input:disabled').count(), 0);
     await page.unroute('**/application-invoices');
     await page.locator('#application-invoice-close').click();
     await page.route('**/application-invoices', async route => {
@@ -131,18 +205,65 @@ async function addExpense(page, amount) {
     });
     await partial.getByRole('button', {name:'补票或换票'}).click();
     await page.locator('#application-invoice-error').filter({hasText:'被占用'}).waitFor();
+    assert.equal(await draft(), null);
     await page.locator('#application-invoice-close').click();
     await page.unroute('**/application-invoices');
     await partial.getByRole('button', {name:'补票或换票'}).click();
     await page.locator('#application-invoice-summary').filter({hasText:'已选 1 张'}).waitFor();
     await page.locator('#application-invoice-choices input:not(:checked)').check();
     await page.locator('#application-invoice-discard').click();
+    assert.equal(await draft(), null);
+    // Old drafts may contain a path which could now identify a different invoice.
+    const legacyPath = await page.evaluate(async id => {
+      const server = location.origin, member = window.XTYF_USER.memberId;
+      const choices = await (await fetch('/funds/api/records/'+id+'/application-invoices')).json();
+      const old = choices.data.find(item => !item.selected).id;
+      sessionStorage.setItem('xtyf:invoice-transfer', JSON.stringify({mode:'existing', member, server, ids:[old]}));
+      for (const account of [member, member+1]) {
+        sessionStorage.setItem(JSON.stringify(['xtyf:invoice-draft', server, account, id]),
+          JSON.stringify({added:[old], removed:[choices.data.find(item => item.selected).id]}));
+      }
+      return old;
+    }, partialId);
+    await page.reload();
+    await page.locator('#application-transfer-notice').filter({hasText:'重新核对'}).waitFor();
+    assert.ok(await page.evaluate(path => Object.values(sessionStorage).every(value => !value.includes(path)), legacyPath));
     await partial.getByRole('button', {name:'补票或换票'}).click();
     await page.locator('#application-invoice-summary').filter({hasText:'已选 1 张'}).waitFor();
+    await page.locator('#application-invoice-error').filter({hasText:'重新核对'}).waitFor();
+    assert.equal(await draft(), null);
     await page.locator('#application-invoice-choices input:not(:checked)').check();
     assert.equal(await page.getByRole('dialog').getByRole('link', {name:'查看原件'}).count(), 2);
-    await page.getByRole('button', {name:'保存发票'}).click();
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/application-invoices', async route => {
+      if (route.request().method() === 'PUT') await held;
+      await route.continue();
+    });
+    try {
+      const [request] = await Promise.all([
+        page.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith('/application-invoices')),
+        page.getByRole('button', {name:'保存发票'}).click(),
+      ]);
+      assert.ok(request.postDataJSON().invoice_ids.every(id => /^[0-9a-f]{64}$/.test(id)));
+      assert.equal(await page.locator('#application-invoice-choices input:disabled').count(), 2);
+      assert.equal(await page.locator('#application-invoice-dialog button:enabled').count(), 0);
+      await page.keyboard.press('Escape');
+      assert.ok(await page.locator('#application-invoice-dialog').isVisible());
+    } finally { release(); }
+    await page.locator('#application-invoice-dialog').waitFor({state:'hidden'});
+    assert.equal(await draft(), null);
+    assert.equal(await page.locator('#application-invoice-error').textContent(), '');
     await partial.getByRole('button', {name:'审核',exact:true}).waitFor();
+    await page.waitForFunction(() => document.querySelector('#fundsPendingBadge .nav-badge').textContent === '1');
+    await page.unroute('**/application-invoices');
+    // A post-commit refresh error must not present a retryable save error.
+    await page.evaluate(() => { window.refreshFundsBadge = async () => { throw Error('refresh failed'); }; });
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-invoice-summary').filter({hasText:'已选 2 张'}).waitFor();
+    await page.getByRole('button', {name:'保存发票'}).click();
+    await page.locator('#funds-feedback').filter({hasText:'已保存申请发票，请刷新'}).waitFor();
+    assert.equal(await page.locator('#application-invoice-dialog').isVisible(), false);
     assert.deepEqual(errors, []);
     console.log('INVOICE_APPLICATION_OK: invoice upload, complete payment, oversized archive and partial supplementation');
   } catch (error) { console.error(error, log.slice(-3500)); process.exitCode = 1; }

@@ -44,9 +44,16 @@ def page(mode, **data):
                            page="account" if mode == "archive" else "guild", **data)
 
 
-def admin():
+def _active_member():
     actor = current_user()
-    if not actor or actor["role"] != "admin":
+    if not actor:
+        raise server.Problem(401, "登录状态已变化，请重新登录")
+    return actor
+
+
+def admin():
+    actor = _active_member()
+    if actor["role"] != "admin":
         raise server.Problem(403, "仅超级管理员可办理转正")
     return actor
 
@@ -70,15 +77,14 @@ def eligible(db, user):
 
 
 def history(db, user):
-    name = user["name"]
     tasks, closed = promotion_storage.claim_history(db, user)
     orders = [dict(r) for r in db.execute("""SELECT d.id,r.title,d.cost,d.created,d.status,d.revision,d.cancel_reason
-        FROM redemptions d JOIN rewards r ON r.id=d.reward WHERE d.member=? ORDER BY d.id DESC""", (name,))]
+        FROM redemptions d JOIN rewards r ON r.id=d.reward WHERE d.file_id=? ORDER BY d.id DESC""", (user["id"],))]
     grant = db.execute("SELECT bonus FROM guild_promotions WHERE file_id=?", (user["id"],)).fetchone()
     return dict(tasks=tasks, closed=closed, orders=orders, earned=sum(t["coins"] for t in tasks if t["status"] == "done"),
                 pending=sum(o["cost"] for o in orders if o["status"] == "pending"),
                 spent=sum(o["cost"] for o in orders if o["status"] == "approved"),
-                bonus=grant[0] if grant else 0, balance=rewards.balance(db, name))
+                bonus=grant[0] if grant else 0, balance=rewards.balance(db, user["id"]))
 
 
 def serializer():
@@ -133,7 +139,7 @@ def candidate_page(db, user, actor, message=None):
                                     matches=fingerprint(matches), key=secrets.token_hex(16)))
     return page("candidate", user=user, groups=rows, history=data, token=token, bonus=BONUS,
                 after=data["balance"] + BONUS, matches=matches, message=message,
-                name=name, username=username, selected=selected)
+                name=name, username=username, selected=selected, resubmitted=submitted)
 
 
 @bp.get("/guild/promotions/<int:file_id>")
@@ -150,12 +156,13 @@ def candidate(file_id):
 @bp.post("/guild/promotions/<int:file_id>/close/<int:quest>")
 @login_required
 def close_claim(file_id, quest):
-    actor = admin()
+    admin()
     if quest > 2**63 - 1:
         raise server.Problem(404, "委托不存在")
     reason = server.field(request.form, "reason", 300)
     with closing(manager_bridge.connect()) as db, db:
         promotion_storage.begin_write(db)
+        actor = admin()
         user = source(db, file_id)
         eligible(db, user)
         promotion_storage.close_claim(db, user, quest, actor, reason, request.form.get("state"))
@@ -229,7 +236,7 @@ def success(manager, mid):
 
 
 def own_file(db):
-    row = db.execute("SELECT file_id FROM guild_promotions WHERE member_id=?", (current_user()["id"],)).fetchone()
+    row = db.execute("SELECT file_id FROM guild_promotions WHERE member_id=?", (_active_member()["id"],)).fetchone()
     if not row:
         raise server.Problem(404, "当前账号没有关联酒馆档案")
     return source(db, row[0])
@@ -259,7 +266,7 @@ def redeem():
             raise server.Problem(400, "请重新选择奖赏") from err
         if not 0 < body["id"] < 2**63:
             raise server.Problem(400, "奖赏无效")
-        result = rewards.dispatch(db, "/api/rewards/redeem", body, user["name"], "member", server.field,
+        result = rewards.dispatch(db, "/api/rewards/redeem", body, user["id"], "member", server.field,
                                   server.read_image, server.Problem, review_required=True)
     session["tavern_redemption"] = dict(owner=user["name"], item=body["id"], status=result["status"])
     return redirect(url_for(".archive"), 303)
@@ -276,7 +283,7 @@ def attachment(kind, item):
             row = db.execute("SELECT image,mime FROM guild_closed_claims WHERE id=? AND file_id=?",
                              (item, user["id"])).fetchone()
         elif kind == "submission":
-            row = db.execute("SELECT image,mime FROM submissions WHERE id=? AND name=?", (item, user["name"])).fetchone()
+            row = db.execute("SELECT image,mime FROM submissions WHERE id=? AND file_id=?", (item, user["id"])).fetchone()
         else:
             row = None
         if not row or not row["image"]:

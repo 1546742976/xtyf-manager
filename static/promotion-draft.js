@@ -30,5 +30,6 @@
   form.addEventListener('input', save);
   form.addEventListener('change', save);
   form.addEventListener('submit', save);
+  panel.querySelector('[data-cancel-promotion]')?.addEventListener('click', clear);
   panel.querySelector('[data-discard-draft]').addEventListener('click', () => { clear(); form.reset(); if (form.dataset.resubmitted) location.replace(form.dataset.sourceUrl); });
 })();

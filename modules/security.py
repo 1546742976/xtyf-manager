@@ -1,4 +1,5 @@
 """Session CSRF, first-login gate, stable-ID permissions and request audit trail."""
+import hashlib
 import json
 import os
 import secrets
@@ -383,15 +384,24 @@ def security_page():
     return render_template("security.html", me=current_user(), page="security", role_names=ROLE_NAMES)
 
 
+def _permission_revision(member, grants):
+    # Fingerprint exactly the account and grant state used to render this row.
+    state = [member[key] for key in ("id", "username", "name", "role", "role_revision",
+                                     "is_active", "deleted_at", "must_change_password")]
+    return hashlib.sha256(json.dumps([state, sorted(grants)]).encode()).hexdigest()
+
+
 @bp.get("/api/admin/permissions")
 @admin_required
 def permissions_get():
     db = get_db()
-    members = [dict(row) for row in db.execute(
-        "SELECT id,name,username,role,is_active,deleted_at,must_change_password FROM members ORDER BY id")]
-    grants = {}
-    for row in db.execute("SELECT member_id,permission FROM member_permissions ORDER BY permission"):
-        grants.setdefault(row["member_id"], []).append(row["permission"])
+    with db:
+        db.execute("BEGIN")
+        members = [dict(row) for row in db.execute(
+            "SELECT id,name,username,role,role_revision,is_active,deleted_at,must_change_password FROM members ORDER BY id")]
+        grants = {}
+        for row in db.execute("SELECT member_id,permission FROM member_permissions ORDER BY permission"):
+            grants.setdefault(row["member_id"], []).append(row["permission"])
     for member in members:
         explicit = grants.get(member['id'], [])
         inherited = list(PERMISSIONS) if member['role'] == 'admin' else []
@@ -399,7 +409,8 @@ def permissions_get():
         effective = set(explicit + inherited) & PERMISSIONS.keys()
         if member["role"] == "reserve":
             effective.discard("guild.manage")
-        member.update(explicit_permissions=explicit, inherited_permissions=inherited,
+        member.update(permission_revision=_permission_revision(member, explicit),
+                      explicit_permissions=explicit, inherited_permissions=inherited,
                       permissions=sorted(effective) if ready else [])
     return jsonify(ok=True, permissions=PERMISSIONS, members=members)
 
@@ -416,25 +427,42 @@ def permissions_set(member_id):
         return jsonify(ok=False, error="权限列表不合法"), 400
     db = get_db()
     db.execute("BEGIN IMMEDIATE")
-    row = db.execute("SELECT role,is_active,deleted_at FROM members WHERE id=?", (member_id,)).fetchone()
+    actor = current_user()
+    if not actor or actor['role'] != 'admin' or actor['must_change_password']:
+        db.rollback()
+        return jsonify(ok=False, error="管理员身份已变化，请重新登录"), 403
+    row = db.execute("SELECT id,name,username,role,role_revision,is_active,deleted_at,must_change_password "
+                     "FROM members WHERE id=?", (member_id,)).fetchone()
     if row is None:
         db.rollback()
         return jsonify(ok=False, error="成员不存在"), 404
     if row['role'] == 'admin':
         db.rollback()
         return jsonify(ok=False, error='超级管理员的权限由角色自带，不可单独撤销；请先调整角色'), 409
-    if values and (not row["is_active"] or row["deleted_at"] is not None):
+    previous = {r[0] for r in db.execute("SELECT permission FROM member_permissions WHERE member_id=?", (member_id,))}
+    if "permission_revision" not in data:
+        db.rollback()
+        return jsonify(ok=False, reason="permission_conflict",
+                       error="缺少权限版本，请刷新网页重新核对。旧客户端请更新或使用网页端。"), 409
+    if data.get("permission_revision") != _permission_revision(row, previous):
+        db.rollback()
+        return jsonify(ok=False, reason="permission_conflict", error="账号或权限已变化，请刷新并重新核对后再保存"), 409
+    requested = set(values)
+    added = requested - previous
+    if added and (not row["is_active"] or row["deleted_at"] is not None):
         db.rollback()
         return jsonify(ok=False, error="停用或已删除账号只能撤销权限"), 400
-    if "guild.manage" in values and row["role"] == "reserve":
+    if "guild.manage" in added and row["role"] == "reserve":
         db.rollback()
         return jsonify(ok=False, error="梯队队员不能管理协会"), 400
-    if "funds.review" in values and row["role"] not in ("admin", "manager"):
+    if "funds.review" in added and row["role"] not in ("admin", "manager"):
         db.rollback()
         return jsonify(ok=False, error="资金审核人必须具备资金工作区访问角色（超级管理员或项管）"), 400
-    db.execute("DELETE FROM member_permissions WHERE member_id=?", (member_id,))
+    # A suspended grant may remain checked. Never re-grant it on unrelated edits.
+    db.executemany("DELETE FROM member_permissions WHERE member_id=? AND permission=?",
+                   [(member_id, p) for p in previous - requested])
     db.executemany("INSERT INTO member_permissions VALUES(?,?,?,?)",
-                   [(member_id, p, current_user()["id"], now_str()) for p in values])
+                   [(member_id, p, actor["id"], now_str()) for p in added])
     db.commit()
     return jsonify(ok=True)
 

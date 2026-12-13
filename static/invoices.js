@@ -705,9 +705,9 @@ document.addEventListener('click',event=>{invoiceClickedTrigger=event.target.clo
 
 let invoiceUploadSelection = [];
 function showInvoiceUploadActions(results) {
-  invoiceUploadSelection = results.filter(item => item.status === 'ok' && item.path &&
+  invoiceUploadSelection = results.filter(item => item.status === 'ok' && item.selection_id &&
     Number(item.submitter_id) === Number(ME_ID) && BigInt(item.amount_cents) > 0n &&
-    BigInt(item.amount_cents) <= 50000n).map(item => item.path);
+    BigInt(item.amount_cents) <= 50000n).map(item => item.selection_id);
   const panel = document.getElementById('invoice-upload-next');
   panel.hidden = !invoiceUploadSelection.length;
   document.getElementById('invoice-upload-next-status').textContent =
@@ -717,10 +717,9 @@ document.getElementById('invoice-upload-next').addEventListener('click', event =
   const link = event.target.closest('[data-invoice-transfer]');
   if (!link) return;
   try {
-    sessionStorage.setItem('xtyf:invoice-transfer', JSON.stringify({
-      mode:link.dataset.invoiceTransfer, member:Number(ME_ID), ids:invoiceUploadSelection,
-      server:window.XTYF ? (parent.XTYF || window.XTYF).config.serverUrl : location.origin
-    }));
+    const server = window.XTYF ? (parent.XTYF || window.XTYF).config.serverUrl : location.origin;
+    const key = JSON.stringify(['xtyf:invoice-transfer', server, Number(ME_ID)]);
+    sessionStorage.setItem(key, JSON.stringify({mode:link.dataset.invoiceTransfer, ids:invoiceUploadSelection}));
   } catch {
     showToast('无法带入发票，请在资金台账手动选择','error');
     return;
@@ -752,6 +751,13 @@ document.getElementById('invoice-copy-billing').addEventListener('click', async 
       const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
+      // The instruction about blank remarks lives outside the visible list.
+      // Only override a manual copy of this exact selection.
+      info.oncopy = event => {
+        if (!event.clipboardData || !selection.rangeCount || selection.getRangeAt(0) !== range) return;
+        event.clipboardData.setData('text/plain', text);
+        event.preventDefault();
+      };
       feedback.textContent = '已选中开票信息，请手动复制';
       return;
     }

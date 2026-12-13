@@ -57,7 +57,7 @@
       <h2>内部账号</h2>
       <form method="post" action="{{ url_for('promotions.confirm',file_id=user.id) }}" data-promotion-input
             data-source="{{ user.name }}|{{ user.real_name }}|{{ user.nickname }}"
-            data-source-url="{{ url_for('promotions.candidate', file_id=user.id) }}" {% if message %}data-resubmitted="1"{% endif %}>
+            data-source-url="{{ url_for('promotions.candidate', file_id=user.id) }}" {% if resubmitted %}data-resubmitted="1"{% endif %}>
         {{ csrf() }}
         {% if not unfinished %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
         <div class="form-grid">
@@ -91,7 +91,7 @@
         {% endif %}
         <div class="promotion-actions">
           <button type="button" class="btn" data-discard-draft>恢复默认</button>
-          <a class="btn" href="{{ back }}">取消</a>
+          <a class="btn" href="{{ back }}" data-cancel-promotion>取消</a>
           <button class="btn primary" {% if unfinished %}disabled{% endif %}>确认转正</button>
         </div>
       </form>
@@ -119,7 +119,7 @@
     <h2>未结委托</h2>
     <p>转正后无法继续接单。待审核的交付请先审核。只有未交付或已打回的委托可以手动结案。</p>
     {% if unfinished|selectattr('status','equalto','submitted')|list %}
-      <a class="btn" href="{{ url_for('guild_hub.index', _anchor='deliveries') }}?member={{ user.name|urlencode }}">审核此人的待审交付 ↗</a>
+      <a class="btn" href="{{ url_for('guild_hub.index', _anchor='deliveries') }}?file_id={{ user.id }}">审核此人的待审交付 ↗</a>
     {% endif %}
     {% for t in unfinished %}
       <article>
@@ -130,7 +130,7 @@
         {% elif t.cancellable %}
         <details><summary>无法继续，手动结案</summary>
           <form method="post" action="{{ url_for('promotions.close_claim',file_id=user.id,quest=t.quest) }}">
-            {{ csrf() }}<input type="hidden" name="state" value="{{ t.status }}/{{ t.updated }}">
+            {{ csrf() }}<input type="hidden" name="state" value="{{ t.state }}">
             <label>结案原因<input name="reason" required maxlength="300"></label>
             <button class="btn">结案并释放名额（不发报酬）</button>
           </form>
