@@ -1,4 +1,4 @@
-function mountRewards(page) {
+function mountRewards(page, signal) {
   const shop = page.querySelector('#shop');
   const notice = page.querySelector('#notice');
   const balance = page.querySelector('#balance');
@@ -8,10 +8,25 @@ function mountRewards(page) {
   let buying = false;
   let refreshVersion = 0;
 
-  function rememberRequests() {
-    if (!storageKey) return;
+  function storedRequests() {
+    const requests = new Map();
+    if (!storageKey) return requests;
     try {
-      if (pending.size) sessionStorage.setItem(storageKey, JSON.stringify([...pending]));
+      for (const [id, request] of JSON.parse(sessionStorage.getItem(storageKey) || '[]')) {
+        if (Number.isSafeInteger(id) && typeof request === 'string' && request.length <= 64) requests.set(id, request);
+      }
+    } catch {}
+    return requests;
+  }
+
+  function rememberRequest(id, request, keep) {
+    if (!storageKey || signal?.aborted) return;
+    const requests = storedRequests();
+    if (keep) requests.set(id, request);
+    else if (requests.get(id) === request) requests.delete(id);
+    else return;
+    try {
+      if (requests.size) sessionStorage.setItem(storageKey, JSON.stringify([...requests]));
       else sessionStorage.removeItem(storageKey);
     } catch {} // In-memory retries still work without browser storage.
   }
@@ -22,20 +37,18 @@ function mountRewards(page) {
       storageKey = key;
       pending.clear();
       receipts.clear();
-      try {
-        for (const [id, request] of JSON.parse(sessionStorage.getItem(key) || '[]')) {
-          if (Number.isSafeInteger(id) && typeof request === 'string' && request.length <= 64) pending.set(id, request);
-        }
-      } catch {}
     }
+    for (const [id, request] of storedRequests()) pending.set(id, request);
     // A successful POST may lose its response. A matching history item confirms
     // the original request even when the page has since been reopened.
     for (const [id, request] of pending) {
       const order = state.history.find(row => row.request === request);
       if (order) receipts.set(id, order);
-      if (receipts.has(id)) pending.delete(id);
+      if (order || receipts.get(id)?.requestKey === request) {
+        pending.delete(id);
+        rememberRequest(id, request, false);
+      }
     }
-    rememberRequests();
   }
 
   function node(tag, text) {
@@ -58,11 +71,11 @@ function mountRewards(page) {
     const btn = node('button', '兑换');
     btn.type = 'button';
     btn.addEventListener('click', async () => {
-      if (buying || btn.disabled) return;
+      if (buying || btn.disabled || signal?.aborted) return;
       buying = true;
       ++refreshVersion; // Ignore a balance read started before this purchase.
       btn.disabled = true;
-      try { await handler(); } catch (problem) { error(problem); }
+      try { await handler(); } catch (problem) { if (!signal?.aborted) error(problem); }
       finally {
         buying = false;
         // A committed order must not become a new purchase on a failed refresh.
@@ -73,14 +86,15 @@ function mountRewards(page) {
   }
 
   async function refresh(manual = false) {
+    if (signal?.aborted) return;
     const version = ++refreshVersion;
     let state;
     try { state = await guildRequest('rewards'); }
     catch (problem) {
-      if (version === refreshVersion) throw problem;
+      if (!signal?.aborted && version === refreshVersion) throw problem;
       return;
     }
-    if (version !== refreshVersion) return;
+    if (signal?.aborted || version !== refreshVersion) return;
     if (manual) notice.textContent = '';
     reconcileRequests(state);
     for (const receipt of receipts.values()) {
@@ -111,19 +125,22 @@ function mountRewards(page) {
           : `用 ${item.price} 铜币兑换「${item.title}」？`;
         if (!confirm(question)) return;
         if (!pending.has(item.id)) {
-          pending.set(item.id, crypto.randomUUID());
-          rememberRequests();
+          const request = storedRequests().get(item.id) || crypto.randomUUID();
+          pending.set(item.id, request);
+          rememberRequest(item.id, request, true);
         }
         receipts.delete(item.id);
         feedback.textContent = '';
+        const requestKey = pending.get(item.id);
         let order;
         try {
-          order = await guildRequest('rewards/redeem', { id: item.id, price: item.price, request: pending.get(item.id) });
+          order = await guildRequest('rewards/redeem', { id: item.id, price: item.price, request: requestKey });
         } catch (problem) {
           if (problem.status === 409) await refresh();
           throw problem;
         }
-        receipts.set(item.id, order);
+        if (signal?.aborted) return;
+        receipts.set(item.id, {...order, requestKey});
         if (Number.isFinite(order.balance)) balance.textContent = `我的余额 · ${order.balance} 铜币`;
         showReceipt(feedback, order.status, order.balance);
         notice.textContent = {
@@ -134,6 +151,7 @@ function mountRewards(page) {
         playCue('coins');
         try { await refresh(); }
         catch (problem) {
+          if (signal?.aborted) return;
           if (problem.status === 401) shop.hidden = true;
           notice.textContent += '记录刷新失败，请刷新记录。';
         }

@@ -13,7 +13,7 @@ class Element {
   addEventListener(event, handler) { this[event] = handler; }
 }
 
-async function openShop({storage = new Map(), scope = 'file/1', orders = new Map()} = {}) {
+async function openShop({storage = new Map(), scope = 'file/1', orders = new Map(), signal} = {}) {
   const elements = {};
   const page = {querySelector: key => elements[key] ??= new Element()};
   const calls = [];
@@ -34,8 +34,8 @@ async function openShop({storage = new Map(), scope = 'file/1', orders = new Map
     if (faults.response) await faults.response();
     return {...orders.get(body.request), balance: 20 - orders.size * 6};
   }
-  vm.runInNewContext(source + '\nmountRewards(page)', {
-    page, guildRequest, document: {createElement: () => new Element()}, Image: Element,
+  vm.runInNewContext(source + '\nmountRewards(page, signal)', {
+    page, signal, guildRequest, document: {createElement: () => new Element()}, Image: Element,
     sessionStorage: {getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v), removeItem:k=>storage.delete(k)},
     integratedGuild: true, crypto: {randomUUID: () => 'order-' + ++uuid}, confirm: () => true,
     playCue() {}, describeGuildRedemption: order => order.status,
@@ -113,4 +113,23 @@ test('unconfirmed purchases survive navigation only in the original account', as
   assert.match(same.message(), /已提交，待审核，当前可用 14 铜币/);
   assert.equal(storage.size, 0);
   assert.equal(same.orders.size, 1);
+});
+
+test('a refresh from a departed screen preserves the current purchase request', async () => {
+  const storage = new Map();
+  const screen = new AbortController();
+  const previous = await openShop({storage, signal:screen.signal});
+  let release;
+  previous.faults.read = () => new Promise(resolve => { release = resolve; });
+  const late = previous.refresh();
+  screen.abort();
+  const current = await openShop({storage});
+  current.faults.response = () => { throw new Error('未收到回执'); };
+  await current.buy().click();
+  release();
+  await late;
+  assert.deepEqual(JSON.parse(storage.get('xtyf:redeem:file/1')), [[4, 'order-1']]);
+  const reopened = await openShop({storage, orders:current.orders});
+  assert.match(reopened.message(), /已提交，待审核，当前可用 14 铜币/);
+  assert.equal(current.orders.size, 1);
 });

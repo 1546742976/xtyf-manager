@@ -2,11 +2,12 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from modules.association import rewards, server
+from modules.association import guild_identity, rewards, server
 
 
 class SettlementTests(unittest.TestCase):
@@ -14,10 +15,11 @@ class SettlementTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.db = sqlite3.connect(server.initialize(self.root))
+        self.path = self.root / 'guild.sqlite3'
+        self.db = sqlite3.connect(self.path)
         self.addCleanup(self.db.close)
-        # Model databases from before the one-time rename repair was recorded.
-        self.db.execute('DROP TABLE IF EXISTS guild_migrations')
+        server._create_schema(self.db)
+        self.db.execute('ALTER TABLE progress ADD COLUMN awarded_coins INTEGER CHECK(awarded_coins >= 0)')
         # All events, including reuse of a released login, happen in one second.
         clock = patch.object(server, 'time', SimpleNamespace(time=lambda: 100))
         clock.start()
@@ -36,7 +38,9 @@ class SettlementTests(unittest.TestCase):
 
     def restart(self):
         self.db.commit()
-        server.initialize(self.root)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            rewards.migrate_settled_coins(db)
         return dict(self.db.execute('SELECT name,awarded_coins FROM progress'))
 
     def test_backfill_follows_multiple_renames_and_separates_reused_login(self):
@@ -67,9 +71,15 @@ class SettlementTests(unittest.TestCase):
                         " VALUES('last',1,20,100,'original','pending')")
         for _ in range(2):
             self.assertEqual(self.restart(), {'last': 80, 'first': 0})
-            self.assertEqual(rewards.balance(self.db, 'last'), 90)
             self.assertEqual(self.db.execute('SELECT request,status,cost FROM redemptions').fetchall(),
                              [('original', 'pending', 20)])
+        self.db.execute("INSERT INTO users(name,salt,hash) VALUES('last','',''),('first','','')")
+        guild_identity.initialize_registry(self.db)
+        file_id = guild_identity.file_id(self.db, 'last')
+        self.db.execute("UPDATE guild_promotions SET file_id=? WHERE owner='last'", (file_id,))
+        self.db.commit()
+        server.initialize(self.root)
+        self.assertEqual(rewards.balance(self.db, file_id), 90)
 
     def test_no_repair_of_ambiguous_deleted_unrelated_or_newer_rows(self):
         self.approval('old1', 80, logged_coins=50)
@@ -139,13 +149,17 @@ class SettlementTests(unittest.TestCase):
         self.assertEqual(self.restart(), {'reused': 2, 'renamed': 80, 'deleted': 2, 'ambiguous': 2})
 
     def test_redemption_receipt_includes_committed_balance_and_current_replay_status(self):
+        self.db.commit()
+        server.initialize(self.root)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("INSERT INTO progress(name,quest,status,updated,awarded_coins) VALUES('owner',1,'done',100,20)")
+        self.db.execute("INSERT INTO users(name,salt,hash) VALUES('owner','','')")
+        file_id = guild_identity.file_id(self.db, 'owner')
+        self.db.execute("INSERT INTO progress(file_id,quest,status,updated,awarded_coins) VALUES(?,1,'done',100,20)", (file_id,))
         self.db.execute("INSERT INTO rewards(title,price,mime,photo,stock) VALUES('徽章',6,'image/png',X'01',3)")
 
         def redeem():
             return rewards.dispatch(self.db, '/api/rewards/redeem', {'id': 1, 'price': 6, 'request': 'same-order'},
-                                    'owner', 'member', server.field, server.read_image, server.Problem, review_required=True)
+                                    file_id, 'member', server.field, server.read_image, server.Problem, review_required=True)
 
         receipt = redeem()
         self.assertEqual(receipt, {'id': 1, 'status': 'pending', 'balance': 14})

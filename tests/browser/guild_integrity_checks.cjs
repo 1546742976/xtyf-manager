@@ -90,6 +90,10 @@ module.exports = async function checkGuild({browser, base, admin, second, post, 
   assert.match(await list.first().innerText(), /甲的第一份材料/);
   await page.locator('#delivery-filter-q').fill('pilot0');
   await page.locator('#delivery-match-count').filter({hasText:'2 条记录'}).waitFor();
+  await page.goto(candidate);
+  await page.goto(base + '/guild#deliveries?member=pilot01');
+  await page.getByText('旧审核链接已失效，请从外部用户的转正档案重新进入审核。').waitFor();
+  assert.equal(new URL(page.url()).hash, '#users');
 
   const delivery = (await overview()).deliveries.find(d => d.user_name === 'pilot01');
   const path = hub + '/deliveries/' + delivery.submission;

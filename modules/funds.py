@@ -834,8 +834,7 @@ def application_allocations(conn, invoices, ids, owner_id, amount, rid=None):
         raise ValueError('个人报销发票单张金额须大于 0 且不超过 500 元')
     if sum(cents) > amount:
         raise ValueError('票面合计不能超过实际垫付金额')
-    # Allocating a key changes a legacy invoice's selection ID. Validate the
-    # whole batch first, including mixed path/reference aliases of one file.
+    # Validate the whole batch, including mixed path/reference aliases of one file.
     paths = [item['id'] for item in selected]
     existing = [item['personal_invoice_key'] for item in selected if item['personal_invoice_key']]
     unavailable = {row['invoice_key'] for row in funds_reimbursements.allocated_invoices(conn)

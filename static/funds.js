@@ -515,6 +515,18 @@ function bindInvoiceTransfer(recordId) {
   clearInvoiceTransfer();
 }
 
+function setInvoiceTransferTarget(transfer, recordId) {
+  const updated = {...transfer, recordId};
+  sessionStorage.setItem(invoiceSessionKey(), JSON.stringify(updated));
+  invoiceTransfer = updated;
+}
+
+function releaseInvoiceTransfer(transfer) {
+  setInvoiceTransferTarget(transfer, null);
+  document.getElementById('application-transfer-notice').textContent =
+    '这笔申请已不可补票，请选择另一笔本人申请。';
+}
+
 let applicationDialog;
 let applicationRequest = 0;
 
@@ -553,7 +565,11 @@ function updateApplicationSummary() {
 async function applicationApi(path, options) {
   const response = await BusinessUI.fetch(path, options);
   const data = await response.json();
-  if (!response.ok || data.code !== 0) throw Error(data.msg || '无法读取申请发票');
+  if (!response.ok || data.code !== 0) {
+    const error = new Error(data.msg || '无法读取申请发票');
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -567,6 +583,8 @@ async function openApplicationInvoices(recordId, preselected = []) {
   const close = document.getElementById('application-invoice-close');
   const request = ++applicationRequest;
   const path = recordId ? API+'/'+recordId+'/application-invoices' : '/funds/api/application-invoices';
+  const transfer = recordId && invoiceTransfer?.mode === 'existing' && invoiceTransfer.recordId === recordId
+    ? invoiceTransfer : null;
   list.textContent = '正在加载发票…';
   summary.textContent = error.textContent = '';
   save.disabled = true;
@@ -577,6 +595,12 @@ async function openApplicationInvoices(recordId, preselected = []) {
   if (!dialog.open) dialog.showModal();
   try {
     const result = await applicationApi(path);
+    // Resolve the recorded target even if the user closed the dialog while the
+    // read was in flight. A temporarily unavailable read retains its target.
+    if (transfer && transfer === invoiceTransfer) {
+      if (result.editable) bindInvoiceTransfer(recordId);
+      else releaseInvoiceTransfer(transfer);
+    }
     if (request !== applicationRequest || !dialog.open) return;
     if (!recordId && preselected.length && preselected.length <= 100) {
       newApplicationInvoices = result.data.filter(item => preselected.includes(item.selection_id));
@@ -649,6 +673,9 @@ async function openApplicationInvoices(recordId, preselected = []) {
     if ([...chosen, ...excluded].some(id => !available.has(id))) error.textContent = '部分发票已移走、被占用或超限，请核对。';
     applicationDialog = {path, recordId, draftKey, version:result.version, selected, update};
   } catch (failure) {
+    if (transfer && transfer === invoiceTransfer && [403, 404].includes(failure.status)) {
+      releaseInvoiceTransfer(transfer);
+    }
     if (request !== applicationRequest || !dialog.open) return;
     list.replaceChildren();
     error.textContent = failure.message+'。请关闭后重试。';
@@ -711,9 +738,8 @@ function initializeApplicationInvoices() {
     const button = event.target.closest('[data-application-invoices]');
     if (!button || applicationDialog?.saving) return;
     const recordId = button.dataset.applicationInvoices;
-    // Claim the handoff before awaiting a GET that can fail or outlive this dialog.
-    if (button.hasAttribute('data-application-editable') && invoiceTransfer?.mode === 'existing') {
-      try { bindInvoiceTransfer(recordId); }
+    if (button.hasAttribute('data-application-editable') && invoiceTransfer?.mode === 'existing' && !invoiceTransfer.recordId) {
+      try { setInvoiceTransferTarget(invoiceTransfer, recordId); }
       catch {
         clearInvoiceTransfer();
         fundsToast('无法带入发票，请在资金台账手动选择','error');

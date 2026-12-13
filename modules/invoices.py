@@ -1136,6 +1136,16 @@ def personal_invoice_catalog(user, *, internal_review=False):
         records = _read_invoice_snapshot(user, include_personal_key=True, internal_review=internal_review)
         if records is None or g.invoice_snapshot_state != 'current' or not g.invoice_snapshot_generation:
             raise RuntimeError('发票目录尚未更新完成')
+        # A legacy invoice needs a persistent identity before a draft can refer
+        # to it. This writes metadata under the invoice lock without allocating
+        # anything to a reimbursement.
+        legacy = [item for item in records if item['submitter_id'] and not item['personal_invoice_key']]
+        if legacy:
+            keys = ensure_personal_invoice_keys([item['id'] for item in legacy])
+            if keys is None:
+                raise RuntimeError('发票目录已变化，请重新加载')
+            for item, key in zip(legacy, keys):
+                item['personal_invoice_key'] = key
         yield g.invoice_snapshot_generation, records
     finally:
         _invoice_lock.release()
@@ -1143,10 +1153,7 @@ def personal_invoice_catalog(user, *, internal_review=False):
 
 def invoice_selection_id(invoice):
     """Opaque applicant-side reference. Never store an invoice's filename in a draft."""
-    # Unallocated legacy PDFs may not have a key. Reading their choices must
-    # not mutate metadata or allocate them to a reimbursement.
-    identity = invoice.get('personal_invoice_key') or invoice['id']
-    message = f"invoice-selection\0{invoice['submitter_id']}\0{identity}".encode()
+    message = f"invoice-selection\0{invoice['submitter_id']}\0{invoice['personal_invoice_key']}".encode()
     return hmac.digest(current_app.secret_key.encode(), message, 'sha256').hex()
 
 

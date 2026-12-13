@@ -58,7 +58,7 @@ def role_change_conflict(guild_db, data, target):
     # Keep the guild writer through the role commit. A reserve account cannot
     # deliver a claim and internal claims cannot be cancelled by the external-user UI.
     if data["role"] == "reserve" and target["role"] != "reserve" and guild_db.execute(
-        "SELECT 1 FROM manager_identities i JOIN progress p ON p.name=i.owner "
+        "SELECT 1 FROM manager_identities i JOIN guild_files f ON f.username=i.owner JOIN progress p ON p.file_id=f.id "
         "WHERE i.member_id=? AND p.status!='done' LIMIT 1", (target["id"],)
     ).fetchone():
         return jsonify(ok=False, reason="open_claims", error="该成员还有未结酒馆委托，请先结案再改为梯队队员"), 409

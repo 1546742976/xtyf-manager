@@ -110,18 +110,24 @@ class TestPersonalReimbursement(unittest.TestCase):
         self.assertTrue(choices()[moved['id']]['selected'])
         self.assertEqual(self.selected_expense('200.00', [ref]).status_code, 400)
 
-    def test_legacy_application_choices_do_not_allocate_keys_on_read(self):
+    def test_legacy_application_choices_get_a_stable_key_without_allocating_the_invoice(self):
         invoice = self.invoice(self.applicant_id, '30.00')
         before = invoices.load_meta()
         before[invoice].pop('personal_invoice_key')
         invoices.save_meta(before)
         path = '/funds/api/application-invoices'
+        allocations = funds.allocated_personal_invoice_keys()
         choice, = self.applicant.get(path).get_json()['data']
         self.assertEqual(self.applicant.get(path).get_json()['data'], [choice])
-        self.assertEqual(invoices.load_meta(), before)
-        self.assertRegex(choice['selection_id'], r'^[0-9a-f]{64}$')
-        self.assertEqual(self.selected_expense('30.00', [choice['selection_id']]).status_code, 200)
         self.assertIn('personal_invoice_key', invoices.load_meta()[invoice])
+        self.assertEqual(funds.allocated_personal_invoice_keys(), allocations)
+        self.assertRegex(choice['selection_id'], r'^[0-9a-f]{64}$')
+        moved = self.admin.post('/invoices/api/invoice/update', json={'id': invoice, 'month': '2026.10'}).get_json()
+        self.assertTrue(moved['moved'])
+        current, = self.applicant.get(path).get_json()['data']
+        self.assertEqual(current['id'], moved['id'])
+        self.assertEqual(current['selection_id'], choice['selection_id'])
+        self.assertEqual(self.selected_expense('30.00', [choice['selection_id']]).status_code, 200)
 
     def test_rejected_supplement_keeps_unallocated_legacy_choices_retryable(self):
         legacy = self.invoice(self.applicant_id, '100.00')

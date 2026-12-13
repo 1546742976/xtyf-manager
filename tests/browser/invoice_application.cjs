@@ -140,6 +140,14 @@ async function addExpense(page, amount) {
     await page.locator('#application-invoice-close').click();
     assert.deepEqual(await stored('xtyf:invoice-transfer'), transfer);
     const partialPath = '**/records/'+partialId+'/application-invoices';
+    await page.route(partialPath, route => route.fulfill({json:{
+      code:0, version:2, amount_cents:'70000', editable:false, data:[],
+    }}), {times:1});
+    await partial.getByRole('button', {name:'补票或换票'}).click();
+    await page.locator('#application-transfer-notice').filter({hasText:'请选择另一笔'}).waitFor();
+    assert.deepEqual(await stored('xtyf:invoice-transfer'), {...transfer, recordId:null});
+    assert.equal(await draft(), null);
+    await page.locator('#application-invoice-close').click();
     let releaseRead;
     const heldRead = new Promise(resolve => { releaseRead = resolve; });
     await page.route(partialPath, async route => {
@@ -156,9 +164,14 @@ async function addExpense(page, amount) {
       await other.getByRole('button', {name:'补票或换票'}).click();
       await page.locator('#application-invoice-summary').filter({hasText:'已选'}).waitFor();
       assert.equal(await page.locator('#application-invoice-choices input:checked').count(), 0);
-      assert.equal(await stored('xtyf:invoice-transfer'), null);
-      assert.deepEqual(await draft(), {added:transfer.ids,removed:[]});
+      assert.deepEqual(await stored('xtyf:invoice-transfer'), {...transfer, recordId:partialId});
+      assert.equal(await draft(), null);
     } finally { releaseRead(); await initialRead; }
+    await page.waitForFunction(id => sessionStorage.getItem(JSON.stringify([
+      'xtyf:invoice-draft', location.origin, window.XTYF_USER.memberId, id,
+    ])) !== null, partialId);
+    assert.equal(await stored('xtyf:invoice-transfer'), null);
+    assert.deepEqual(await draft(), {added:transfer.ids,removed:[]});
     await page.locator('#application-invoice-close').click();
     await page.route(partialPath, route => route.fulfill({status:503, json:{code:1,msg:'模拟读取失败'}}), {times:1});
     await partial.getByRole('button', {name:'补票或换票'}).click();

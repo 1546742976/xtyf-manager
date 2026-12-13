@@ -144,18 +144,18 @@ def audit_logs():
 DELIVERY_QUERY = """
 SELECT s.id AS submission, p.quest AS quest_id, q.name AS quest_name,
        q.mark AS quest_mark, COALESCE(p.awarded_coins,q.coins) AS coins, q.status AS quest_status,
-       p.name AS user_name, COALESCE(NULLIF(pr.nickname,''), p.name) AS display_name,
+       f.username AS user_name, COALESCE(NULLIF(pr.nickname,''), f.username) AS display_name,
        COALESCE(u.email,'') AS user_email, u.real_name, u.student_id,
        p.status AS progress_status, p.updated,
        s.note, s.submitted_at, s.review_status, s.review_note,
        s.reviewed_by_name, s.reviewed_at, f.id AS file_id,
        s.id || '/' || s.revision || '/' || q.revision || '/' || coalesce(u.revision,0) AS revision
 FROM submissions s
-JOIN progress p ON p.quest = s.quest AND p.name = s.name
+JOIN progress p ON p.quest=s.quest AND p.file_id=s.file_id
 JOIN quests q ON q.id = s.quest
-LEFT JOIN profiles pr ON pr.name = s.name
-LEFT JOIN users u ON u.name = s.name
-LEFT JOIN guild_files f ON f.username = s.name"""
+JOIN guild_files f ON f.id=s.file_id
+LEFT JOIN profiles pr ON pr.name=f.username
+LEFT JOIN users u ON u.name=f.username"""
 
 
 @bp.get("/api/guild-hub/overview")
@@ -166,12 +166,12 @@ def overview():
         db.execute("BEGIN")
         quests_rows = db.execute("SELECT * FROM quests ORDER BY id DESC").fetchall()
         claim_rows = db.execute(
-            f"""SELECT p.quest, p.name, COALESCE(NULLIF(pr.nickname,''), p.name) AS display_name,
+            f"""SELECT p.quest, p.file_id, f.username AS name, COALESCE(NULLIF(pr.nickname,''), f.username) AS display_name,
                       p.status, p.updated, s.id AS submission, s.note,
                       s.review_status,
                       COALESCE(s.review_note,'') AS review_note, {promotion_storage.CLAIM_STATE}
                {promotion_storage.CLAIM_FROM}
-               LEFT JOIN profiles pr ON pr.name = p.name
+               LEFT JOIN profiles pr ON pr.name=f.username
                ORDER BY p.updated DESC"""
         ).fetchall()
         claims_by_quest = {}
@@ -241,9 +241,9 @@ def overview():
             """SELECT f.id AS file_id, u.name, u.role, u.revision, COALESCE(u.email,'') AS email, u.real_name, u.student_id,
                       u.is_banned, u.banned_reason, u.banned_at, u.created_at, u.updated_at,
                       COALESCE(pr.nickname,'') AS nickname, COALESCE(pr.bio,'') AS bio,
-                      (SELECT COUNT(*) FROM progress p WHERE p.name=u.name) AS claimed_count,
-                      (SELECT COUNT(*) FROM progress p WHERE p.name=u.name AND p.status='done') AS done_count,
-                      (SELECT COUNT(*) FROM redemptions d WHERE d.member=u.name) AS redemption_count
+                      (SELECT COUNT(*) FROM progress p WHERE p.file_id=f.id) AS claimed_count,
+                      (SELECT COUNT(*) FROM progress p WHERE p.file_id=f.id AND p.status='done') AS done_count,
+                      (SELECT COUNT(*) FROM redemptions d WHERE d.file_id=f.id) AS redemption_count
                FROM users u JOIN guild_files f ON f.username=u.name
                LEFT JOIN profiles pr ON pr.name = u.name
                WHERE u.name NOT IN (SELECT owner FROM guild_promotions) AND u.name NOT IN (SELECT owner FROM manager_identities)
@@ -251,7 +251,7 @@ def overview():
         ).fetchall()
         payload["users"] = [
             dict(r, revision=server.user_revision(r["file_id"], r["revision"]),
-                 is_banned=bool(r["is_banned"]), balance=rewards.balance(db, r["name"]))
+                 is_banned=bool(r["is_banned"]), balance=rewards.balance(db, r["file_id"]))
             for r in user_rows
         ]
         payload["rewards"] = [
@@ -262,8 +262,8 @@ def overview():
         payload["redemptions"] = [
             dict(r)
             for r in db.execute(
-                """SELECT d.id, d.member, r.title, d.cost, d.created, d.mail
-                   FROM redemptions d JOIN rewards r ON r.id=d.reward
+                """SELECT d.id, f.username AS member, r.title, d.cost, d.created, d.mail
+                   FROM redemptions d JOIN rewards r ON r.id=d.reward JOIN guild_files f ON f.id=d.file_id
                    ORDER BY d.id DESC LIMIT 100"""
             )
         ]
@@ -434,12 +434,14 @@ def submission_image(sid):
     return jsonify(ok=True, image=data_url, delivery=dict(delivery))
 
 
-def _resolve_submitter_email(db, username):
-    mgr_link = db.execute("""SELECT member_id FROM guild_promotions WHERE owner=?
-                            UNION ALL SELECT member_id FROM manager_identities WHERE owner=?""",
-                          (username, username)).fetchone()
+def _resolve_submitter_email(db, file_id):
+    mgr_link = db.execute("""SELECT member_id FROM guild_promotions WHERE file_id=?
+                            UNION ALL SELECT i.member_id FROM manager_identities i
+                            JOIN guild_files f ON f.username=i.owner WHERE f.id=?""",
+                          (file_id, file_id)).fetchone()
     if not mgr_link:
-        ext = db.execute("SELECT email FROM users WHERE name=?", (username,)).fetchone()
+        ext = db.execute("SELECT u.email FROM guild_files f JOIN users u ON u.name=f.username WHERE f.id=?",
+                         (file_id,)).fetchone()
         return ext["email"].strip() if ext and ext["email"] else ""
     row = get_db().execute(
         "SELECT address FROM member_email WHERE member_id=? AND verified=1",
@@ -473,8 +475,8 @@ def approve_delivery(sid):
     with closing(_connect()) as db, db:
         actor = _begin_management_write(db)
         row = _pending_delivery(db, sid, body)
-        db.execute("UPDATE progress SET status='done', updated=?, awarded_coins=? WHERE name=? AND quest=?",
-                   (now, row["coins"], row["user_name"], row["quest_id"]))
+        db.execute("UPDATE progress SET status='done', updated=?, awarded_coins=? WHERE file_id=? AND quest=?",
+                   (now, row["coins"], row["file_id"], row["quest_id"]))
         db.execute(
             """UPDATE submissions SET review_status='approved', review_note=?,
                reviewed_by_id=?, reviewed_by_name=?, reviewed_at=? WHERE id=?""",
@@ -487,7 +489,7 @@ def approve_delivery(sid):
             actor["id"],
             actor["name"],
             f"审核通过「{row['display_name']}」的交付，发放 {row['coins']} 铜币",
-            {"status": "submitted", "submitter": row["user_name"]},
+            {"status": "submitted", "submitter": row["user_name"], "file_id": row["file_id"]},
             {"status": "done", "coins": row["coins"], "review_note": review_note},
         )
         server.record_audit(
@@ -497,7 +499,7 @@ def approve_delivery(sid):
             f"#{row['quest_id']} {row['quest_name']} · {row['user_name']}",
             actor["id"],
             actor["name"],
-            {"coins": row["coins"], "note": review_note},
+            {"coins": row["coins"], "note": review_note, "file_id": row["file_id"]},
         )
         web_push.enqueue(db, "review", owner=row["user_name"])
     return jsonify(ok=True, status="done", coins=row["coins"])
@@ -511,14 +513,14 @@ def reject_delivery(sid):
     with closing(_connect()) as db, db:
         actor = _begin_management_write(db)
         row = _pending_delivery(db, sid, body)
-        db.execute("UPDATE progress SET status='taken', updated=? WHERE name=? AND quest=?",
-                   (now, row["user_name"], row["quest_id"]))
+        db.execute("UPDATE progress SET status='taken', updated=? WHERE file_id=? AND quest=?",
+                   (now, row["file_id"], row["quest_id"]))
         db.execute(
             """UPDATE submissions SET review_status='rejected', review_note=?,
                reviewed_by_id=?, reviewed_by_name=?, reviewed_at=? WHERE id=?""",
             (reason, actor["id"], actor["name"], now, sid),
         )
-        recipient_email = _resolve_submitter_email(db, row["user_name"])
+        recipient_email = _resolve_submitter_email(db, row["file_id"])
         server.record_quest_history(
             db,
             row["quest_id"],
@@ -526,7 +528,7 @@ def reject_delivery(sid):
             actor["id"],
             actor["name"],
             f"打回「{row['display_name']}」的交付，退回待完成（原因：{reason}）",
-            {"status": "submitted", "submitter": row["user_name"]},
+            {"status": "submitted", "submitter": row["user_name"], "file_id": row["file_id"]},
             {"status": "taken", "reason": reason},
         )
         server.record_audit(
@@ -536,7 +538,7 @@ def reject_delivery(sid):
             f"#{row['quest_id']} {row['quest_name']} · {row['user_name']}",
             actor["id"],
             actor["name"],
-            {"reason": reason, "email": recipient_email},
+            {"reason": reason, "email": recipient_email, "file_id": row["file_id"]},
         )
         web_push.enqueue(db, "review", owner=row["user_name"])
 
@@ -578,9 +580,13 @@ def member_claims(file_id=None):
             user = server.external_user(db, file_id)
         else:
             # Internal and promoted participants are absent from the external user list.
-            user = db.execute("""SELECT p.name, f.id FROM progress p
-                                 LEFT JOIN guild_files f ON f.username=p.name
-                                 WHERE p.name=? LIMIT 1""", (request.args.get("owner"),)).fetchone()
+            owner_id = request.args.get("file_id", type=int)
+            if owner_id is not None and not 0 < owner_id < 2**63:
+                raise server.Problem(404, "接取记录已变化，请刷新名单")
+            user = db.execute("""SELECT f.username AS name,f.id FROM guild_files f
+                                 WHERE (f.id=? OR (? IS NULL AND f.username=?))
+                                   AND EXISTS(SELECT 1 FROM progress p WHERE p.file_id=f.id)""",
+                              (owner_id, owner_id, request.args.get("owner"))).fetchone()
             if not user:
                 raise server.Problem(404, "接取记录已变化，请刷新名单")
         tasks, closed = promotion_storage.claim_history(db, user)
@@ -754,16 +760,13 @@ def rename_external_user(file_id):
             raise server.Problem(409, "目标用户名已存在")
         db.execute("UPDATE users SET name=?, updated_at=? WHERE name=?", (new_name, now, username))
         db.execute("UPDATE profiles SET name=? WHERE name=?", (new_name, username))
-        db.execute("UPDATE progress SET name=? WHERE name=?", (new_name, username))
-        db.execute("UPDATE submissions SET name=? WHERE name=?", (new_name, username))
-        db.execute("UPDATE redemptions SET member=? WHERE member=?", (new_name, username))
         db.execute("UPDATE registration_codes SET username=? WHERE username=?", (new_name, username))
         db.execute("UPDATE password_reset_codes SET username=? WHERE username=?", (new_name, username))
         db.execute("UPDATE email_change_codes SET username=? WHERE username=?", (new_name, username))
         db.execute("DELETE FROM sessions WHERE name=?", (username,))
         server.record_audit(
             db, "users", "rename", f"{username} -> {new_name}", actor["id"], actor["name"],
-            {"old_name": username, "new_name": new_name},
+            {"old_name": username, "new_name": new_name, "file_id": file_id},
         )
     return jsonify(ok=True, new_name=new_name)
 
@@ -797,12 +800,12 @@ def delete_external_user(file_id):
             raise server.Problem(400, "请输入完整的目标用户名以确认彻底删除")
         email = row["email"] or ""
         deleted_sessions = db.execute("DELETE FROM sessions WHERE name=?", (username,)).rowcount
-        deleted_submissions = db.execute("DELETE FROM submissions WHERE name=?", (username,)).rowcount
-        deleted_progress = db.execute("DELETE FROM progress WHERE name=?", (username,)).rowcount
+        deleted_submissions = db.execute("DELETE FROM submissions WHERE file_id=?", (file_id,)).rowcount
+        deleted_progress = db.execute("DELETE FROM progress WHERE file_id=?", (file_id,)).rowcount
         for pending in db.execute("""SELECT reward, COUNT(*) AS quantity FROM redemptions
-                                     WHERE member=? AND status='pending' GROUP BY reward""", (username,)).fetchall():
+                                     WHERE file_id=? AND status='pending' GROUP BY reward""", (file_id,)).fetchall():
             rewards.return_stock(db, pending["reward"], pending["quantity"], server.Problem)
-        deleted_redemptions = db.execute("DELETE FROM redemptions WHERE member=?", (username,)).rowcount
+        deleted_redemptions = db.execute("DELETE FROM redemptions WHERE file_id=?", (file_id,)).rowcount
         db.execute("DELETE FROM profiles WHERE name=?", (username,))
         db.execute("DELETE FROM registration_codes WHERE username=? OR email=?", (username, email))
         db.execute("DELETE FROM password_reset_codes WHERE username=? OR email=?", (username, email))
@@ -825,7 +828,7 @@ def add_reward():
     body = _json_body()
     with closing(_connect()) as db, db:
         actor = _begin_management_write(db)
-        rewards.dispatch(db, "/api/rewards/add", body, actor["name"], "admin", server.field, server.read_image, server.Problem)
+        rewards.dispatch(db, "/api/rewards/add", body, None, "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "add", body.get("title", ""), actor["id"], actor["name"], {"price": body.get("price"), "stock": body.get("stock", 1)})
     return jsonify(ok=True)
 
@@ -836,7 +839,7 @@ def update_reward_stock(rid):
     payload = dict(body, id=rid)
     with closing(_connect()) as db, db:
         actor = _begin_management_write(db)
-        rewards.dispatch(db, "/api/rewards/stock", payload, actor["name"], "admin", server.field, server.read_image, server.Problem)
+        rewards.dispatch(db, "/api/rewards/stock", payload, None, "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "stock", f"#{rid}", actor["id"], actor["name"], {"stock": body.get("stock")})
     return jsonify(ok=True)
 
@@ -862,7 +865,7 @@ def edit_reward(rid):
 def remove_reward(rid):
     with closing(_connect()) as db, db:
         actor = _begin_management_write(db)
-        rewards.dispatch(db, "/api/rewards/remove", {"id": rid}, actor["name"], "admin", server.field, server.read_image, server.Problem)
+        rewards.dispatch(db, "/api/rewards/remove", {"id": rid}, None, "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "remove", f"#{rid}", actor["id"], actor["name"], {})
     return jsonify(ok=True)
 
@@ -906,24 +909,24 @@ def list_redemptions():
     search = request.args.get("q", "").strip().removeprefix("#")[:100]
     page = max(1, request.args.get("page", 1, type=int))
     limit = 25
-    filters = """FROM redemptions d JOIN rewards r ON r.id=d.reward
-                 LEFT JOIN profiles p ON p.name=d.member
+    filters = """FROM redemptions d JOIN rewards r ON r.id=d.reward JOIN guild_files f ON f.id=d.file_id
+                 LEFT JOIN profiles p ON p.name=f.username
                  WHERE (?='' OR d.status=?) AND (?='' OR CAST(d.id AS TEXT)=?
-                     OR instr(lower(d.member),lower(?)) OR instr(lower(p.nickname),lower(?)) OR instr(lower(r.title),lower(?)))"""
+                     OR instr(lower(f.username),lower(?)) OR instr(lower(p.nickname),lower(?)) OR instr(lower(r.title),lower(?)))"""
     params = (status, status, search, search, search, search, search)
     with closing(_connect()) as db:
         db.execute("BEGIN")
         total = db.execute("SELECT COUNT(*) " + filters, params).fetchone()[0]
         pages = max(1, (total + limit - 1) // limit)
         page = min(page, pages)
-        rows = db.execute("""SELECT d.id,d.member,d.reward,d.cost,d.status,d.revision,d.cancel_reason,d.created,d.mail,
-                             r.title,COALESCE(NULLIF(p.nickname,''),d.member) AS display_name """ + filters +
+        rows = db.execute("""SELECT d.id,d.file_id,f.username AS member,d.reward,d.cost,d.status,d.revision,d.cancel_reason,
+                             d.created,d.mail,r.title,COALESCE(NULLIF(p.nickname,''),f.username) AS display_name """ + filters +
                           " ORDER BY (d.status='pending') DESC,d.id DESC LIMIT ? OFFSET ?",
                           (*params, limit, (page - 1) * limit)).fetchall()
         config = rewards.effective_mail_config(db, current_app.config.get("MAIL_SETTINGS"),
                                                dev_bypass=bool(current_app.config.get("DEV_AUTH_BYPASS")))
         items = [dict(row, can_notify=bool(config and row["status"] != "cancelled" and
-                                          _resolve_submitter_email(db, row["member"]))) for row in rows]
+                                          _resolve_submitter_email(db, row["file_id"]))) for row in rows]
     return jsonify(ok=True, items=items, page=page, pages=pages, total=total)
 
 
@@ -951,7 +954,8 @@ def manage_redemption(oid, action):
     recipient = ""
     with closing(_connect()) as db, db:
         actor = _begin_management_write(db)
-        order = db.execute("""SELECT d.*,r.title FROM redemptions d JOIN rewards r ON r.id=d.reward
+        order = db.execute("""SELECT d.*,f.username AS member,r.title FROM redemptions d
+                              JOIN rewards r ON r.id=d.reward JOIN guild_files f ON f.id=d.file_id
                               WHERE d.id=?""", (str(oid),)).fetchone()
         if not order:
             raise server.Problem(404, "兑换记录不存在")
@@ -976,7 +980,7 @@ def manage_redemption(oid, action):
             after.update(reward=item, title=title, cost=cost)
         else:
             if notify:
-                recipient = _resolve_submitter_email(db, order["member"])
+                recipient = _resolve_submitter_email(db, order["file_id"])
                 config = rewards.effective_mail_config(db, current_app.config.get("MAIL_SETTINGS"),
                                                        dev_bypass=bool(current_app.config.get("DEV_AUTH_BYPASS")))
                 if not recipient or not config:
@@ -988,7 +992,7 @@ def manage_redemption(oid, action):
             after["status"] = "cancelled"
             web_push.enqueue(db, "reward_update", owner=order["member"])
         server.record_audit(db, "redemptions", action, f"#{oid}", actor["id"], actor["name"],
-                            {"member": order["member"], "before": before, "after": after,
+                            {"member": order["member"], "file_id": order["file_id"], "before": before, "after": after,
                              "reason": reason, "mail_queued": bool(recipient)})
     return jsonify(ok=True, mail_queued=bool(recipient))
 

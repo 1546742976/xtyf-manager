@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from test_tasks import app_module, set_permissions
 from test_association_login import _tiny_png_b64
-from modules.association import guild_hub, server
+from modules.association import guild_hub, guild_identity, server
 
 HUB = '/api/guild-hub'
 TAVERN = '/association/api'
@@ -242,13 +242,13 @@ class GuildVersionTests(unittest.TestCase):
 
 
 class GuildVersionUpgradeTests(unittest.TestCase):
-    def test_standalone_member_flow_needs_no_internal_file_tables(self):
+    def test_standalone_member_flow_creates_files_without_manager(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = server.initialize(Path(tmp))
             with closing(sqlite3.connect(path)) as db, db:
                 db.row_factory = sqlite3.Row
-                self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='guild_files'").fetchone())
                 server.new_user(db, 'guest', 'standalone-password', 'member')
+                file_id = guild_identity.file_id(db, 'guest')
                 qid = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('独立','说明','控',5)").lastrowid
                 server.member_action(db, '/api/action', dict(id=qid, action='take'), 'guest', 'member')
                 delivered = server.member_action(db, '/api/action',
@@ -260,33 +260,46 @@ class GuildVersionUpgradeTests(unittest.TestCase):
                 self.assertEqual(exc.exception.status, 403)
             server.initialize(Path(tmp))
             with closing(sqlite3.connect(path)) as db:
-                self.assertEqual(db.execute("SELECT status FROM progress WHERE name='guest'").fetchone(),
+                self.assertEqual(db.execute("SELECT status FROM progress WHERE file_id=?", (file_id,)).fetchone(),
                                  ('submitted',))
 
     def test_upgrade_preserves_existing_rows_and_revisions_on_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = server.initialize(Path(tmp))
+            path = Path(tmp) / 'guild.sqlite3'
             tables = ('users', 'quests', 'submissions')
             with closing(sqlite3.connect(path)) as db, db:
-                for table in tables:
-                    db.execute(f'DROP TRIGGER guild_{table}_revision')
-                    db.execute(f'ALTER TABLE {table} DROP COLUMN revision')
+                server._create_schema(db)
                 db.executescript("""
                     INSERT INTO users(name,salt,hash) VALUES('legacy','11','22');
                     INSERT INTO quests(name,detail,mark,coins) VALUES('旧委托','已交付','控',80);
-                    INSERT INTO submissions(name,quest,note,mime,image)
-                        VALUES('legacy',1,'旧材料','image/png',X'01');
+                    CREATE TABLE guild_files(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL);
+                    INSERT INTO guild_files(id,username) VALUES(42,'legacy');
+                    CREATE TABLE manager_identities(member_id INTEGER PRIMARY KEY, owner TEXT UNIQUE NOT NULL);
+                    INSERT INTO manager_identities VALUES(7,'Manager#7');
+                    INSERT INTO progress(name,quest,status,updated) VALUES('legacy',1,'done',10),('Manager#7',1,'taken',10);
+                    INSERT INTO redemptions(member,reward,cost,created,request,status) VALUES('legacy',1,20,10,'original','pending');
+                    INSERT INTO submissions(id,name,quest,note,mime,image)
+                        VALUES(3,'legacy',1,'旧材料','image/png',X'01'),(9,'Manager#7',1,'旧材料','image/png',X'01');
+                    DELETE FROM submissions WHERE id=9;
                 """)
             server.initialize(Path(tmp))
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute('PRAGMA recursive_triggers=ON')
                 for table in tables:
                     self.assertEqual(db.execute(f'SELECT revision FROM {table}').fetchone()[0], 0)
-                    db.execute(f'UPDATE {table} SET name=name')
+                    column = 'note' if table == 'submissions' else 'name'
+                    db.execute(f'UPDATE {table} SET {column}={column}')
             server.initialize(Path(tmp))
             with closing(sqlite3.connect(path)) as db:
                 for table in tables:
                     self.assertEqual(db.execute(f'SELECT revision FROM {table}').fetchone()[0], 1)
                 self.assertEqual(db.execute('SELECT name,coins FROM quests').fetchone(), ('旧委托', 80))
-                self.assertEqual(db.execute('SELECT name,note,image FROM submissions').fetchone(),
-                                 ('legacy', '旧材料', b'\x01'))
+                self.assertEqual(db.execute('SELECT id,file_id,note,image FROM submissions').fetchone(),
+                                 (3, 42, '旧材料', b'\x01'))
+                self.assertEqual(db.execute('SELECT file_id,cost,status,request FROM redemptions').fetchone(),
+                                 (42, 20, 'pending', 'original'))
+                self.assertEqual(server.rewards.balance(db, 42), 60)
+                manager_file = guild_identity.file_id(db, 'Manager#7')
+                self.assertEqual(db.execute("SELECT file_id FROM progress WHERE status='taken'").fetchone(), (manager_file,))
+                self.assertEqual(db.execute("SELECT seq FROM sqlite_sequence WHERE name='submissions'").fetchone(), (9,))
+                self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])

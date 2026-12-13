@@ -8,7 +8,6 @@
   let activeTab = 'quests';
   let editingReward = null;
   let deliveryFile = null;
-  let legacyDeliveryMember = null;
   let userActionTarget = null;
   let redemptionPage = 1;
   let redemptionLoad = 0;
@@ -246,7 +245,7 @@
       if (tab) {
         card.type = 'button';
         card.addEventListener('click', () => {
-          if (target === 'deliveries') deliveryFile = legacyDeliveryMember = null;
+          if (target === 'deliveries') deliveryFile = null;
           switchTab(target);
           const pane = panes.find(item => item.dataset.pane === target);
           if (target === 'quests' || target === 'deliveries' || target === 'users') {
@@ -314,14 +313,14 @@
     for (const claim of ordered) {
       const row = el('div', 'guild-claim-row');
       const owner = claim.display_name === claim.name ? claim.name : claim.display_name + '（' + claim.name + '）';
-      const user = state.users?.find(u => u.name === claim.name);
+      const user = state.users?.find(u => u.file_id === claim.file_id);
       const name = el('button', 'guild-claim-owner', owner);
       const identity = memberIdentity(user);
       if (identity) name.append(el('span', 'guild-member-identity', identity));
       name.type = 'button';
       name.title = '查看此人的全部委托';
       name.setAttribute('aria-haspopup', 'dialog');
-      name.addEventListener('click', () => openUserClaims(user ?? {name: claim.name}, item.id));
+      name.addEventListener('click', () => openUserClaims(user ?? {name: claim.name, ownerFile: claim.file_id}, item.id));
       row.append(name, claimControl(claim, user, item.name));
       list.append(row);
     }
@@ -464,14 +463,6 @@
   function renderDeliveries() {
     const list = document.getElementById('guild-deliveries-list');
     const search = document.getElementById('delivery-filter-q');
-    // Resolve old promotion links once. A missing account must never fall
-    // through to a substring search across other people's names and notes.
-    if (legacyDeliveryMember !== null) {
-      const match = state.users?.find(u => u.name === legacyDeliveryMember);
-      deliveryFile = String(match?.file_id ?? '');
-      legacyDeliveryMember = null;
-      if (activeTab === 'deliveries') history.replaceState(null, '', '#deliveries?file_id=' + deliveryFile);
-    }
     if (deliveryFile !== null) {
       const user = state.users?.find(u => String(u.file_id) === deliveryFile);
       search.value = user?.name || (deliveryFile ? '#' + deliveryFile : search.value);
@@ -621,7 +612,7 @@
     const request = ++view.request;
     const data = await apiJson(user.file_id
       ? '/api/guild-hub/users/' + user.file_id + '/claims'
-      : '/api/guild-hub/claims?' + new URLSearchParams({owner: user.name}));
+      : '/api/guild-hub/claims?' + new URLSearchParams({file_id: user.ownerFile}));
     if (claimsView !== view || request !== view.request) return;
     if (data.name !== user.name) throw new Error('账号已更名，请刷新用户列表。');
     view.tasks = data.tasks.sort((a, b) => b.updated - a.updated);
@@ -1328,8 +1319,8 @@
   });
   ['delivery-filter-q', 'delivery-filter-status'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', () => {
-      if (id === 'delivery-filter-q' && (deliveryFile !== null || legacyDeliveryMember !== null)) {
-        deliveryFile = legacyDeliveryMember = null;
+      if (id === 'delivery-filter-q' && deliveryFile !== null) {
+        deliveryFile = null;
         history.replaceState(null, '', '#deliveries');
       }
       if (state) renderDeliveries();
@@ -1595,17 +1586,19 @@
   }
 
   const [tab, query] = location.hash.slice(1).split('?');
-  if (panes.some(pane => pane.dataset.pane === tab)) {
-    const params = new URLSearchParams(query);
-    if (tab === 'deliveries' && (params.has('file_id') || params.get('member'))) {
+  const params = new URLSearchParams(query);
+  const legacyDeliveryLink = tab === 'deliveries' && params.has('member') && !params.has('file_id');
+  if (legacyDeliveryLink) {
+    switchTab('users');
+    setFeedback('旧审核链接已失效，请从外部用户的转正档案重新进入审核。', true);
+  } else if (panes.some(pane => pane.dataset.pane === tab)) {
+    if (tab === 'deliveries' && params.has('file_id')) {
       deliveryFile = params.get('file_id');
-      if (deliveryFile === null) legacyDeliveryMember = params.get('member');
-      document.getElementById('delivery-filter-q').value = legacyDeliveryMember || '';
       document.getElementById('delivery-filter-status').value = 'pending';
     }
     switchTab(tab);
   }
-  const submission = Number(new URLSearchParams(query).get('submission'));
+  const submission = Number(params.get('submission'));
   refresh().then(() => {
     if (tab === 'deliveries' && activeTab === tab && submission > 0) return openSubmissionPreview(submission);
   }).catch(err => setFeedback(err.message, true));

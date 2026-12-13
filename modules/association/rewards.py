@@ -235,10 +235,11 @@ def migrate_settled_coins(db):
     db.execute("INSERT OR IGNORE INTO guild_migrations(name) VALUES(?)", (migration,))
 
 
-def balance(db, name):
+def balance(db, file_id):
     return db.execute("""SELECT (SELECT COALESCE(SUM(p.awarded_coins),0) FROM progress p
-        WHERE p.name=? AND p.status='done') + COALESCE((SELECT bonus FROM guild_promotions WHERE owner=?),0) - (SELECT COALESCE(SUM(cost),0) FROM redemptions WHERE member=? AND status!='cancelled')""",
-                      (name, name, name)).fetchone()[0]
+        WHERE p.file_id=? AND p.status='done') + COALESCE((SELECT bonus FROM guild_promotions WHERE file_id=?),0)
+        - (SELECT COALESCE(SUM(cost),0) FROM redemptions WHERE file_id=? AND status!='cancelled')""",
+                      (file_id, file_id, file_id)).fetchone()[0]
 
 
 def photo(db, item, problem, *, include_inactive=False):
@@ -294,7 +295,7 @@ def return_stock(db, item, quantity, problem):
 
 
 def edit_redemption(db, order, item, cost, problem):
-    if cost > order["cost"] and cost - order["cost"] > balance(db, order["member"]):
+    if cost > order["cost"] and cost - order["cost"] > balance(db, order["file_id"]):
         raise problem(409, "兑换人剩余铜币不足以补齐差额")
     if item != order["reward"]:
         taken = db.execute("UPDATE rewards SET stock=stock-1, revision=revision+1 WHERE id=? AND active=1 AND stock>0",
@@ -306,13 +307,15 @@ def edit_redemption(db, order, item, cost, problem):
                   reward=?, cost=?, revision=revision+1 WHERE id=?""", (item, cost, order["id"]))
 
 
-def dispatch(db, path, body, name, role, field, read_image, problem, *, review_required=False):
+def dispatch(db, path, body, file_id, role, field, read_image, problem, *, review_required=False):
     if path == "/api/rewards" and body is None:
-        history = db.execute("""SELECT d.id,d.member,r.title,d.cost,d.created,d.mail,d.status,d.cancel_reason,
-            CASE WHEN d.member=? THEN d.request END AS request FROM redemptions d
-            JOIN rewards r ON r.id=d.reward WHERE ? OR d.member=? ORDER BY d.id DESC""",
-            (name, role == "admin" and not review_required, name))
-        result = {"role": role, "balance": balance(db,name), "history": [dict(r) for r in history],
+        history = db.execute("""SELECT d.id,f.username AS member,r.title,d.cost,d.created,d.mail,d.status,d.cancel_reason,
+            CASE WHEN d.file_id=? THEN d.request END AS request FROM redemptions d
+            JOIN guild_files f ON f.id=d.file_id JOIN rewards r ON r.id=d.reward
+            WHERE ? OR d.file_id=? ORDER BY d.id DESC""",
+            (file_id, role == "admin" and not review_required, file_id))
+        result = {"role": role, "balance": balance(db, file_id), "history": [dict(r) for r in history],
+                  "request_scope": f"file/{file_id}",
                   "items": [dict(r) for r in db.execute("SELECT id,title,price,stock,revision,photo_revision FROM rewards WHERE active=1 ORDER BY id DESC")]}
         if role == "admin":
             config = db.execute("SELECT host,port,mode,sender,recipient,username FROM mail_config").fetchone()
@@ -327,11 +330,11 @@ def dispatch(db, path, body, name, role, field, read_image, problem, *, review_r
         item = body.get("id")
         if type(item) is not int or not 0 < item <= 2**63-1:
             raise problem(400,"请选择物品")
-        prior = db.execute("SELECT COALESCE(requested_reward,reward),status,id FROM redemptions WHERE member=? AND request=?", (name,key)).fetchone()
+        prior = db.execute("SELECT COALESCE(requested_reward,reward),status,id FROM redemptions WHERE file_id=? AND request=?", (file_id,key)).fetchone()
         if prior:
             if prior[0] != item:
                 raise problem(409,"兑换请求不一致")
-            return {"id": prior["id"], "status": prior["status"], "balance": balance(db, name)}
+            return {"id": prior["id"], "status": prior["status"], "balance": balance(db, file_id)}
         row = db.execute("SELECT price,stock FROM rewards WHERE id=? AND active=1",(item,)).fetchone()
         if not row:
             raise problem(409,"物品已下架")
@@ -339,13 +342,13 @@ def dispatch(db, path, body, name, role, field, read_image, problem, *, review_r
             raise problem(409, "奖赏价格已变化，请重新确认后兑换")
         if row["stock"] == 0:
             raise problem(409,"奖赏已兑完")
-        if balance(db,name) < row["price"]:
+        if balance(db,file_id) < row["price"]:
             raise problem(409,"铜币不足")
         db.execute("UPDATE rewards SET stock=stock-1, revision=revision+1 WHERE id=?", (item,))
         status = "pending" if review_required else "approved"
-        order_id = db.execute("INSERT INTO redemptions(member,reward,cost,created,request,status) VALUES(?,?,?,?,?,?)",
-                              (name,item,row["price"],int(time.time()),key,status)).lastrowid
-        return {"id": order_id, "status": status, "balance": balance(db, name)}
+        order_id = db.execute("INSERT INTO redemptions(file_id,reward,cost,created,request,status) VALUES(?,?,?,?,?,?)",
+                              (file_id,item,row["price"],int(time.time()),key,status)).lastrowid
+        return {"id": order_id, "status": status, "balance": balance(db, file_id)}
     if role != "admin":
         raise problem(403,"需要管理员权限")
     if path in ("/api/rewards/add", "/api/rewards/stock") and body is not None:
@@ -459,7 +462,8 @@ def notify_next(db, manager_settings=None, dev_bypass=False, mirror=None):
     config = effective_mail_config(db, manager_settings, dev_bypass=dev_bypass)
     if not config:
         return False
-    order = db.execute("""SELECT d.*,r.title FROM redemptions d JOIN rewards r ON d.reward=r.id
+    order = db.execute("""SELECT d.*,f.username AS member,r.title FROM redemptions d JOIN rewards r ON d.reward=r.id
+        JOIN guild_files f ON f.id=d.file_id
         WHERE d.mail IN ('pending','failed') AND d.retry<=? AND
               ((d.status IN ('pending','approved') AND ?) OR (d.status='cancelled' AND d.cancel_recipient!=''))
         ORDER BY d.id LIMIT 1""", (int(time.time()), bool((config.get("recipient") or "").strip()))).fetchone()

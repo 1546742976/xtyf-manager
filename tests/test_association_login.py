@@ -36,6 +36,7 @@ class AssociationIntegrationTest(unittest.TestCase):
             app_module.association.server.new_user(
                 db, self.name, self.local_password, 'member', email=self.email, nickname='星火冒险家'
             )
+            self.file = db.execute('SELECT id FROM guild_files WHERE username=?', (self.name,)).fetchone()[0]
 
     def _login_admin(self):
         admin = app_module.app.test_client()
@@ -404,7 +405,7 @@ class AssociationIntegrationTest(unittest.TestCase):
 
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',30)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.file, quest, quest))
         first = dict(id=rid, price=6, request=uuid4().hex)
         self.assertEqual(self.client.post(f'{tavern}/redeem', json=first).status_code, 200)
         self.assertEqual(reward()['photo_revision'], version)
@@ -480,7 +481,7 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertTrue(self.client.post('/login', json={'username': self.name, 'password': self.local_password}).json['ok'])
         with closing(sqlite3.connect(db_path)) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',20)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.file, quest, quest))
         image = _tiny_png_b64()
         for title, price in [('徽章', 6), ('贴纸', 9)]:
             self.assertEqual(admin.post(f'{hub}/rewards', json=dict(title=title+self.name, price=price, stock=1, image=image)).status_code, 200)
@@ -558,10 +559,12 @@ class AssociationIntegrationTest(unittest.TestCase):
     def test_legacy_payout_migration_prefers_approval_and_preserves_legacy_fallback(self):
         from modules.association import server
         with tempfile.TemporaryDirectory() as directory:
-            path = server.initialize(Path(directory))
+            path = Path(directory) / 'guild.sqlite3'
             with closing(sqlite3.connect(path)) as db, db:
-                db.execute('ALTER TABLE progress DROP COLUMN awarded_coins')
+                server._create_schema(db)
                 quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('历史','验收','控',15)").lastrowid
+                db.executemany("INSERT INTO users(name,salt,hash) VALUES(?,'','')",
+                               [(name,) for name in ('zero', 'earned', 'legacy', 'open')])
                 for name in ('zero', 'earned', 'legacy'):
                     db.execute("INSERT INTO progress VALUES(?,?,'done',1)", (name, quest))
                 db.execute("INSERT INTO progress VALUES('open',?,'submitted',1)", (quest,))
@@ -573,7 +576,8 @@ class AssociationIntegrationTest(unittest.TestCase):
                 db.execute('UPDATE quests SET coins=2')
             server.initialize(Path(directory))
             with closing(sqlite3.connect(path)) as db:
-                self.assertEqual(dict(db.execute('SELECT name,awarded_coins FROM progress')),
+                self.assertEqual(dict(db.execute('''SELECT f.username,p.awarded_coins FROM progress p
+                                                   JOIN guild_files f ON f.id=p.file_id''')),
                                  {'zero':0, 'earned':80, 'legacy':15, 'open':None})
 
     def test_existing_redemptions_migrate_as_approved(self):
@@ -589,10 +593,10 @@ class AssociationIntegrationTest(unittest.TestCase):
         admin = self._login_admin()
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('旧委托','测试','视',20)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.file, quest, quest))
             reward = db.execute("INSERT INTO rewards(title,price,mime,photo) VALUES('徽章',6,'image/png',X'00')").lastrowid
-            db.execute("INSERT INTO redemptions(member,reward,cost,created,request,mail) VALUES(?,?,6,0,'test','sent')",
-                       (self.name, reward))
+            db.execute("INSERT INTO redemptions(file_id,reward,cost,created,request,mail) VALUES(?,?,6,0,'test','sent')",
+                       (self.file, reward))
         for identifier in (self.name, self.email.upper()):
             response = admin.post('/api/member', json=dict(name=identifier, role='reserve'))
             self.assertEqual(response.status_code, 409)
@@ -914,6 +918,8 @@ class AssociationIntegrationTest(unittest.TestCase):
         ))
         self.assertEqual(created.status_code, 200)
         gen_pwd = created.get_json()['generated_password']
+        file_id = next(row['file_id'] for row in admin.get('/api/guild-hub/overview').json['users']
+                       if row['name'] == ext_name)
 
         # Publish quest & take it as external user so we verify cascade rename & hard delete
         qid = admin.post('/api/guild-hub/quests', json=dict(
@@ -938,7 +944,7 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(self._update_external(admin, ext_name, 'email', email=new_email).status_code, 200)
         self.assertEqual(self._update_external(admin, ext_name, 'role', role='reader').status_code, 200)
 
-        # Cascade rename username
+        # Renaming does not move the claim to the next holder of the login.
         renamed = 'renamed_' + uuid4().hex[:8]
         self.assertEqual(self._update_external(admin, ext_name, 'rename', new_name=renamed).status_code, 200)
         self.assertEqual(ext.post('/login', json=dict(username=renamed, password=new_pwd, portal='association')).status_code, 200)
@@ -946,6 +952,12 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(profile['name'], renamed)
         self.assertEqual(profile['role'], 'reader')
         self.assertEqual(len(profile['tasks']), 1)
+        self.assertEqual(admin.post('/api/guild-hub/users', json=dict(
+            username=ext_name, password='new-holder-password', role='member'
+        )).status_code, 200)
+        reused = app_module.app.test_client()
+        self.assertEqual(reused.post('/login', json=dict(username=ext_name, password='new-holder-password')).status_code, 200)
+        self.assertEqual(reused.get('/association/api/profile').json['tasks'], [])
 
         # Hard delete requires exact confirm_name and removes all rows
         self.assertEqual(self._update_external(admin, renamed, 'delete', confirm_name='wrong').status_code, 400)
@@ -953,7 +965,7 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(ext.get('/association/api/me').status_code, 401)
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db:
             self.assertIsNone(db.execute('SELECT 1 FROM users WHERE name=?', (renamed,)).fetchone())
-            self.assertIsNone(db.execute('SELECT 1 FROM progress WHERE name=?', (renamed,)).fetchone())
+            self.assertIsNone(db.execute('SELECT 1 FROM progress WHERE file_id=?', (file_id,)).fetchone())
             self.assertIsNone(db.execute('SELECT 1 FROM profiles WHERE name=?', (renamed,)).fetchone())
 
     def test_login_portal_exclusivity_and_unified_tavern_ui(self):
