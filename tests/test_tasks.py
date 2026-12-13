@@ -66,6 +66,13 @@ class SecurityAwareTestClient(FlaskClient):
 app_module.app.test_client_class = SecurityAwareTestClient
 
 
+def set_permissions(admin, member_id, permissions):
+    members = admin.get('/api/admin/permissions').get_json()['members']
+    member = next(m for m in members if m['id'] == member_id)
+    return admin.post(f'/api/admin/permissions/{member_id}',
+                      json=dict(permissions=permissions, permission_revision=member['permission_revision']))
+
+
 class TestManagementAPI(unittest.TestCase):
     def setUp(self):
         self.client = app_module.app.test_client()

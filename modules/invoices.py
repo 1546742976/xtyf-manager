@@ -30,6 +30,7 @@ import csv
 import io
 import shutil
 import hashlib
+import hmac
 import uuid
 import time
 import threading
@@ -39,7 +40,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from functools import wraps
-from flask import (Blueprint, Response, g, has_request_context, jsonify, redirect, request, render_template,
+from flask import (Blueprint, Response, current_app, g, has_request_context, jsonify, redirect, request, render_template,
                    send_file)
 from urllib.parse import quote
 
@@ -1135,9 +1136,25 @@ def personal_invoice_catalog(user, *, internal_review=False):
         records = _read_invoice_snapshot(user, include_personal_key=True, internal_review=internal_review)
         if records is None or g.invoice_snapshot_state != 'current' or not g.invoice_snapshot_generation:
             raise RuntimeError('发票目录尚未更新完成')
+        # A legacy invoice needs a persistent identity before a draft can refer
+        # to it. This writes metadata under the invoice lock without allocating
+        # anything to a reimbursement.
+        legacy = [item for item in records if item['submitter_id'] and not item['personal_invoice_key']]
+        if legacy:
+            keys = ensure_personal_invoice_keys([item['id'] for item in legacy])
+            if keys is None:
+                raise RuntimeError('发票目录已变化，请重新加载')
+            for item, key in zip(legacy, keys):
+                item['personal_invoice_key'] = key
         yield g.invoice_snapshot_generation, records
     finally:
         _invoice_lock.release()
+
+
+def invoice_selection_id(invoice):
+    """Opaque applicant-side reference. Never store an invoice's filename in a draft."""
+    message = f"invoice-selection\0{invoice['submitter_id']}\0{invoice['personal_invoice_key']}".encode()
+    return hmac.digest(current_app.secret_key.encode(), message, 'sha256').hex()
 
 
 def ensure_personal_invoice_keys(invoice_ids):
@@ -1998,6 +2015,9 @@ def _commit_upload(tmp_path, new_path, meta, rel_path, amount, vendor):
     publishes an ownerless PDF. Cache persistence is not part of the commit.
     """
     previous = load_meta()
+    # Give the invoice an identity that follows normal moves. Only an
+    # explicit application save can create a funds_personal_invoices row.
+    meta[rel_path]['personal_invoice_key'] = uuid.uuid4().hex
     try:
         save_meta(meta)
     except (OSError, RuntimeError) as exc:
@@ -2106,7 +2126,7 @@ def api_upload_confirm():
         return jsonify(success=False, code='UPLOAD_COMMIT_FAILED', error=str(exc)), 503
 
     return jsonify({'success': True, 'rel_path': rel_path, 'message': f'已入库: {os.path.basename(new_path)}',
-                    'submitter_id': submitter_id,
+                    'submitter_id': submitter_id, 'selection_id': invoice_selection_id(meta[rel_path]),
                     **money_fields(to_cents(amount))})
 
 
@@ -2229,6 +2249,7 @@ def api_upload_confirm_batch():
             if invoice_number:
                 dedupe_index.setdefault(invoice_number, []).append(rel_path)
             results.append({'file': original_name, 'status': 'ok', 'path': rel_path, 'submitter_id': submitter_id,
+                            'selection_id': invoice_selection_id(meta[rel_path]),
                             **money_fields(to_cents(amount))})
         except Exception as e:
             results.append({'file': original_name, 'status': 'error', 'reason': str(e)})

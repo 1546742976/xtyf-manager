@@ -28,6 +28,7 @@ ASSET_REFERENCE = re.compile(r"""(?P<quote>["'])(?P<url>assets/(?P<name>[A-Za-z0
 def connect():
     db = sqlite3.connect(current_app.config["ASSOCIATION_DB"], timeout=15)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
     return db
 
 
@@ -35,9 +36,7 @@ def install(app):
     folder = Path(os.environ.get("ASSOCIATION_DATA_DIR", Path(DB_PATH).resolve().parent / "data" / "association"))
     path = server.initialize(folder)
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS manager_identities(member_id INTEGER PRIMARY KEY, owner TEXT UNIQUE NOT NULL)")
         db.executescript(web_push.SCHEMA)
-        db.executescript(promotion_storage.SCHEMA)
     app.config["ASSOCIATION_DB"] = str(path)
     web_push.load_config(app)
     app.register_blueprint(bp)
@@ -171,7 +170,7 @@ def principal(db):
         if row:
             return row[0], role
         owner = f"Manager#{manager['id']}"
-        while db.execute("SELECT 1 FROM users WHERE name=? UNION ALL SELECT 1 FROM manager_identities WHERE owner=?", (owner, owner)).fetchone():
+        while db.execute("SELECT 1 FROM guild_files WHERE username=?", (owner,)).fetchone():
             owner += "-" + secrets.token_hex(3)
         db.execute("INSERT INTO manager_identities VALUES(?,?)", (manager["id"], owner))
         db.execute(
@@ -403,6 +402,8 @@ def api(operation):
                     actor_display=manager["name"] if manager else None,
                     review_rewards=True,
                 )
+            if operation == "rewards" and body is None and manager:
+                result["request_scope"] = f"member/{manager['id']}"
             if operation == "profile" and isinstance(result, dict):
                 result["account_type"] = "internal" if manager else "external"
                 result["dev_auth_bypass"] = dev_bypass

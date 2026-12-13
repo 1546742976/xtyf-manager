@@ -43,6 +43,18 @@ def require_guild_manager():
         return error_response(403, "需要内部协会管理权限")
 
 
+def _begin_management_write(db):
+    # Account permissions can change while this request waits for the guild
+    # writer or for interrupted promotions to finish. Audit the current actor.
+    promotion_storage.begin_write(db)
+    actor = current_user()
+    if not actor:
+        raise server.Problem(401, "登录状态已变化，请重新登录")
+    if not has_permission("guild.manage", actor):
+        raise server.Problem(403, "需要内部协会管理权限")
+    return actor
+
+
 def _quest_snapshot(row):
     data = {
         "name": row["name"],
@@ -70,17 +82,6 @@ def _validate_quest_payload(body, *, partial_require_capacity=True):
     if type(capacity) is not int or not 1 <= capacity <= 9007199254740991:
         raise server.Problem(400, "领取人数上限必须是正整数")
     return name, detail, mark, coins, capacity
-
-
-def _require_external_user(db, username):
-    row = db.execute(
-        """SELECT * FROM users WHERE name=?
-           AND name NOT IN (SELECT owner FROM manager_identities) AND name NOT IN (SELECT owner FROM guild_promotions)""",
-        (username,),
-    ).fetchone()
-    if not row:
-        raise server.Problem(404, "外部账号不存在")
-    return row
 
 
 def _check_email_available_everywhere(db, email, *, exclude_user=None):
@@ -143,32 +144,34 @@ def audit_logs():
 DELIVERY_QUERY = """
 SELECT s.id AS submission, p.quest AS quest_id, q.name AS quest_name,
        q.mark AS quest_mark, COALESCE(p.awarded_coins,q.coins) AS coins, q.status AS quest_status,
-       p.name AS user_name, COALESCE(NULLIF(pr.nickname,''), p.name) AS display_name,
+       f.username AS user_name, COALESCE(NULLIF(pr.nickname,''), f.username) AS display_name,
        COALESCE(u.email,'') AS user_email, u.real_name, u.student_id,
        p.status AS progress_status, p.updated,
        s.note, s.submitted_at, s.review_status, s.review_note,
-       s.reviewed_by_name, s.reviewed_at
+       s.reviewed_by_name, s.reviewed_at, f.id AS file_id,
+       s.id || '/' || s.revision || '/' || q.revision || '/' || coalesce(u.revision,0) AS revision
 FROM submissions s
-JOIN progress p ON p.quest = s.quest AND p.name = s.name
+JOIN progress p ON p.quest=s.quest AND p.file_id=s.file_id
 JOIN quests q ON q.id = s.quest
-LEFT JOIN profiles pr ON pr.name = s.name
-LEFT JOIN users u ON u.name = s.name"""
+JOIN guild_files f ON f.id=s.file_id
+LEFT JOIN profiles pr ON pr.name=f.username
+LEFT JOIN users u ON u.name=f.username"""
 
 
 @bp.get("/api/guild-hub/overview")
 def overview():
     user = current_user()
     is_admin = user["role"] == "admin"
-    with closing(_connect()) as db:
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN")
         quests_rows = db.execute("SELECT * FROM quests ORDER BY id DESC").fetchall()
         claim_rows = db.execute(
-            """SELECT p.quest, p.name, COALESCE(NULLIF(pr.nickname,''), p.name) AS display_name,
+            f"""SELECT p.quest, p.file_id, f.username AS name, COALESCE(NULLIF(pr.nickname,''), f.username) AS display_name,
                       p.status, p.updated, s.id AS submission, s.note,
                       s.review_status,
-                      COALESCE(s.review_note,'') AS review_note
-               FROM progress p
-               LEFT JOIN profiles pr ON pr.name = p.name
-               LEFT JOIN submissions s ON s.quest = p.quest AND s.name = p.name
+                      COALESCE(s.review_note,'') AS review_note, {promotion_storage.CLAIM_STATE}
+               {promotion_storage.CLAIM_FROM}
+               LEFT JOIN profiles pr ON pr.name=f.username
                ORDER BY p.updated DESC"""
         ).fetchall()
         claims_by_quest = {}
@@ -235,19 +238,20 @@ def overview():
         }
 
         user_rows = db.execute(
-            """SELECT f.id AS file_id, u.name, u.role, COALESCE(u.email,'') AS email, u.real_name, u.student_id,
+            """SELECT f.id AS file_id, u.name, u.role, u.revision, COALESCE(u.email,'') AS email, u.real_name, u.student_id,
                       u.is_banned, u.banned_reason, u.banned_at, u.created_at, u.updated_at,
                       COALESCE(pr.nickname,'') AS nickname, COALESCE(pr.bio,'') AS bio,
-                      (SELECT COUNT(*) FROM progress p WHERE p.name=u.name) AS claimed_count,
-                      (SELECT COUNT(*) FROM progress p WHERE p.name=u.name AND p.status='done') AS done_count,
-                      (SELECT COUNT(*) FROM redemptions d WHERE d.member=u.name) AS redemption_count
+                      (SELECT COUNT(*) FROM progress p WHERE p.file_id=f.id) AS claimed_count,
+                      (SELECT COUNT(*) FROM progress p WHERE p.file_id=f.id AND p.status='done') AS done_count,
+                      (SELECT COUNT(*) FROM redemptions d WHERE d.file_id=f.id) AS redemption_count
                FROM users u JOIN guild_files f ON f.username=u.name
                LEFT JOIN profiles pr ON pr.name = u.name
                WHERE u.name NOT IN (SELECT owner FROM guild_promotions) AND u.name NOT IN (SELECT owner FROM manager_identities)
                ORDER BY u.is_banned ASC, u.created_at DESC, u.name ASC"""
         ).fetchall()
         payload["users"] = [
-            dict(r, is_banned=bool(r["is_banned"]), balance=rewards.balance(db, r["name"]))
+            dict(r, revision=server.user_revision(r["file_id"], r["revision"]),
+                 is_banned=bool(r["is_banned"]), balance=rewards.balance(db, r["file_id"]))
             for r in user_rows
         ]
         payload["rewards"] = [
@@ -258,8 +262,8 @@ def overview():
         payload["redemptions"] = [
             dict(r)
             for r in db.execute(
-                """SELECT d.id, d.member, r.title, d.cost, d.created, d.mail
-                   FROM redemptions d JOIN rewards r ON r.id=d.reward
+                """SELECT d.id, f.username AS member, r.title, d.cost, d.created, d.mail
+                   FROM redemptions d JOIN rewards r ON r.id=d.reward JOIN guild_files f ON f.id=d.file_id
                    ORDER BY d.id DESC LIMIT 100"""
             )
         ]
@@ -293,12 +297,11 @@ def overview():
 
 @bp.post("/api/guild-hub/quests")
 def create_quest():
-    actor = current_user()
     body = _json_body()
     name, detail, mark, coins, capacity = _validate_quest_payload(body, partial_require_capacity=False)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         qid = db.execute(
             """INSERT INTO quests(name,detail,mark,coins,capacity,status,created_by_id,created_by_name,created_at,updated_by_id,updated_by_name,updated_at)
                VALUES(?,?,?,?,?,'active',?,?,?,?,?,?)""",
@@ -313,15 +316,15 @@ def create_quest():
 
 @bp.post("/api/guild-hub/quests/<int:qid>/edit")
 def edit_quest(qid):
-    actor = current_user()
     body = _json_body()
     name, detail, mark, coins, capacity = _validate_quest_payload(body)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         row = db.execute("SELECT * FROM quests WHERE id=?", (qid,)).fetchone()
         if not row:
             raise server.Problem(404, "委托不存在")
+        server.check_quest_revision(row, body)
         claimed = db.execute("SELECT COUNT(*) FROM progress WHERE quest=?", (qid,)).fetchone()[0]
         if capacity < claimed:
             raise server.Problem(409, f"人数上限不能低于已领取人数（当前 {claimed} 人）")
@@ -342,7 +345,6 @@ def edit_quest(qid):
 
 @bp.post("/api/guild-hub/quests/<int:qid>/withdraw")
 def withdraw_quest(qid):
-    actor = current_user()
     body = _json_body()
     raw_reason = body.get("reason", "")
     if not isinstance(raw_reason, str) or len(raw_reason.strip()) > 300:
@@ -350,10 +352,11 @@ def withdraw_quest(qid):
     reason = raw_reason.strip()
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         row = db.execute("SELECT * FROM quests WHERE id=?", (qid,)).fetchone()
         if not row:
             raise server.Problem(404, "委托不存在")
+        server.check_quest_revision(row, body)
         if row["status"] == "withdrawn":
             raise server.Problem(409, "该委托已处于撤回状态")
         before_obj = _quest_snapshot(row)
@@ -373,13 +376,14 @@ def withdraw_quest(qid):
 
 @bp.post("/api/guild-hub/quests/<int:qid>/restore")
 def restore_quest(qid):
-    actor = current_user()
+    body = _json_body()
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         row = db.execute("SELECT * FROM quests WHERE id=?", (qid,)).fetchone()
         if not row:
             raise server.Problem(404, "委托不存在")
+        server.check_quest_revision(row, body)
         if row["status"] == "active":
             raise server.Problem(409, "该委托当前处于发布中")
         before_obj = _quest_snapshot(row)
@@ -430,12 +434,14 @@ def submission_image(sid):
     return jsonify(ok=True, image=data_url, delivery=dict(delivery))
 
 
-def _resolve_submitter_email(db, username):
-    mgr_link = db.execute("""SELECT member_id FROM guild_promotions WHERE owner=?
-                            UNION ALL SELECT member_id FROM manager_identities WHERE owner=?""",
-                          (username, username)).fetchone()
+def _resolve_submitter_email(db, file_id):
+    mgr_link = db.execute("""SELECT member_id FROM guild_promotions WHERE file_id=?
+                            UNION ALL SELECT i.member_id FROM manager_identities i
+                            JOIN guild_files f ON f.username=i.owner WHERE f.id=?""",
+                          (file_id, file_id)).fetchone()
     if not mgr_link:
-        ext = db.execute("SELECT email FROM users WHERE name=?", (username,)).fetchone()
+        ext = db.execute("SELECT u.email FROM guild_files f JOIN users u ON u.name=f.username WHERE f.id=?",
+                         (file_id,)).fetchone()
         return ext["email"].strip() if ext and ext["email"] else ""
     row = get_db().execute(
         "SELECT address FROM member_email WHERE member_id=? AND verified=1",
@@ -444,9 +450,20 @@ def _resolve_submitter_email(db, username):
     return row["address"].strip() if row and row["address"] else ""
 
 
+def _pending_delivery(db, sid, body):
+    # Read the exact same version that the list and the image dialog display.
+    row = db.execute(DELIVERY_QUERY + " WHERE s.id=?", (sid,)).fetchone()
+    if not row:
+        raise server.Problem(404, "交付记录不存在")
+    if row["progress_status"] != "submitted" or row["review_status"] != "pending":
+        raise server.Problem(409, "该交付当前不在待审核状态，请刷新后重新核对")
+    if row["revision"] != body.get("revision"):
+        raise server.Problem(409, "交付材料或委托已变化，请刷新后重新核对材料及赏金")
+    return row
+
+
 @bp.post("/api/guild-hub/deliveries/<int:sid>/approve")
 def approve_delivery(sid):
-    actor = current_user()
     body = request.get_json(silent=True) or {}
     if not isinstance(body, dict):
         raise server.Problem(400, "请求必须是 JSON 对象")
@@ -456,24 +473,10 @@ def approve_delivery(sid):
     review_note = raw_note.strip()
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        row = db.execute(
-            """SELECT s.id, s.name, s.quest, p.status AS progress_status,
-                      q.name AS quest_name, q.coins,
-                      COALESCE(NULLIF(pr.nickname,''), s.name) AS display_name
-               FROM submissions s
-               JOIN progress p ON p.quest = s.quest AND p.name = s.name
-               JOIN quests q ON q.id = s.quest
-               LEFT JOIN profiles pr ON pr.name = s.name
-               WHERE s.id=?""",
-            (sid,),
-        ).fetchone()
-        if not row:
-            raise server.Problem(404, "交付记录不存在")
-        if row["progress_status"] != "submitted":
-            raise server.Problem(409, "该交付当前不在待审核状态")
-        db.execute("UPDATE progress SET status='done', updated=?, awarded_coins=? WHERE name=? AND quest=?",
-                   (now, row["coins"], row["name"], row["quest"]))
+        actor = _begin_management_write(db)
+        row = _pending_delivery(db, sid, body)
+        db.execute("UPDATE progress SET status='done', updated=?, awarded_coins=? WHERE file_id=? AND quest=?",
+                   (now, row["coins"], row["file_id"], row["quest_id"]))
         db.execute(
             """UPDATE submissions SET review_status='approved', review_note=?,
                reviewed_by_id=?, reviewed_by_name=?, reviewed_at=? WHERE id=?""",
@@ -481,77 +484,63 @@ def approve_delivery(sid):
         )
         server.record_quest_history(
             db,
-            row["quest"],
+            row["quest_id"],
             "approve",
             actor["id"],
             actor["name"],
             f"审核通过「{row['display_name']}」的交付，发放 {row['coins']} 铜币",
-            {"status": "submitted", "submitter": row["name"]},
+            {"status": "submitted", "submitter": row["user_name"], "file_id": row["file_id"]},
             {"status": "done", "coins": row["coins"], "review_note": review_note},
         )
         server.record_audit(
             db,
             "deliveries",
             "approve",
-            f"#{row['quest']} {row['quest_name']} · {row['name']}",
+            f"#{row['quest_id']} {row['quest_name']} · {row['user_name']}",
             actor["id"],
             actor["name"],
-            {"coins": row["coins"], "note": review_note},
+            {"coins": row["coins"], "note": review_note, "file_id": row["file_id"]},
         )
-        web_push.enqueue(db, "review", owner=row["name"])
+        web_push.enqueue(db, "review", owner=row["user_name"])
     return jsonify(ok=True, status="done", coins=row["coins"])
 
 
 @bp.post("/api/guild-hub/deliveries/<int:sid>/reject")
 def reject_delivery(sid):
-    actor = current_user()
     body = _json_body()
     reason = server.field(body, "reason", 300)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        row = db.execute(
-            """SELECT s.id, s.name, s.quest, p.status AS progress_status,
-                      q.name AS quest_name, q.coins,
-                      COALESCE(NULLIF(pr.nickname,''), s.name) AS display_name
-               FROM submissions s
-               JOIN progress p ON p.quest = s.quest AND p.name = s.name
-               JOIN quests q ON q.id = s.quest
-               LEFT JOIN profiles pr ON pr.name = s.name
-               WHERE s.id=?""",
-            (sid,),
-        ).fetchone()
-        if not row:
-            raise server.Problem(404, "交付记录不存在")
-        if row["progress_status"] != "submitted":
-            raise server.Problem(409, "该交付当前不在待审核状态")
-        db.execute("UPDATE progress SET status='taken', updated=? WHERE name=? AND quest=?", (now, row["name"], row["quest"]))
+        actor = _begin_management_write(db)
+        row = _pending_delivery(db, sid, body)
+        db.execute("UPDATE progress SET status='taken', updated=? WHERE file_id=? AND quest=?",
+                   (now, row["file_id"], row["quest_id"]))
         db.execute(
             """UPDATE submissions SET review_status='rejected', review_note=?,
                reviewed_by_id=?, reviewed_by_name=?, reviewed_at=? WHERE id=?""",
             (reason, actor["id"], actor["name"], now, sid),
         )
-        recipient_email = _resolve_submitter_email(db, row["name"])
+        recipient_email = _resolve_submitter_email(db, row["file_id"])
         server.record_quest_history(
             db,
-            row["quest"],
+            row["quest_id"],
             "reject",
             actor["id"],
             actor["name"],
             f"打回「{row['display_name']}」的交付，退回待完成（原因：{reason}）",
-            {"status": "submitted", "submitter": row["name"]},
+            {"status": "submitted", "submitter": row["user_name"], "file_id": row["file_id"]},
             {"status": "taken", "reason": reason},
         )
         server.record_audit(
             db,
             "deliveries",
             "reject",
-            f"#{row['quest']} {row['quest_name']} · {row['name']}",
+            f"#{row['quest_id']} {row['quest_name']} · {row['user_name']}",
             actor["id"],
             actor["name"],
-            {"reason": reason, "email": recipient_email},
+            {"reason": reason, "email": recipient_email, "file_id": row["file_id"]},
         )
-        web_push.enqueue(db, "review", owner=row["name"])
+        web_push.enqueue(db, "review", owner=row["user_name"])
 
     mgr_mail = current_app.config.get("MAIL_SETTINGS")
     dev_bypass = bool(current_app.config.get("DEV_AUTH_BYPASS"))
@@ -582,28 +571,22 @@ def reject_delivery(sid):
     return jsonify(ok=True, status="taken", mail_sent=mail_sent, mail_to=recipient_email, mail_note=mail_note)
 
 
-def _external_file(db, file_id):
-    if file_id > 2**63 - 1:
-        raise server.Problem(404, "外部账号不存在")
-    row = db.execute("SELECT id,username AS name FROM guild_files WHERE id=?", (file_id,)).fetchone()
-    if not row:
-        raise server.Problem(404, "外部账号不存在")
-    _require_external_user(db, row["name"])
-    return row
-
-
 @bp.get("/api/guild-hub/claims")
 @bp.get("/api/guild-hub/users/<int:file_id>/claims")
 def member_claims(file_id=None):
     with closing(_connect()) as db, db:
         db.execute("BEGIN")
         if file_id is not None:
-            user = _external_file(db, file_id)
+            user = server.external_user(db, file_id)
         else:
             # Internal and promoted participants are absent from the external user list.
-            user = db.execute("""SELECT p.name, f.id FROM progress p
-                                 LEFT JOIN guild_files f ON f.username=p.name
-                                 WHERE p.name=? LIMIT 1""", (request.args.get("owner"),)).fetchone()
+            owner_id = request.args.get("file_id", type=int)
+            if owner_id is not None and not 0 < owner_id < 2**63:
+                raise server.Problem(404, "接取记录已变化，请刷新名单")
+            user = db.execute("""SELECT f.username AS name,f.id FROM guild_files f
+                                 WHERE (f.id=? OR (? IS NULL AND f.username=?))
+                                   AND EXISTS(SELECT 1 FROM progress p WHERE p.file_id=f.id)""",
+                              (owner_id, owner_id, request.args.get("owner"))).fetchone()
             if not user:
                 raise server.Problem(404, "接取记录已变化，请刷新名单")
         tasks, closed = promotion_storage.claim_history(db, user)
@@ -615,14 +598,13 @@ def member_claims(file_id=None):
 
 @bp.post("/api/guild-hub/users/<int:file_id>/claims/<int:quest>/cancel")
 def cancel_external_claim(file_id, quest):
-    actor = current_user()
     body = _json_body()
     if quest > 2**63 - 1:
         raise server.Problem(404, "委托不存在")
     reason = server.field(body, "reason", 300)
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        user = _external_file(db, file_id)
+        actor = _begin_management_write(db)
+        user = server.external_user(db, file_id)
         if user["name"] != body.get("name"):
             raise server.Problem(409, "账号已更名，请刷新后重新选择")
         promotion_storage.close_claim(db, user, quest, actor, reason, body.get("state"))
@@ -631,7 +613,6 @@ def cancel_external_claim(file_id, quest):
 
 @bp.post("/api/guild-hub/users")
 def create_external_user():
-    actor = current_user()
     body = _json_body()
     username = server.validate_username(body.get("username") if body.get("username") is not None else body.get("name"))
     role = body.get("role", "member")
@@ -658,7 +639,7 @@ def create_external_user():
     real_name = registration.validate_real_name(body.get("real_name", ""), server.Problem)
     student_id = registration.validate_student_id(body.get("student_id", ""), server.Problem)
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         if manager_bridge.manager_identifier(username):
             raise server.Problem(409, "该用户名已被内部成员占用")
         if db.execute("SELECT 1 FROM manager_identities WHERE owner=?", (username,)).fetchone():
@@ -676,9 +657,8 @@ def create_external_user():
     return jsonify(**result)
 
 
-@bp.post("/api/guild-hub/users/<username>/ban")
-def ban_external_user(username):
-    actor = current_user()
+@bp.post("/api/guild-hub/users/<int:file_id>/ban")
+def ban_external_user(file_id):
     body = _json_body()
     banned = body.get("banned")
     if type(banned) is not bool:
@@ -689,8 +669,8 @@ def ban_external_user(username):
     reason = raw_reason.strip() if banned else ""
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        _require_external_user(db, username)
+        actor = _begin_management_write(db)
+        username = server.checked_external_user(db, file_id, body)["name"]
         db.execute(
             """UPDATE users SET is_banned=?, banned_reason=?, banned_at=?, updated_at=?
                WHERE name=?""",
@@ -704,9 +684,8 @@ def ban_external_user(username):
     return jsonify(ok=True, banned=banned)
 
 
-@bp.post("/api/guild-hub/users/<username>/reset-password")
-def reset_external_password(username):
-    actor = current_user()
+@bp.post("/api/guild-hub/users/<int:file_id>/reset-password")
+def reset_external_password(file_id):
     body = _json_body()
     raw_password = body.get("password")
     generated_password = None
@@ -719,8 +698,8 @@ def reset_external_password(username):
     salt = secrets.token_hex(16)
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        _require_external_user(db, username)
+        actor = _begin_management_write(db)
+        username = server.checked_external_user(db, file_id, body)["name"]
         db.execute(
             "UPDATE users SET salt=?, hash=?, updated_at=? WHERE name=?",
             (salt, server.password_hash(password, salt), now, username),
@@ -734,9 +713,8 @@ def reset_external_password(username):
     return jsonify(**result)
 
 
-@bp.post("/api/guild-hub/users/<username>/email")
-def update_external_email(username):
-    actor = current_user()
+@bp.post("/api/guild-hub/users/<int:file_id>/email")
+def update_external_email(file_id):
     body = _json_body()
     raw_email = body.get("email", "")
     if not isinstance(raw_email, str):
@@ -744,8 +722,9 @@ def update_external_email(username):
     email = registration.normalize_email(raw_email, server.Problem) if raw_email.strip() else None
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        row = _require_external_user(db, username)
+        actor = _begin_management_write(db)
+        row = server.checked_external_user(db, file_id, body)
+        username = row["name"]
         old_email = row["email"] or ""
         if email:
             _check_email_available_everywhere(db, email, exclude_user=username)
@@ -762,19 +741,18 @@ def update_external_email(username):
     return jsonify(ok=True, email=email or "")
 
 
-@bp.post("/api/guild-hub/users/<username>/rename")
-def rename_external_user(username):
-    actor = current_user()
+@bp.post("/api/guild-hub/users/<int:file_id>/rename")
+def rename_external_user(file_id):
     body = _json_body()
     new_name = server.validate_username(body.get("new_name"))
-    if new_name == username:
-        raise server.Problem(400, "新用户名与当前用户名相同")
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
+        username = server.checked_external_user(db, file_id, body)["name"]
+        if new_name == username:
+            raise server.Problem(400, "新用户名与当前用户名相同")
         if manager_bridge.manager_identifier(new_name):
             raise server.Problem(409, "该用户名已被内部成员占用")
-        _require_external_user(db, username)
         if db.execute(
             "SELECT 1 FROM users WHERE name=? UNION ALL SELECT 1 FROM manager_identities WHERE owner=?",
             (new_name, new_name),
@@ -782,31 +760,28 @@ def rename_external_user(username):
             raise server.Problem(409, "目标用户名已存在")
         db.execute("UPDATE users SET name=?, updated_at=? WHERE name=?", (new_name, now, username))
         db.execute("UPDATE profiles SET name=? WHERE name=?", (new_name, username))
-        db.execute("UPDATE progress SET name=? WHERE name=?", (new_name, username))
-        db.execute("UPDATE submissions SET name=? WHERE name=?", (new_name, username))
-        db.execute("UPDATE redemptions SET member=? WHERE member=?", (new_name, username))
         db.execute("UPDATE registration_codes SET username=? WHERE username=?", (new_name, username))
         db.execute("UPDATE password_reset_codes SET username=? WHERE username=?", (new_name, username))
         db.execute("UPDATE email_change_codes SET username=? WHERE username=?", (new_name, username))
         db.execute("DELETE FROM sessions WHERE name=?", (username,))
         server.record_audit(
             db, "users", "rename", f"{username} -> {new_name}", actor["id"], actor["name"],
-            {"old_name": username, "new_name": new_name},
+            {"old_name": username, "new_name": new_name, "file_id": file_id},
         )
     return jsonify(ok=True, new_name=new_name)
 
 
-@bp.post("/api/guild-hub/users/<username>/role")
-def update_external_role(username):
-    actor = current_user()
+@bp.post("/api/guild-hub/users/<int:file_id>/role")
+def update_external_role(file_id):
     body = _json_body()
     new_role = body.get("role")
     if new_role not in server.ROLES:
         raise server.Problem(400, "无效权限")
     now = int(time.time())
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        row = _require_external_user(db, username)
+        actor = _begin_management_write(db)
+        row = server.checked_external_user(db, file_id, body)
+        username = row["name"]
         db.execute("UPDATE users SET role=?, updated_at=? WHERE name=?", (new_role, now, username))
         server.record_audit(
             db, "users", "role", username, actor["id"], actor["name"], {"old": row["role"], "new": new_role}
@@ -814,23 +789,23 @@ def update_external_role(username):
     return jsonify(ok=True, role=new_role)
 
 
-@bp.post("/api/guild-hub/users/<username>/delete")
-def delete_external_user(username):
-    actor = current_user()
+@bp.post("/api/guild-hub/users/<int:file_id>/delete")
+def delete_external_user(file_id):
     body = _json_body()
-    if body.get("confirm_name") != username:
-        raise server.Problem(400, "请输入完整的目标用户名以确认彻底删除")
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        row = _require_external_user(db, username)
+        actor = _begin_management_write(db)
+        row = server.checked_external_user(db, file_id, body)
+        username = row["name"]
+        if body.get("confirm_name") != username:
+            raise server.Problem(400, "请输入完整的目标用户名以确认彻底删除")
         email = row["email"] or ""
         deleted_sessions = db.execute("DELETE FROM sessions WHERE name=?", (username,)).rowcount
-        deleted_submissions = db.execute("DELETE FROM submissions WHERE name=?", (username,)).rowcount
-        deleted_progress = db.execute("DELETE FROM progress WHERE name=?", (username,)).rowcount
+        deleted_submissions = db.execute("DELETE FROM submissions WHERE file_id=?", (file_id,)).rowcount
+        deleted_progress = db.execute("DELETE FROM progress WHERE file_id=?", (file_id,)).rowcount
         for pending in db.execute("""SELECT reward, COUNT(*) AS quantity FROM redemptions
-                                     WHERE member=? AND status='pending' GROUP BY reward""", (username,)).fetchall():
+                                     WHERE file_id=? AND status='pending' GROUP BY reward""", (file_id,)).fetchall():
             rewards.return_stock(db, pending["reward"], pending["quantity"], server.Problem)
-        deleted_redemptions = db.execute("DELETE FROM redemptions WHERE member=?", (username,)).rowcount
+        deleted_redemptions = db.execute("DELETE FROM redemptions WHERE file_id=?", (file_id,)).rowcount
         db.execute("DELETE FROM profiles WHERE name=?", (username,))
         db.execute("DELETE FROM registration_codes WHERE username=? OR email=?", (username, email))
         db.execute("DELETE FROM password_reset_codes WHERE username=? OR email=?", (username, email))
@@ -850,30 +825,27 @@ def delete_external_user(username):
 
 @bp.post("/api/guild-hub/rewards")
 def add_reward():
-    actor = current_user()
     body = _json_body()
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        rewards.dispatch(db, "/api/rewards/add", body, actor["name"], "admin", server.field, server.read_image, server.Problem)
+        actor = _begin_management_write(db)
+        rewards.dispatch(db, "/api/rewards/add", body, None, "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "add", body.get("title", ""), actor["id"], actor["name"], {"price": body.get("price"), "stock": body.get("stock", 1)})
     return jsonify(ok=True)
 
 
 @bp.post("/api/guild-hub/rewards/<int:rid>/stock")
 def update_reward_stock(rid):
-    actor = current_user()
     body = _json_body()
     payload = dict(body, id=rid)
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        rewards.dispatch(db, "/api/rewards/stock", payload, actor["name"], "admin", server.field, server.read_image, server.Problem)
+        actor = _begin_management_write(db)
+        rewards.dispatch(db, "/api/rewards/stock", payload, None, "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "stock", f"#{rid}", actor["id"], actor["name"], {"stock": body.get("stock")})
     return jsonify(ok=True)
 
 
 @bp.post("/api/guild-hub/rewards/<int:rid>/edit")
 def edit_reward(rid):
-    actor = current_user()
     body = _json_body()
     revision = body.get("revision")
     if type(revision) is not int or not 0 <= revision <= 2**53-1:
@@ -882,7 +854,7 @@ def edit_reward(rid):
     stock = rewards.validate_stock(body.get("stock"), server.Problem)
     image = server.read_image(body) if "image" in body else None
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         rewards.update_details(db, rid, revision, price, stock, image, server.Problem)
         server.record_audit(db, "rewards", "edit", f"#{rid}", actor["id"], actor["name"],
                             {"price": price, "stock": stock, "photo_changed": image is not None})
@@ -891,19 +863,17 @@ def edit_reward(rid):
 
 @bp.post("/api/guild-hub/rewards/<int:rid>/remove")
 def remove_reward(rid):
-    actor = current_user()
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        rewards.dispatch(db, "/api/rewards/remove", {"id": rid}, actor["name"], "admin", server.field, server.read_image, server.Problem)
+        actor = _begin_management_write(db)
+        rewards.dispatch(db, "/api/rewards/remove", {"id": rid}, None, "admin", server.field, server.read_image, server.Problem)
         server.record_audit(db, "rewards", "remove", f"#{rid}", actor["id"], actor["name"], {})
     return jsonify(ok=True)
 
 
 @bp.post("/api/guild-hub/rewards/<int:rid>/relist")
 def relist_reward(rid):
-    actor = current_user()
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         row = db.execute("SELECT active FROM rewards WHERE id=?", (str(rid),)).fetchone()
         if row is None:
             raise server.Problem(404, "奖赏不存在或已删除")
@@ -915,9 +885,8 @@ def relist_reward(rid):
 
 @bp.post("/api/guild-hub/rewards/<int:rid>/delete")
 def delete_reward(rid):
-    actor = current_user()
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         title = rewards.delete_unused(db, rid, server.Problem)
         server.record_audit(db, "rewards", "delete", f"#{rid}", actor["id"], actor["name"], {"title": title})
     return jsonify(ok=True)
@@ -940,24 +909,24 @@ def list_redemptions():
     search = request.args.get("q", "").strip().removeprefix("#")[:100]
     page = max(1, request.args.get("page", 1, type=int))
     limit = 25
-    filters = """FROM redemptions d JOIN rewards r ON r.id=d.reward
-                 LEFT JOIN profiles p ON p.name=d.member
+    filters = """FROM redemptions d JOIN rewards r ON r.id=d.reward JOIN guild_files f ON f.id=d.file_id
+                 LEFT JOIN profiles p ON p.name=f.username
                  WHERE (?='' OR d.status=?) AND (?='' OR CAST(d.id AS TEXT)=?
-                     OR instr(lower(d.member),lower(?)) OR instr(lower(p.nickname),lower(?)) OR instr(lower(r.title),lower(?)))"""
+                     OR instr(lower(f.username),lower(?)) OR instr(lower(p.nickname),lower(?)) OR instr(lower(r.title),lower(?)))"""
     params = (status, status, search, search, search, search, search)
     with closing(_connect()) as db:
         db.execute("BEGIN")
         total = db.execute("SELECT COUNT(*) " + filters, params).fetchone()[0]
         pages = max(1, (total + limit - 1) // limit)
         page = min(page, pages)
-        rows = db.execute("""SELECT d.id,d.member,d.reward,d.cost,d.status,d.revision,d.cancel_reason,d.created,d.mail,
-                             r.title,COALESCE(NULLIF(p.nickname,''),d.member) AS display_name """ + filters +
+        rows = db.execute("""SELECT d.id,d.file_id,f.username AS member,d.reward,d.cost,d.status,d.revision,d.cancel_reason,
+                             d.created,d.mail,r.title,COALESCE(NULLIF(p.nickname,''),f.username) AS display_name """ + filters +
                           " ORDER BY (d.status='pending') DESC,d.id DESC LIMIT ? OFFSET ?",
                           (*params, limit, (page - 1) * limit)).fetchall()
         config = rewards.effective_mail_config(db, current_app.config.get("MAIL_SETTINGS"),
                                                dev_bypass=bool(current_app.config.get("DEV_AUTH_BYPASS")))
         items = [dict(row, can_notify=bool(config and row["status"] != "cancelled" and
-                                          _resolve_submitter_email(db, row["member"]))) for row in rows]
+                                          _resolve_submitter_email(db, row["file_id"]))) for row in rows]
     return jsonify(ok=True, items=items, page=page, pages=pages, total=total)
 
 
@@ -974,7 +943,6 @@ def redemption_history(oid):
 
 @bp.post("/api/guild-hub/redemptions/<int:oid>/<any(approve,edit,cancel):action>")
 def manage_redemption(oid, action):
-    actor = current_user()
     body = _json_body()
     revision = body.get("revision")
     if type(revision) is not int or not 0 <= revision <= 2**53-1:
@@ -985,8 +953,9 @@ def manage_redemption(oid, action):
         raise server.Problem(400, "邮件通知选项不合法")
     recipient = ""
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
-        order = db.execute("""SELECT d.*,r.title FROM redemptions d JOIN rewards r ON r.id=d.reward
+        actor = _begin_management_write(db)
+        order = db.execute("""SELECT d.*,f.username AS member,r.title FROM redemptions d
+                              JOIN rewards r ON r.id=d.reward JOIN guild_files f ON f.id=d.file_id
                               WHERE d.id=?""", (str(oid),)).fetchone()
         if not order:
             raise server.Problem(404, "兑换记录不存在")
@@ -1011,7 +980,7 @@ def manage_redemption(oid, action):
             after.update(reward=item, title=title, cost=cost)
         else:
             if notify:
-                recipient = _resolve_submitter_email(db, order["member"])
+                recipient = _resolve_submitter_email(db, order["file_id"])
                 config = rewards.effective_mail_config(db, current_app.config.get("MAIL_SETTINGS"),
                                                        dev_bypass=bool(current_app.config.get("DEV_AUTH_BYPASS")))
                 if not recipient or not config:
@@ -1023,14 +992,13 @@ def manage_redemption(oid, action):
             after["status"] = "cancelled"
             web_push.enqueue(db, "reward_update", owner=order["member"])
         server.record_audit(db, "redemptions", action, f"#{oid}", actor["id"], actor["name"],
-                            {"member": order["member"], "before": before, "after": after,
+                            {"member": order["member"], "file_id": order["file_id"], "before": before, "after": after,
                              "reason": reason, "mail_queued": bool(recipient)})
     return jsonify(ok=True, mail_queued=bool(recipient))
 
 
 @bp.post("/api/guild-hub/mail")
 def save_mail_settings():
-    actor = current_user()
     body = _json_body()
     use_override = body.get("use_override")
     if type(use_override) is not bool:
@@ -1043,7 +1011,7 @@ def save_mail_settings():
         raise server.Problem(400, "管理员收件邮箱格式不正确")
 
     with closing(_connect()) as db, db:
-        promotion_storage.begin_write(db)
+        actor = _begin_management_write(db)
         existing = db.execute("SELECT * FROM mail_config WHERE id=1").fetchone()
         if not use_override:
             if recipient:

@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from PIL import Image
 
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 from common import DB_PATH
 
 
@@ -36,12 +36,19 @@ class AssociationIntegrationTest(unittest.TestCase):
             app_module.association.server.new_user(
                 db, self.name, self.local_password, 'member', email=self.email, nickname='星火冒险家'
             )
+            self.file = db.execute('SELECT id FROM guild_files WHERE username=?', (self.name,)).fetchone()[0]
 
     def _login_admin(self):
         admin = app_module.app.test_client()
         res = admin.post('/login', json=dict(username='admin', password='ci-test-password-only'))
         self.assertTrue(res.get_json()['ok'])
         return admin
+
+    def _update_external(self, admin, username, action, **fields):
+        users = admin.get('/api/guild-hub/overview').json['users']
+        user = next(row for row in users if row['name'] == username)
+        return admin.post(f"/api/guild-hub/users/{user['file_id']}/{action}",
+                          json=dict(fields, revision=user['revision']))
 
     def _create_internal_member(self, admin, role='member', email=None):
         uname = 'mgr_' + uuid4().hex[:10]
@@ -150,6 +157,95 @@ class AssociationIntegrationTest(unittest.TestCase):
                                 (f"#{restored['id']}",)).fetchall()
             self.assertEqual(events, [('publish',),('edit',),('withdraw',),('restore',)])
 
+    def test_permission_saves_check_the_row_seen_by_each_admin(self):
+        admin = self._login_admin()
+        username, password, _ = self._create_internal_member(admin, role='admin')
+        other = app_module.app.test_client()
+        self.assertTrue(other.post('/login', json=dict(username=username, password=password)).json['ok'])
+        username, password, mid = self._create_internal_member(admin)
+        staff = app_module.app.test_client()
+        self.assertTrue(staff.post('/login', json=dict(username=username, password=password)).json['ok'])
+        path = '/api/admin/permissions'
+
+        def snapshot(client):
+            return next(m for m in client.get(path).json['members'] if m['id'] == mid)
+
+        def write(client, seen, values):
+            return client.post(f'{path}/{mid}', json=dict(permissions=values, permission_revision=seen['permission_revision']))
+
+        self.assertEqual(set_permissions(admin, mid, ['guild.manage']).status_code, 200)
+        old = snapshot(admin)
+        self.assertEqual(write(other, snapshot(other), []).status_code, 200)
+        self.assertEqual(staff.get('/guild').status_code, 403)
+        conflict = write(admin, old, ['guild.manage', 'assets.manage'])
+        self.assertEqual(conflict.status_code, 409)
+        self.assertIn('重新核对', conflict.json['error'])
+        self.assertEqual(admin.post(f'{path}/{mid}', json={'permissions': ['guild.manage']}).status_code, 409)
+        self.assertEqual(staff.get('/guild').status_code, 403)
+        self.assertEqual(snapshot(admin)['explicit_permissions'], [])
+
+        barrier = Barrier(2)
+        def save(client, permission):
+            seen = snapshot(client)
+            barrier.wait(timeout=10)
+            return permission, write(client, seen, [permission]).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(save, admin, 'guild.manage'), pool.submit(save, other, 'assets.manage')]
+            results = [f.result(timeout=25) for f in futures]
+        self.assertEqual(sorted(status for _, status in results), [200, 409])
+        self.assertEqual(snapshot(admin)['explicit_permissions'], [p for p, status in results if status == 200])
+
+    def test_suspended_grant_does_not_block_unrelated_saves_or_reappear_after_revocation(self):
+        admin = self._login_admin()
+        _, _, mid = self._create_internal_member(admin)
+        self.assertEqual(set_permissions(admin, mid, ['guild.manage']).status_code, 200)
+        path = '/api/admin/permissions'
+
+        def snapshot():
+            return next(m for m in admin.get(path).json['members'] if m['id'] == mid)
+
+        old = snapshot()
+        role = f'/api/member/{mid}/role'
+        self.assertEqual(admin.post(role, json=dict(role='reserve', role_revision=old['role_revision'])).status_code, 200)
+        self.assertEqual(admin.post(f'{path}/{mid}', json=dict(permissions=[],
+                         permission_revision=old['permission_revision'])).status_code, 409)
+        self.assertEqual(set_permissions(admin, mid, ['guild.manage', 'assets.manage']).status_code, 200)
+        self.assertNotIn('guild.manage', snapshot()['permissions'])
+        self.assertEqual(set_permissions(admin, mid, ['assets.manage']).status_code, 200)
+        self.assertEqual(set_permissions(admin, mid, ['guild.manage', 'assets.manage']).status_code, 400)
+        self.assertEqual(admin.post(role, json=dict(role='member', role_revision=snapshot()['role_revision'])).status_code, 200)
+        self.assertEqual(snapshot()['explicit_permissions'], ['assets.manage'])
+
+    def test_internal_role_switch_cannot_strand_tavern_claims(self):
+        admin = self._login_admin()
+        username, password, mid = self._create_internal_member(admin)
+        member = app_module.app.test_client()
+        credentials = dict(username=username, password=password)
+        self.assertTrue(member.post('/login', json=credentials).json['ok'])
+        hub = '/api/guild-hub'
+        qid = admin.post(hub+'/quests', json=dict(name=self.name, detail='测试', mark='视', coins=20, capacity=1)).json['id']
+        action = '/association/api/action'
+        self.assertEqual(member.post(action, json=dict(id=qid, action='take')).status_code, 200)
+        path = f'/api/member/{mid}'
+        change = dict(role='reserve', role_revision=0)
+        for endpoint in ('/role', '/profile'):
+            payload = change if endpoint == '/role' else dict(change, name='不应保存的姓名')
+            response = admin.post(path+endpoint, json=payload)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json['reason'], 'open_claims')
+        self.assertEqual(member.get('/api/account/profile').json['profile']['name'], username)
+        self.assertEqual(member.post(action, json=dict(id=qid, action='deliver', image=_tiny_png_b64(), note='交付')).status_code, 200)
+        self.assertEqual(admin.post(path+'/role', json=change).status_code, 409)
+        row = next(d for d in admin.get(hub+'/overview').json['deliveries'] if d['quest_id'] == qid)
+        approve = f"{hub}/deliveries/{row['submission']}/approve"
+        self.assertEqual(admin.post(approve, json=dict(revision=row['revision'])).status_code, 200)
+        self.assertEqual(admin.post(path+'/profile', json=change).status_code, 200)
+        self.assertEqual(member.get('/api/data').status_code, 401)
+        self.assertEqual(admin.post(path+'/role', json=dict(role='member', role_revision=1)).status_code, 200)
+        self.assertTrue(member.post('/login', json=credentials).json['ok'])
+        self.assertEqual(member.get('/association/api/profile').json['balance'], 20)
+
     def test_server_filtered_audit_pages_preserve_visibility(self):
         admin = self._login_admin()
         username,password,mid = self._create_internal_member(admin)
@@ -167,7 +263,7 @@ class AssociationIntegrationTest(unittest.TestCase):
                 server.record_audit(db, category,action,self.name,None,'审核员',{})
         url = '/api/guild-hub/logs'
         self.assertEqual(staff.get(url).status_code, 403)
-        self.assertEqual(admin.post(f'/api/admin/permissions/{mid}', json={'permissions': ['guild.manage']}).status_code, 200)
+        self.assertEqual(set_permissions(admin, mid, ['guild.manage']).status_code, 200)
         filters = dict(category='announcements',q=self.name)
         first = staff.get(url,query_string=filters).json
         second = staff.get(url,query_string=dict(filters,before=first['next_before'])).json
@@ -191,7 +287,7 @@ class AssociationIntegrationTest(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute('SELECT role FROM users WHERE name=?', (self.name,)).fetchone()[0], 'member')
         self.assertEqual(admin.post('/association/api/role', json=dict(name=self.name, role='admin')).status_code, 400)
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{self.name}/role', json=dict(role='admin')).status_code, 400)
+        self.assertEqual(self._update_external(admin, self.name, 'role', role='admin').status_code, 400)
         self.assertEqual(admin.post('/api/guild-hub/users', json=dict(username='retired_role', role='admin')).status_code, 400)
 
     def test_local_member_uses_guild_only(self):
@@ -309,7 +405,7 @@ class AssociationIntegrationTest(unittest.TestCase):
 
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',30)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.file, quest, quest))
         first = dict(id=rid, price=6, request=uuid4().hex)
         self.assertEqual(self.client.post(f'{tavern}/redeem', json=first).status_code, 200)
         self.assertEqual(reward()['photo_revision'], version)
@@ -371,14 +467,21 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(admin.post(f'{hub}/{mistaken_id}/relist', json={}).status_code, 404)
 
     def test_redemption_review_correction_and_cancel_mail(self):
+        # notify_next consumes the oldest eligible order. Keep this case's
+        # outbox independent of any orders left by other integration tests.
+        base = app_module.app.config['ASSOCIATION_DB']
+        db_path = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'guild.sqlite3')
+        with closing(sqlite3.connect(base)) as source, closing(sqlite3.connect(db_path)) as isolated, isolated:
+            source.backup(isolated)
+            isolated.execute('DELETE FROM redemptions')
+        self.enterContext(patch.dict(app_module.app.config, ASSOCIATION_DB=db_path))
         admin = self._login_admin()
         hub = '/api/guild-hub'
         tavern = '/association/api/rewards'
         self.assertTrue(self.client.post('/login', json={'username': self.name, 'password': self.local_password}).json['ok'])
-        db_path = app_module.app.config['ASSOCIATION_DB']
         with closing(sqlite3.connect(db_path)) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('测试','测试','视',20)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.file, quest, quest))
         image = _tiny_png_b64()
         for title, price in [('徽章', 6), ('贴纸', 9)]:
             self.assertEqual(admin.post(f'{hub}/rewards', json=dict(title=title+self.name, price=price, stock=1, image=image)).status_code, 200)
@@ -449,15 +552,19 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual([entry['action'] for entry in history], ['cancel', 'approve', 'edit'])
         self.assertEqual((history[2]['details']['before']['cost'], history[2]['details']['after']['cost']), (6, 9))
         self.assertEqual(listing('cancelled')[0]['mail'], 'sent')
-        self.assertFalse(any(log['category'] == 'redemptions' for log in other.get(f'{hub}/overview').json['logs']))
+        restricted = other.get(f'{hub}/overview')
+        self.assertEqual(restricted.status_code, 403)
+        self.assertNotIn('logs', restricted.json)
 
     def test_legacy_payout_migration_prefers_approval_and_preserves_legacy_fallback(self):
         from modules.association import server
         with tempfile.TemporaryDirectory() as directory:
-            path = server.initialize(Path(directory))
+            path = Path(directory) / 'guild.sqlite3'
             with closing(sqlite3.connect(path)) as db, db:
-                db.execute('ALTER TABLE progress DROP COLUMN awarded_coins')
+                server._create_schema(db)
                 quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('历史','验收','控',15)").lastrowid
+                db.executemany("INSERT INTO users(name,salt,hash) VALUES(?,'','')",
+                               [(name,) for name in ('zero', 'earned', 'legacy', 'open')])
                 for name in ('zero', 'earned', 'legacy'):
                     db.execute("INSERT INTO progress VALUES(?,?,'done',1)", (name, quest))
                 db.execute("INSERT INTO progress VALUES('open',?,'submitted',1)", (quest,))
@@ -469,7 +576,8 @@ class AssociationIntegrationTest(unittest.TestCase):
                 db.execute('UPDATE quests SET coins=2')
             server.initialize(Path(directory))
             with closing(sqlite3.connect(path)) as db:
-                self.assertEqual(dict(db.execute('SELECT name,awarded_coins FROM progress')),
+                self.assertEqual(dict(db.execute('''SELECT f.username,p.awarded_coins FROM progress p
+                                                   JOIN guild_files f ON f.id=p.file_id''')),
                                  {'zero':0, 'earned':80, 'legacy':15, 'open':None})
 
     def test_existing_redemptions_migrate_as_approved(self):
@@ -485,10 +593,10 @@ class AssociationIntegrationTest(unittest.TestCase):
         admin = self._login_admin()
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db, db:
             quest = db.execute("INSERT INTO quests(name,detail,mark,coins) VALUES('旧委托','测试','视',20)").lastrowid
-            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.name, quest, quest))
+            db.execute("INSERT INTO progress VALUES (?,?,'done',0,(SELECT coins FROM quests WHERE id=?))", (self.file, quest, quest))
             reward = db.execute("INSERT INTO rewards(title,price,mime,photo) VALUES('徽章',6,'image/png',X'00')").lastrowid
-            db.execute("INSERT INTO redemptions(member,reward,cost,created,request,mail) VALUES(?,?,6,0,'test','sent')",
-                       (self.name, reward))
+            db.execute("INSERT INTO redemptions(file_id,reward,cost,created,request,mail) VALUES(?,?,6,0,'test','sent')",
+                       (self.file, reward))
         for identifier in (self.name, self.email.upper()):
             response = admin.post('/api/member', json=dict(name=identifier, role='reserve'))
             self.assertEqual(response.status_code, 409)
@@ -520,8 +628,7 @@ class AssociationIntegrationTest(unittest.TestCase):
         with patch.dict(app_module.app.config, DEV_AUTH_BYPASS=True):
             self.assertEqual(self.client.post('/association/api/register', json=payload).status_code, 409)
         self.assertEqual(admin.post('/api/guild-hub/users', json=payload).status_code, 409)
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{self.name}/rename',
-                                    json=dict(new_name=internal)).status_code, 409)
+        self.assertEqual(self._update_external(admin, self.name, 'rename', new_name=internal).status_code, 409)
 
     def test_concurrent_internal_and_external_creation_has_one_owner(self):
         admin = self._login_admin()
@@ -693,10 +800,9 @@ class AssociationIntegrationTest(unittest.TestCase):
                     sender='team@example.invalid',
                     preview_dir=preview_dir,
                 )
-                grants = f'/api/admin/permissions/{mid}'
                 self.assertEqual(member_client.get('/guild').status_code, 403)
                 self.assertEqual(member_client.post('/api/guild-hub/quests', json={}).status_code, 403)
-                self.assertEqual(admin.post(grants, json={'permissions': ['guild.manage']}).status_code, 200)
+                self.assertEqual(set_permissions(admin, mid, ['guild.manage']).status_code, 200)
                 self.assertEqual(member_client.get('/association/api/session-meta').json['hub_url'], '/guild')
                 self.assertEqual(member_client.get('/association/api/admin/announcements').status_code, 200)
                 self.assertEqual(member_client.get('/guild').status_code, 200)
@@ -706,8 +812,12 @@ class AssociationIntegrationTest(unittest.TestCase):
                 self.assertEqual(pub.status_code, 200)
                 qid = pub.get_json()['id']
 
+                def quest_revision():
+                    quests = member_client.get('/api/guild-hub/overview').json['quests']
+                    return next(q['revision'] for q in quests if q['id'] == qid)
+
                 edit = member_client.post(f'/api/guild-hub/quests/{qid}/edit', json=dict(
-                    name='视觉标定任务V2', detail='含双目标定', mark='视', coins=20, capacity=3
+                    name='视觉标定任务V2', detail='含双目标定', mark='视', coins=20, capacity=3, revision=quest_revision()
                 ))
                 self.assertEqual(edit.status_code, 200)
 
@@ -731,15 +841,17 @@ class AssociationIntegrationTest(unittest.TestCase):
                 ov1 = member_client.get('/api/guild-hub/overview').get_json()
                 sub_entry = next(d for d in ov1['deliveries'] if d['quest_id'] == qid and d['user_name'] == self.name)
                 sid = sub_entry['submission']
-                self.assertEqual(member_client.post(f'/api/guild-hub/deliveries/{sid}/reject', json=dict(reason='')).status_code, 400)
-                rej = member_client.post(f'/api/guild-hub/deliveries/{sid}/reject', json=dict(reason='标定棋盘格角点不够清晰'))
+                reject_url = f'/api/guild-hub/deliveries/{sid}/reject'
+                review = dict(reason='标定棋盘格角点不够清晰', revision=sub_entry['revision'])
+                self.assertEqual(member_client.post(reject_url, json=dict(review, reason='')).status_code, 400)
+                rej = member_client.post(reject_url, json=review)
                 self.assertEqual(rej.status_code, 200)
                 rej_data = rej.get_json()
                 self.assertEqual(rej_data['status'], 'taken')
                 self.assertTrue(rej_data['mail_sent'])
                 self.assertEqual(rej_data['mail_to'], self.email)
                 # Duplicate reject is rejected (409), quest returned to taken, balance still 0
-                self.assertEqual(member_client.post(f'/api/guild-hub/deliveries/{sid}/reject', json=dict(reason='重复打回')).status_code, 409)
+                self.assertEqual(member_client.post(reject_url, json=review).status_code, 409)
                 rejected_q = next(q for q in self.client.get('/association/api/quests').get_json()['quests'] if q['id'] == qid)
                 self.assertEqual(rejected_q['status'], 'taken')
                 self.assertEqual(rejected_q['review_status'], 'rejected')
@@ -758,23 +870,27 @@ class AssociationIntegrationTest(unittest.TestCase):
                 self.assertEqual(self.client.post('/association/api/action', json=dict(
                     id=qid, action='deliver', note='已重拍高清棋盘格截图', image=_tiny_png_b64()
                 )).status_code, 200)
-                app_res = member_client.post(f'/api/guild-hub/deliveries/{sid}/approve', json=dict(note='符合验收标准'))
+                delivery = member_client.get(f'/api/guild-hub/submissions/{sid}').json['delivery']
+                approval = dict(note='符合验收标准', revision=delivery['revision'])
+                app_res = member_client.post(f'/api/guild-hub/deliveries/{sid}/approve', json=approval)
                 self.assertEqual(app_res.status_code, 200)
                 self.assertEqual(app_res.get_json()['coins'], 20)
-                self.assertEqual(member_client.post(f'/api/guild-hub/deliveries/{sid}/approve', json={}).status_code, 409)
+                self.assertEqual(member_client.post(f'/api/guild-hub/deliveries/{sid}/approve', json=approval).status_code, 409)
                 done_q = next(q for q in self.client.get('/association/api/quests').get_json()['quests'] if q['id'] == qid)
                 self.assertEqual(done_q['status'], 'done')
                 self.assertEqual(self.client.get('/association/api/profile').get_json()['balance'], 20)
 
                 # Internal member withdraws the quest -> hidden on tavern board, action rejected, coins preserved
-                self.assertEqual(member_client.post(f'/api/guild-hub/quests/{qid}/withdraw', json=dict(reason='任务已关闭')).status_code, 200)
+                self.assertEqual(member_client.post(f'/api/guild-hub/quests/{qid}/withdraw',
+                                                   json=dict(reason='任务已关闭', revision=quest_revision())).status_code, 200)
                 board_ids = [q['id'] for q in self.client.get('/association/api/quests').get_json()['quests']]
                 self.assertNotIn(qid, board_ids)
                 self.assertEqual(self.client.post('/association/api/action', json=dict(id=qid, action='take')).status_code, 409)
                 self.assertEqual(self.client.get('/association/api/profile').get_json()['balance'], 20)
 
                 # Restore quest & verify full history + audit logs
-                self.assertEqual(member_client.post(f'/api/guild-hub/quests/{qid}/restore', json={}).status_code, 200)
+                self.assertEqual(member_client.post(f'/api/guild-hub/quests/{qid}/restore',
+                                                   json=dict(revision=quest_revision())).status_code, 200)
                 hist = member_client.get(f'/api/guild-hub/quests/{qid}/history').get_json()['history']
                 self.assertEqual([h['action'] for h in hist], ['restore', 'withdraw', 'approve', 'reject', 'edit', 'publish'])
                 self.assertEqual(hist[4]['before']['coins'], 15)
@@ -782,11 +898,13 @@ class AssociationIntegrationTest(unittest.TestCase):
 
                 self.assertTrue(ov1['permissions']['manage_users'])
                 self.assertFalse(ov1['permissions']['promote'])
-                self.assertEqual(admin.post(grants, json={'permissions': []}).status_code, 200)
+                self.assertEqual(set_permissions(admin, mid, []).status_code, 200)
                 self.assertEqual(member_client.get('/association/api/admin/announcements').status_code, 403)
                 self.assertIsNone(member_client.get('/association/api/session-meta').json['hub_url'])
                 self.assertEqual(member_client.post('/api/guild-hub/users', json=dict(username='nope_user')).status_code, 403)
-                self.assertEqual(member_client.post(f'/api/guild-hub/users/{self.name}/ban', json=dict(banned=True)).status_code, 403)
+                target = next(u for u in ov1['users'] if u['name'] == self.name)
+                self.assertEqual(member_client.post(f"/api/guild-hub/users/{target['file_id']}/ban",
+                                                   json=dict(banned=True, revision=target['revision'])).status_code, 403)
                 self.assertEqual(member_client.post('/api/guild-hub/mail', json=dict(use_override=False)).status_code, 403)
             finally:
                 app_module.app.config['MAIL_SETTINGS'] = old_mail
@@ -800,6 +918,8 @@ class AssociationIntegrationTest(unittest.TestCase):
         ))
         self.assertEqual(created.status_code, 200)
         gen_pwd = created.get_json()['generated_password']
+        file_id = next(row['file_id'] for row in admin.get('/api/guild-hub/overview').json['users']
+                       if row['name'] == ext_name)
 
         # Publish quest & take it as external user so we verify cascade rename & hard delete
         qid = admin.post('/api/guild-hub/quests', json=dict(
@@ -810,36 +930,42 @@ class AssociationIntegrationTest(unittest.TestCase):
         self.assertEqual(ext.post('/association/api/action', json=dict(id=qid, action='take')).status_code, 200)
 
         # Ban immediately revokes session and blocks login
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{ext_name}/ban', json=dict(banned=True, reason='违规')).status_code, 200)
+        self.assertEqual(self._update_external(admin, ext_name, 'ban', banned=True, reason='违规').status_code, 200)
         self.assertEqual(ext.get('/association/api/me').status_code, 401)
         banned_login = ext.post('/login', json=dict(username=ext_name, password=gen_pwd, portal='association'))
         self.assertEqual(banned_login.status_code, 403)
         self.assertTrue(banned_login.get_json()['banned'])
 
         # Unban + reset password + update email + role change
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{ext_name}/ban', json=dict(banned=False)).status_code, 200)
+        self.assertEqual(self._update_external(admin, ext_name, 'ban', banned=False).status_code, 200)
         new_pwd = 'admin-reset-pass-99'
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{ext_name}/reset-password', json=dict(password=new_pwd)).status_code, 200)
+        self.assertEqual(self._update_external(admin, ext_name, 'reset-password', password=new_pwd).status_code, 200)
         new_email = f'updated_{uuid4().hex[:8]}@example.invalid'
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{ext_name}/email', json=dict(email=new_email)).status_code, 200)
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{ext_name}/role', json=dict(role='reader')).status_code, 200)
+        self.assertEqual(self._update_external(admin, ext_name, 'email', email=new_email).status_code, 200)
+        self.assertEqual(self._update_external(admin, ext_name, 'role', role='reader').status_code, 200)
 
-        # Cascade rename username
+        # Renaming does not move the claim to the next holder of the login.
         renamed = 'renamed_' + uuid4().hex[:8]
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{ext_name}/rename', json=dict(new_name=renamed)).status_code, 200)
+        self.assertEqual(self._update_external(admin, ext_name, 'rename', new_name=renamed).status_code, 200)
         self.assertEqual(ext.post('/login', json=dict(username=renamed, password=new_pwd, portal='association')).status_code, 200)
         profile = ext.get('/association/api/profile').get_json()
         self.assertEqual(profile['name'], renamed)
         self.assertEqual(profile['role'], 'reader')
         self.assertEqual(len(profile['tasks']), 1)
+        self.assertEqual(admin.post('/api/guild-hub/users', json=dict(
+            username=ext_name, password='new-holder-password', role='member'
+        )).status_code, 200)
+        reused = app_module.app.test_client()
+        self.assertEqual(reused.post('/login', json=dict(username=ext_name, password='new-holder-password')).status_code, 200)
+        self.assertEqual(reused.get('/association/api/profile').json['tasks'], [])
 
         # Hard delete requires exact confirm_name and removes all rows
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{renamed}/delete', json=dict(confirm_name='wrong')).status_code, 400)
-        self.assertEqual(admin.post(f'/api/guild-hub/users/{renamed}/delete', json=dict(confirm_name=renamed)).status_code, 200)
+        self.assertEqual(self._update_external(admin, renamed, 'delete', confirm_name='wrong').status_code, 400)
+        self.assertEqual(self._update_external(admin, renamed, 'delete', confirm_name=renamed).status_code, 200)
         self.assertEqual(ext.get('/association/api/me').status_code, 401)
         with closing(sqlite3.connect(app_module.app.config['ASSOCIATION_DB'])) as db:
             self.assertIsNone(db.execute('SELECT 1 FROM users WHERE name=?', (renamed,)).fetchone())
-            self.assertIsNone(db.execute('SELECT 1 FROM progress WHERE name=?', (renamed,)).fetchone())
+            self.assertIsNone(db.execute('SELECT 1 FROM progress WHERE file_id=?', (file_id,)).fetchone())
             self.assertIsNone(db.execute('SELECT 1 FROM profiles WHERE name=?', (renamed,)).fetchone())
 
     def test_login_portal_exclusivity_and_unified_tavern_ui(self):
@@ -939,7 +1065,9 @@ class AssociationIntegrationTest(unittest.TestCase):
                 self.assertEqual(synced['student_id'], '162310222')
 
                 # 2. Email rebinding collision & same-email checks
-                self.assertEqual(ext.post('/association/api/profile/email/code', json={'email': reg_email}).status_code, 400)
+                # Bypassed registration never verified the email, so the owner can still verify it.
+                self.assertFalse(initial_profile['email_verified'])
+                self.assertEqual(ext.post('/association/api/profile/email/code', json={'email': reg_email}).status_code, 200)
                 self.assertEqual(ext.post('/association/api/profile/email/code', json={'email': self.email}).status_code, 409)
                 internal_taken = f'mgr_taken_{uuid4().hex[:6]}@example.invalid'
                 uname, pwd, _mid = self._create_internal_member(admin, role='member', email=internal_taken)
@@ -965,7 +1093,10 @@ class AssociationIntegrationTest(unittest.TestCase):
                 self.assertEqual(ext.post('/association/api/profile/email/confirm', json={
                     'email': rebound_email, 'code': real_code
                 }).status_code, 200)
-                self.assertEqual(ext.get('/association/api/profile').get_json()['email'], rebound_email)
+                verified = ext.get('/association/api/profile').get_json()
+                self.assertEqual(verified['email'], rebound_email)
+                self.assertTrue(verified['email_verified'])
+                self.assertEqual(ext.post('/association/api/profile/email/code', json={'email': rebound_email}).status_code, 400)
 
                 # Old email can no longer log in; new email succeeds
                 self.assertEqual(app_module.app.test_client().post('/login', json={

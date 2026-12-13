@@ -7,7 +7,7 @@ from contextlib import closing
 from unittest.mock import patch
 from uuid import uuid4
 
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 from modules import funds, funds_revisions, invoices
 
 
@@ -15,9 +15,7 @@ class TestPersonalReimbursement(unittest.TestCase):
     def setUp(self):
         self.admin = self.login('admin', 'ci-test-password-only')
         self.reviewer, self.reviewer_id = self.member('审核测试', role='manager')
-        grant = self.admin.post(f'/api/admin/permissions/{self.reviewer_id}', json={
-            'permissions': ['funds.review', 'invoices.manage'],
-        })
+        grant = set_permissions(self.admin, self.reviewer_id, ['funds.review', 'invoices.manage'])
         self.assertEqual(grant.status_code, 200)
         designation = patch.dict(os.environ, {'FUNDS_PERSONAL_REVIEWER_ID': str(self.reviewer_id)})
         designation.start()
@@ -80,6 +78,79 @@ class TestPersonalReimbursement(unittest.TestCase):
             'amount': amount, 'source_dest': '选票回归', 'record_date': '2026-11-23',
             'invoice_ids': selected, 'invoice_count': 99,
         })
+
+    def test_application_references_are_opaque_and_follow_the_selected_invoice(self):
+        first = self.invoice(self.applicant_id, '500.00')
+        extra = self.invoice(self.applicant_id, '200.00')
+        created = self.selected_expense('700.00', [first]).get_json()
+        path = f"/funds/api/records/{created['id']}/application-invoices"
+
+        def choices():
+            return {row['id']: row for row in self.applicant.get(path).get_json()['data']}
+
+        before = invoices.load_meta()
+        allocations = funds.allocated_personal_invoice_keys()
+        rows = choices()
+        ref = rows[extra]['selection_id']
+        self.assertRegex(ref, r'^[0-9a-f]{64}$')
+        self.assertNotEqual(ref, before[extra]['personal_invoice_key'])
+        self.assertNotIn('personal_invoice_key', rows[extra])
+        self.assertEqual(invoices.load_meta(), before)
+        self.assertEqual(funds.allocated_personal_invoice_keys(), allocations)
+        self.assertNotIn(before[extra]['personal_invoice_key'], allocations)
+        self.assertEqual(self.selected_expense('200.00', [ref], client=self.other).status_code, 400)
+        self.assertEqual(self.selected_expense('400.00', [ref, extra]).status_code, 400)
+
+        moved = self.admin.post('/invoices/api/invoice/update', json={'id': extra, 'month': '2026.10'}).get_json()
+        self.assertTrue(moved['moved'])
+        self.assertEqual(choices()[moved['id']]['selection_id'], ref)
+        self.assertEqual(self.applicant.put(path, json={
+            'version': 1, 'invoice_ids': [rows[first]['selection_id'], ref],
+        }).status_code, 200)
+        self.assertTrue(choices()[moved['id']]['selected'])
+        self.assertEqual(self.selected_expense('200.00', [ref]).status_code, 400)
+
+    def test_legacy_application_choices_get_a_stable_key_without_allocating_the_invoice(self):
+        invoice = self.invoice(self.applicant_id, '30.00')
+        before = invoices.load_meta()
+        before[invoice].pop('personal_invoice_key')
+        invoices.save_meta(before)
+        path = '/funds/api/application-invoices'
+        allocations = funds.allocated_personal_invoice_keys()
+        choice, = self.applicant.get(path).get_json()['data']
+        self.assertEqual(self.applicant.get(path).get_json()['data'], [choice])
+        self.assertIn('personal_invoice_key', invoices.load_meta()[invoice])
+        self.assertEqual(funds.allocated_personal_invoice_keys(), allocations)
+        self.assertRegex(choice['selection_id'], r'^[0-9a-f]{64}$')
+        moved = self.admin.post('/invoices/api/invoice/update', json={'id': invoice, 'month': '2026.10'}).get_json()
+        self.assertTrue(moved['moved'])
+        current, = self.applicant.get(path).get_json()['data']
+        self.assertEqual(current['id'], moved['id'])
+        self.assertEqual(current['selection_id'], choice['selection_id'])
+        self.assertEqual(self.selected_expense('30.00', [choice['selection_id']]).status_code, 200)
+
+    def test_rejected_supplement_keeps_unallocated_legacy_choices_retryable(self):
+        legacy = self.invoice(self.applicant_id, '100.00')
+        taken = self.invoice(self.applicant_id, '200.00')
+        meta = invoices.load_meta()
+        meta[legacy].pop('personal_invoice_key')
+        invoices.save_meta(meta)
+        created = self.selected_expense('300.00', []).get_json()
+        path = f"/funds/api/records/{created['id']}/application-invoices"
+        choices = {row['id']: row['selection_id'] for row in self.applicant.get(path).get_json()['data']}
+        self.assertEqual(self.selected_expense('200.00', [taken]).status_code, 200)
+        before = invoices.load_meta()
+        for invalid in (choices[taken], legacy):
+            with self.subTest(invalid=invalid):
+                response = self.applicant.put(path, json={'version': 1, 'invoice_ids': [choices[legacy], invalid]})
+                self.assertEqual(response.status_code, 400, response.get_json())
+                self.assertEqual(invoices.load_meta(), before)
+                current, = self.applicant.get(path).get_json()['data']
+                self.assertFalse(current['selected'])
+                self.assertEqual(current['selection_id'], choices[legacy])
+        self.assertEqual(self.applicant.put(path, json={
+            'version': 1, 'invoice_ids': [choices[legacy]],
+        }).status_code, 200)
 
     def test_selected_application_locks_invoices_until_delete_or_payment(self):
         first = self.invoice(self.applicant_id, '500.00')

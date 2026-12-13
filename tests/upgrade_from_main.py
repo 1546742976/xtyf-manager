@@ -1,9 +1,9 @@
-"""Exercise an actual PR upgrade from the exact main commit the PR targets.
+"""Exercise an upgrade from the exact PR base or pre-push commit.
 
 The CI workflow checks out the base commit into .ci-main-baseline. This test
 starts *that version* of app.py on a private populated SQLite database, then
 starts the PR version against the same on-disk database. No production data or
-SMTP service is touched. This file is run explicitly by the PR-only workflow.
+SMTP service is touched. This file is run explicitly by CI.
 """
 import os
 from pathlib import Path
@@ -205,11 +205,11 @@ finally:
 class UpgradeFromMainTests(unittest.TestCase):
     def test_migrate_real_base_snapshot_with_existing_data_and_pending_link(self):
         expected = os.environ.get("XTYF_UPGRADE_BASE_SHA", "")
-        self.assertRegex(expected, r"^[0-9a-f]{40}$", "CI must supply the PR base SHA")
+        self.assertRegex(expected, r"^[0-9a-f]{40}$", "CI must supply the upgrade baseline SHA")
         self.assertTrue((BASE / "app.py").is_file(), "CI did not checkout its main baseline")
         actual = subprocess.check_output(
             ["git", "-C", str(BASE), "rev-parse", "HEAD"], text=True).strip()
-        self.assertEqual(actual, expected, "Upgrade baseline must be the exact PR base commit")
+        self.assertEqual(actual, expected, "Upgrade baseline must be the exact PR base or pre-push commit")
         with tempfile.TemporaryDirectory(prefix="xtyf-upgrade-main-") as temp:
             root = Path(temp)
             env = os.environ.copy()

@@ -7,6 +7,8 @@
   let state = null;
   let activeTab = 'quests';
   let editingReward = null;
+  let deliveryFile = null;
+  let userActionTarget = null;
   let redemptionPage = 1;
   let redemptionLoad = 0;
   let redemptionOperation = null;
@@ -202,7 +204,8 @@
 
   function switchTab(name) {
     activeTab = name;
-    history.replaceState(null, '', '#' + name);
+    const scope = name === 'deliveries' && deliveryFile !== null ? '?file_id=' + encodeURIComponent(deliveryFile) : '';
+    history.replaceState(null, '', '#' + name + scope);
     tabsEl.querySelectorAll('[data-tab]').forEach(btn => {
       const active = btn.dataset.tab === name;
       btn.classList.toggle('is-active', active);
@@ -242,6 +245,7 @@
       if (tab) {
         card.type = 'button';
         card.addEventListener('click', () => {
+          if (target === 'deliveries') deliveryFile = null;
           switchTab(target);
           const pane = panes.find(item => item.dataset.pane === target);
           if (target === 'quests' || target === 'deliveries' || target === 'users') {
@@ -309,14 +313,14 @@
     for (const claim of ordered) {
       const row = el('div', 'guild-claim-row');
       const owner = claim.display_name === claim.name ? claim.name : claim.display_name + '（' + claim.name + '）';
-      const user = state.users?.find(u => u.name === claim.name);
+      const user = state.users?.find(u => u.file_id === claim.file_id);
       const name = el('button', 'guild-claim-owner', owner);
       const identity = memberIdentity(user);
       if (identity) name.append(el('span', 'guild-member-identity', identity));
       name.type = 'button';
       name.title = '查看此人的全部委托';
       name.setAttribute('aria-haspopup', 'dialog');
-      name.addEventListener('click', () => openUserClaims(user ?? {name: claim.name}, item.id));
+      name.addEventListener('click', () => openUserClaims(user ?? {name: claim.name, ownerFile: claim.file_id}, item.id));
       row.append(name, claimControl(claim, user, item.name));
       list.append(row);
     }
@@ -376,7 +380,7 @@
         restoreBtn.type = 'button';
         restoreBtn.addEventListener('click', async () => {
           try {
-            await apiJson(`/api/guild-hub/quests/${item.id}/restore`, {});
+            await apiJson(`/api/guild-hub/quests/${item.id}/restore`, { revision: item.revision });
             setFeedback(`委托「${item.name}」已恢复发布。`);
             await refresh();
           } catch (err) {
@@ -427,7 +431,7 @@
       const dialog = approve.closest('dialog');
       approve.disabled = reject.disabled = true;
       try {
-        const res = await apiJson('/api/guild-hub/deliveries/' + d.submission + '/approve', {});
+        const res = await apiJson('/api/guild-hub/deliveries/' + d.submission + '/approve', { revision: d.revision });
         if (dialog && approve.isConnected) dialog.close();
         await claimChanged('已审核通过「' + d.display_name + '」的交付，发放 ' + res.coins + ' 铜币。');
       } catch (err) {
@@ -449,6 +453,7 @@
     err.hidden = true;
     form.reset();
     form.elements.submission_id.value = d.submission;
+    form.dataset.revision = d.revision;
     const mailTarget = d.user_email ? `并将发送邮件通知至 ${d.user_email}` : '（该外部账号未绑定邮箱，仅在酒馆内展示打回原因）';
     document.getElementById('guild-reject-desc').textContent =
       `打回「${d.display_name}」对委托「${d.quest_name}」的交付，任务将退回待完成状态，暂不发放 ${d.coins} 铜币，${mailTarget}。`;
@@ -457,11 +462,17 @@
 
   function renderDeliveries() {
     const list = document.getElementById('guild-deliveries-list');
-    const q = (document.getElementById('delivery-filter-q').value || '').trim().toLowerCase();
+    const search = document.getElementById('delivery-filter-q');
+    if (deliveryFile !== null) {
+      const user = state.users?.find(u => String(u.file_id) === deliveryFile);
+      search.value = user?.name || (deliveryFile ? '#' + deliveryFile : search.value);
+    }
+    const q = search.value.trim().toLowerCase();
     const statusFilter = document.getElementById('delivery-filter-status')?.value || '';
     const filtered = state.deliveries.filter(d => {
       const rState = effectiveReviewState(d);
       if (statusFilter && rState !== statusFilter) return false;
+      if (deliveryFile !== null) return d.file_id != null && String(d.file_id) === deliveryFile;
       if (!q) return true;
       return `${d.quest_name} ${d.user_name} ${d.display_name} ${memberIdentity(d)} ${d.note || ''} ${d.review_note || ''}`.toLowerCase().includes(q);
     });
@@ -601,7 +612,7 @@
     const request = ++view.request;
     const data = await apiJson(user.file_id
       ? '/api/guild-hub/users/' + user.file_id + '/claims'
-      : '/api/guild-hub/claims?' + new URLSearchParams({owner: user.name}));
+      : '/api/guild-hub/claims?' + new URLSearchParams({file_id: user.ownerFile}));
     if (claimsView !== view || request !== view.request) return;
     if (data.name !== user.name) throw new Error('账号已更名，请刷新用户列表。');
     view.tasks = data.tasks.sort((a, b) => b.updated - a.updated);
@@ -655,7 +666,7 @@
     cancelError.hidden = true;
     try {
       await apiJson('/api/guild-hub/users/' + user.file_id + '/claims/' + task.quest + '/cancel', {
-        name: user.name, state: task.status + '/' + task.updated,
+        name: user.name, state: task.state,
         reason: cancelForm.elements.reason.value.trim() || '管理员取消接取',
       });
       if (operation === cancellation) cancelDialog.close();
@@ -722,6 +733,10 @@
   claimsFilter?.addEventListener('change', renderUserClaims);
   claimsDialog?.addEventListener('close', () => { claimsView = null; });
 
+  function updateUser(user, action, data) {
+    return apiJson(`/api/guild-hub/users/${user.file_id}/${action}`, {...data, revision: user.revision});
+  }
+
   function renderUsers() {
     const tbody = document.getElementById('guild-users-body');
     if (!tbody || !state.users) return;
@@ -763,7 +778,7 @@
       roleSelect.value = u.role;
       roleSelect.addEventListener('change', async () => {
         try {
-          await apiJson(`/api/guild-hub/users/${encodeURIComponent(u.name)}/role`, { role: roleSelect.value });
+          await updateUser(u, 'role', { role: roleSelect.value });
           setFeedback(`已将 ${u.name} 的角色更新为「${ROLE_LABELS[roleSelect.value]}」。`);
           await refresh();
         } catch (err) {
@@ -798,7 +813,7 @@
       };
       addOp(u.is_banned ? '解封' : '封禁', u.is_banned ? 'primary' : '', () => {
         if (u.is_banned) {
-          apiJson(`/api/guild-hub/users/${encodeURIComponent(u.name)}/ban`, { banned: false, reason: '' })
+          updateUser(u, 'ban', { banned: false, reason: '' })
             .then(() => { setFeedback(`已解封账号「${u.name}」。`); return refresh(); })
             .catch(err => setFeedback(err.message, true));
         } else {
@@ -1136,6 +1151,7 @@
     err.hidden = true;
     form.reset();
     form.elements.id.value = quest ? quest.id : '';
+    form.dataset.revision = quest ? quest.revision : '';
     document.getElementById('guild-quest-dialog-title').textContent = quest ? `编辑委托 #${quest.id}` : '发布新委托';
     if (quest) {
       form.elements.name.value = quest.name;
@@ -1156,6 +1172,7 @@
     err.hidden = true;
     form.reset();
     form.elements.id.value = quest.id;
+    form.dataset.revision = quest.revision;
     document.getElementById('guild-withdraw-desc').textContent =
       `确认撤回委托「${quest.name}」？撤回后酒馆委托板不再显示且无法继续领取或交付，已有历史与已获铜币保留。`;
     openDialog('guild-withdraw-dialog');
@@ -1241,6 +1258,7 @@
     form.reset();
     form.elements.mode.value = mode;
     form.elements.target.value = user.name;
+    userActionTarget = user;
     input.type = 'text';
     input.required = false;
     input.placeholder = '';
@@ -1300,7 +1318,13 @@
     document.getElementById(id).addEventListener('input', () => state && renderQuests());
   });
   ['delivery-filter-q', 'delivery-filter-status'].forEach(id => {
-    document.getElementById(id)?.addEventListener('input', () => state && renderDeliveries());
+    document.getElementById(id)?.addEventListener('input', () => {
+      if (id === 'delivery-filter-q' && deliveryFile !== null) {
+        deliveryFile = null;
+        history.replaceState(null, '', '#deliveries');
+      }
+      if (state) renderDeliveries();
+    });
   });
   document.getElementById('log-prev').addEventListener('click', () => loadLogs(logPages.slice(0, -1)));
   document.getElementById('log-next').addEventListener('click', () => loadLogs([...logPages, nextLogPage]));
@@ -1324,6 +1348,7 @@
       coins: Number(form.elements.coins.value),
       capacity: Number(form.elements.capacity.value),
     };
+    if (qid) payload.revision = Number(form.dataset.revision);
     try {
       await apiJson(qid ? `/api/guild-hub/quests/${qid}/edit` : '/api/guild-hub/quests', payload);
       closeDialog('guild-quest-dialog');
@@ -1342,7 +1367,7 @@
     err.hidden = true;
     const qid = form.elements.id.value;
     try {
-      await apiJson(`/api/guild-hub/quests/${qid}/withdraw`, { reason: form.elements.reason.value });
+      await apiJson(`/api/guild-hub/quests/${qid}/withdraw`, { reason: form.elements.reason.value, revision: Number(form.dataset.revision) });
       closeDialog('guild-withdraw-dialog');
       setFeedback(`委托 #${qid} 已撤回。`);
       await refresh();
@@ -1362,7 +1387,7 @@
     const request = previewRequest;
     form.inert = true;
     try {
-      const res = await apiJson(`/api/guild-hub/deliveries/${sid}/reject`, { reason: form.elements.reason.value });
+      const res = await apiJson(`/api/guild-hub/deliveries/${sid}/reject`, { reason: form.elements.reason.value, revision: form.dataset.revision });
       closeDialog('guild-reject-dialog');
       if (request === previewRequest && imageDialog.open) imageDialog.close();
       await claimChanged('已打回该交付并退回待完成。' + (res.mail_note || ''));
@@ -1436,24 +1461,24 @@
     const mode = form.elements.mode.value;
     const target = form.elements.target.value;
     const val = form.elements.value.value;
-    const encoded = encodeURIComponent(target);
+    const user = userActionTarget;
     try {
       if (mode === 'ban') {
-        await apiJson(`/api/guild-hub/users/${encoded}/ban`, { banned: true, reason: val });
+        await updateUser(user, 'ban', { banned: true, reason: val });
         setFeedback(`已封禁外部账号「${target}」。`);
       } else if (mode === 'reset-password') {
-        const res = await apiJson(`/api/guild-hub/users/${encoded}/reset-password`, { password: val });
+        const res = await updateUser(user, 'reset-password', { password: val });
         setFeedback(res.generated_password
           ? `已重置「${target}」密码，新临时密码：${res.generated_password}`
           : `已重置外部账号「${target}」的密码。`);
       } else if (mode === 'email') {
-        const res = await apiJson(`/api/guild-hub/users/${encoded}/email`, { email: val });
+        const res = await updateUser(user, 'email', { email: val });
         setFeedback(res.email ? `已更新「${target}」邮箱为 ${res.email}` : `已清除「${target}」的绑定邮箱。`);
       } else if (mode === 'rename') {
-        const res = await apiJson(`/api/guild-hub/users/${encoded}/rename`, { new_name: val });
+        const res = await updateUser(user, 'rename', { new_name: val });
         setFeedback(`已将「${target}」重命名为「${res.new_name}」。`);
       } else if (mode === 'delete') {
-        await apiJson(`/api/guild-hub/users/${encoded}/delete`, { confirm_name: val });
+        await updateUser(user, 'delete', { confirm_name: val });
         setFeedback(`已彻底删除外部账号「${target}」及其全部关联数据。`);
       }
       closeDialog('guild-user-action-dialog');
@@ -1561,15 +1586,19 @@
   }
 
   const [tab, query] = location.hash.slice(1).split('?');
-  if (panes.some(pane => pane.dataset.pane === tab)) {
-    const member = new URLSearchParams(query).get('member');
-    if (tab === 'deliveries' && member) {
-      document.getElementById('delivery-filter-q').value = member;
+  const params = new URLSearchParams(query);
+  const legacyDeliveryLink = tab === 'deliveries' && params.has('member') && !params.has('file_id');
+  if (legacyDeliveryLink) {
+    switchTab('users');
+    setFeedback('旧审核链接已失效，请从外部用户的转正档案重新进入审核。', true);
+  } else if (panes.some(pane => pane.dataset.pane === tab)) {
+    if (tab === 'deliveries' && params.has('file_id')) {
+      deliveryFile = params.get('file_id');
       document.getElementById('delivery-filter-status').value = 'pending';
     }
     switchTab(tab);
   }
-  const submission = Number(new URLSearchParams(query).get('submission'));
+  const submission = Number(params.get('submission'));
   refresh().then(() => {
     if (tab === 'deliveries' && activeTab === tab && submission > 0) return openSubmissionPreview(submission);
   }).catch(err => setFeedback(err.message, true));

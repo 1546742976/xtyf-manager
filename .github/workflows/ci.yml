@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     branches: [main, 'codex/review-20261025-*']
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -31,10 +33,12 @@ jobs:
             requirements-dev.txt
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
-      - name: Checkout exact main commit before PR changes
+      - name: Checkout exact baseline before this PR or push
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          # New branches have no previous commit. On a normal push never
+          # substitute the already updated tip of main for the upgrade baseline.
+          ref: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.sha }}
           path: .ci-main-baseline
           persist-credentials: false
       - name: Resolve exactly checked-out baseline SHA
@@ -224,7 +228,7 @@ jobs:
           - group: foundation-core
             suites: 'review_fixes pr22_merge funds_filter_race funds_recovery invoice_application'
           - group: foundation-login
-            suites: 'action_failures login_mobile'
+            suites: 'action_failures login_mobile member_roles_and_notices'
           - group: tasks-core
             suites: 'task_center task_schedule'
           - group: tasks-mail

@@ -112,6 +112,7 @@ async function main() {
     await panel.getByLabel('公告正文').fill('复核双方意见后定稿');
     await panel.getByRole('button', {name:'保存修改'}).click();
     await row.getByText('复核双方意见后定稿').waitFor();
+    await require('./guild_integrity_checks.cjs')({browser, base, admin, second, post, memberId: id});
     console.log(browser.version() + ' role and notice management passed');
   } finally {
     if (browser) await browser.close();

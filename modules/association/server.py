@@ -7,8 +7,9 @@ import hmac
 import json
 import mimetypes
 if __package__:
-    from . import registration, rewards
+    from . import guild_identity, registration, rewards
 else:
+    import guild_identity
     import registration
     import rewards
 import threading
@@ -84,6 +85,36 @@ def find_user_by_identifier(db, identifier):
     return None
 
 
+def user_revision(file_id, revision):
+    # Bind the version to the immutable file; a reused login also starts at 0.
+    return f"{file_id}/{revision}"
+
+
+def external_user(db, file_id):
+    if type(file_id) is not int or not 0 < file_id < 2**63:
+        raise Problem(404, "外部账号不存在")
+    row = db.execute("""SELECT f.id, u.name, u.role, u.email, u.revision
+                       FROM guild_files f JOIN users u ON u.name=f.username
+                       WHERE f.id=? AND u.name NOT IN (SELECT owner FROM manager_identities)
+                         AND u.name NOT IN (SELECT owner FROM guild_promotions)""", (file_id,)).fetchone()
+    if not row:
+        raise Problem(404, "外部账号不存在")
+    return row
+
+
+def checked_external_user(db, file_id, body):
+    row = external_user(db, file_id)
+    if body.get("revision") != user_revision(row["id"], row["revision"]):
+        raise Problem(409, "外部账号已变化，请刷新后重新核对")
+    return row
+
+
+def check_quest_revision(row, body):
+    revision = body.get("revision")
+    if type(revision) is not int or revision != row["revision"]:
+        raise Problem(409, "委托已变化，请刷新后重新核对")
+
+
 def record_quest_history(db, quest_id, action, actor_id, actor_name, summary, before_obj=None, after_obj=None):
     db.execute(
         """INSERT INTO quest_history(quest_id,action,actor_id,actor_name,summary,before_json,after_json,created_at)
@@ -117,11 +148,8 @@ def record_audit(db, category, action, target, actor_id, actor_name, details=Non
     )
 
 
-def initialize(directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    database = directory / "guild.sqlite3"
-    with closing(sqlite3.connect(database)) as db, db:
-        db.executescript("""
+def _create_schema(db):
+    db.executescript("""
             CREATE TABLE IF NOT EXISTS users(
                 name TEXT PRIMARY KEY,
                 salt TEXT NOT NULL,
@@ -219,16 +247,36 @@ def initialize(directory):
             );
             CREATE INDEX IF NOT EXISTS idx_guild_audit_logs_created ON guild_audit_logs(id DESC);
             CREATE INDEX IF NOT EXISTS idx_guild_audit_logs_target ON guild_audit_logs(category,target,id DESC);
-        """)
-        rewards.initialize(db)
-        registration.initialize(db)
+    """)
+    rewards.initialize(db)
+    registration.initialize(db)
+
+
+def initialize(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    database = directory / "guild.sqlite3"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _create_schema(db)
         db.commit()
         db.execute("BEGIN IMMEDIATE")
-        if not any(col[1] == "revision" for col in db.execute("PRAGMA table_info(announcements)")):
-            db.execute("ALTER TABLE announcements ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        for table in ("announcements", "users", "quests", "submissions"):
+            if not any(col[1] == "revision" for col in db.execute(f"PRAGMA table_info({table})")):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
         if not any(col[1] == "email_verified" for col in db.execute("PRAGMA table_info(users)")):
             db.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
-        rewards.migrate_settled_coins(db)
+        guild_identity.initialize_registry(db)
+        if not guild_identity.has_stable_ownership(db):
+            # Historical approval evidence refers to the legacy owner spelling.
+            rewards.migrate_settled_coins(db)
+            guild_identity.migrate_ownership(db)
+        # These rows are written by both the guild hub and the tavern (including
+        # profile, email and password changes). Multiple writes may share a second.
+        for table in ("users", "quests", "submissions"):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS guild_{table}_revision
+                AFTER UPDATE ON {table} WHEN NEW.revision = OLD.revision BEGIN
+                    UPDATE {table} SET revision=revision+1 WHERE rowid=NEW.rowid;
+                END""")
         # Management is granted to internal member IDs only. Preserve external history.
         db.execute("UPDATE users SET role='member' WHERE role='admin'")
     return database
@@ -330,6 +378,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 with closing(sqlite3.connect(self.server.database)) as db, db:
                     db.row_factory = sqlite3.Row
+                    db.execute("PRAGMA foreign_keys=ON")
                     db.execute("BEGIN IMMEDIATE" if body is not None else "BEGIN")
                     result = self.dispatch(db, path, body, raw_photo=raw_photo)
                 if isinstance(result, Problem):
@@ -385,6 +434,9 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
     if actor_id is None:
         role = external_role(role)
     actor_label = actor_display or name
+    file_id = guild_identity.file_id(db, name)
+    if file_id is None:
+        raise Problem(401, "协会档案已变化，请重新登录")
     if path == "/api/announcements" and body is None:
         return {"items": [dict(row) for row in db.execute(
             "SELECT id,title,content,published FROM announcements WHERE withdrawn=0 ORDER BY published DESC,id DESC"
@@ -449,23 +501,23 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
             "email": (user_row["email"] if user_row else ""),
             "email_verified": bool(user_row and user_row["email_verified"]),
         }
-        result.update(name=name, role=role, balance=rewards.balance(db, name))
+        result.update(name=name, role=role, balance=rewards.balance(db, file_id))
         result["tasks"] = [dict(r) for r in db.execute("""
             SELECT q.name, q.mark, COALESCE(p.awarded_coins,q.coins) AS coins, p.status, p.updated,
                    COALESCE(s.review_status,'') AS review_status,
                    COALESCE(s.review_note,'') AS review_note
             FROM progress p
             JOIN quests q ON q.id=p.quest
-            LEFT JOIN submissions s ON s.quest=p.quest AND s.name=p.name
-            WHERE p.name=?
-            ORDER BY p.updated DESC, q.id DESC""", (name,))]
+            LEFT JOIN submissions s ON s.quest=p.quest AND s.file_id=p.file_id
+            WHERE p.file_id=?
+            ORDER BY p.updated DESC, q.id DESC""", (file_id,))]
         result["orders"] = [dict(r) for r in db.execute("""SELECT r.title,d.cost,d.created,d.status,d.cancel_reason FROM redemptions d
-            JOIN rewards r ON r.id=d.reward WHERE d.member=? ORDER BY d.id DESC""", (name,))]
+            JOIN rewards r ON r.id=d.reward WHERE d.file_id=? ORDER BY d.id DESC""", (file_id,))]
         return result
     if path == "/api/profile/email/confirm" and body is not None:
         return registration.confirm_email_change(db, name, body.get("email"), body.get("code"), Problem, audit_fn=record_audit)
     if path.startswith("/api/rewards"):
-        return rewards.dispatch(db,path,body,name,role,field,read_image,Problem,review_required=review_rewards)
+        return rewards.dispatch(db,path,body,file_id,role,field,read_image,Problem,review_required=review_rewards)
     if body is None and path == "/api/me":
         return {"name": name, "role": role}
     if body is None and path == "/api/quests":
@@ -477,10 +529,10 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
                    COALESCE(s.review_status,'') AS review_status,
                    COALESCE(s.review_note,'') AS review_note
             FROM quests q
-            LEFT JOIN progress p ON p.quest=q.id AND p.name=?
-            LEFT JOIN submissions s ON s.quest=q.id AND s.name=?
+            LEFT JOIN progress p ON p.quest=q.id AND p.file_id=?
+            LEFT JOIN submissions s ON s.quest=q.id AND s.file_id=?
             WHERE q.status='active'
-            ORDER BY q.id DESC""", (name, name))]}
+            ORDER BY q.id DESC""", (file_id, file_id))]}
     if path == "/api/action" and body is not None:
         if role == "reader":
             raise Problem(403, "只读账号无法领取或交付任务")
@@ -495,20 +547,20 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
                                  FROM quests WHERE id=?""", (q,q)).fetchone()[0]
             if full:
                 raise Problem(409, "任务名额已满")
-            changed = db.execute("INSERT OR IGNORE INTO progress(name,quest,status,updated) VALUES(?,?,'taken',?)", (name,q,now))
+            changed = db.execute("INSERT OR IGNORE INTO progress(file_id,quest,status,updated) VALUES(?,?,'taken',?)", (file_id,q,now))
         elif body.get("action") == "deliver":
             note = field(body, "note", 1000)
             mime, data = read_image(body)
-            changed = db.execute("UPDATE progress SET status='submitted',updated=? WHERE name=? AND quest=? AND status='taken'", (now,name,q))
+            changed = db.execute("UPDATE progress SET status='submitted',updated=? WHERE file_id=? AND quest=? AND status='taken'", (now,file_id,q))
             if changed.rowcount:
                 db.execute(
-                    """INSERT INTO submissions(name,quest,note,mime,image,submitted_at,review_status,review_note,reviewed_by_id,reviewed_by_name,reviewed_at)
+                    """INSERT INTO submissions(file_id,quest,note,mime,image,submitted_at,review_status,review_note,reviewed_by_id,reviewed_by_name,reviewed_at)
                        VALUES(?,?,?,?,?,?,'pending','',NULL,'',NULL)
-                       ON CONFLICT(name,quest) DO UPDATE SET
+                       ON CONFLICT(file_id,quest) DO UPDATE SET
                        note=excluded.note, mime=excluded.mime, image=excluded.image,
                        submitted_at=excluded.submitted_at, review_status='pending',
                        review_note='', reviewed_by_id=NULL, reviewed_by_name='', reviewed_at=NULL""",
-                    (name, q, note, mime, data, now),
+                    (file_id, q, note, mime, data, now),
                 )
         else:
             raise Problem(400, "无效操作")
@@ -521,10 +573,15 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
     if role != "admin":
         raise Problem(403, "需要管理员权限")
     if path == "/api/admin" and body is None:
-        return {"users": [dict(r) for r in db.execute("SELECT name,role FROM users WHERE name NOT IN (SELECT owner FROM guild_promotions) ORDER BY name")],
-                "quests": [dict(r) for r in db.execute("SELECT id,name,capacity FROM quests ORDER BY id DESC")],
-                "progress": [dict(r) for r in db.execute("""SELECT p.*, s.id AS submission, s.note FROM progress p
-                    LEFT JOIN submissions s ON s.quest=p.quest AND s.name=p.name ORDER BY p.updated DESC""")]}
+        return {"users": [dict(r, revision=user_revision(r["file_id"], r["revision"])) for r in db.execute(
+                    """SELECT f.id AS file_id, u.name, u.role, u.revision FROM users u
+                       JOIN guild_files f ON f.username=u.name
+                       WHERE u.name NOT IN (SELECT owner FROM guild_promotions)
+                         AND u.name NOT IN (SELECT owner FROM manager_identities) ORDER BY u.name""")],
+                "quests": [dict(r) for r in db.execute("SELECT id,name,capacity,revision FROM quests ORDER BY id DESC")],
+                "progress": [dict(r) for r in db.execute("""SELECT p.*, f.username AS name, s.id AS submission, s.note
+                    FROM progress p JOIN guild_files f ON f.id=p.file_id
+                    LEFT JOIN submissions s ON s.quest=p.quest AND s.file_id=p.file_id ORDER BY p.updated DESC""")]}
     if body is None and path.startswith("/api/submission/"):
         record = db.execute("SELECT mime,image FROM submissions WHERE id=?", (path.rsplit("/",1)[-1],)).fetchone()
         if not record:
@@ -536,9 +593,10 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
             raise Problem(400, "领取人数上限必须是正整数")
         if path == "/api/capacity":
             quest = body.get("id")
-            row = db.execute("SELECT id,name,detail,mark,coins,capacity,status FROM quests WHERE id=?", (quest,)).fetchone() if type(quest) is int else None
+            row = db.execute("SELECT id,name,detail,mark,coins,capacity,status,revision FROM quests WHERE id=?", (quest,)).fetchone() if type(quest) is int else None
             if not row:
                 raise Problem(404, "任务不存在")
+            check_quest_revision(row, body)
             if capacity < db.execute("SELECT COUNT(*) FROM progress WHERE quest=?", (quest,)).fetchone()[0]:
                 raise Problem(409, "上限不能低于已领取人数")
             before_obj = {"name": row["name"], "detail": row["detail"], "mark": row["mark"], "coins": row["coins"], "capacity": row["capacity"]}
@@ -572,8 +630,10 @@ def member_action(db, path, body, name, role, *, actor_id=None, actor_display=No
                 raise Problem(400, "密码至少需要 8 个字符")
             new_user(db,target,password,new_role)
         else:
-            if not db.execute("UPDATE users SET role=? WHERE name=?", (new_role,target)).rowcount:
-                raise Problem(404, "账号不存在")
+            row = checked_external_user(db, body.get("file_id"), body)
+            if row["name"] != target:
+                raise Problem(409, "外部账号已变化，请刷新后重新核对")
+            db.execute("UPDATE users SET role=? WHERE name=?", (new_role,target))
         return {}
     raise Problem(404, "未找到操作")
 

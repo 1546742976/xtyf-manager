@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 from email.headerregistry import Address
 from email.message import EmailMessage
+import json
 import os
 from pathlib import Path
 import re
@@ -116,29 +117,129 @@ def effective_mail_config(db, manager_settings=None, *, dev_bypass=False):
     return None
 
 
-def migrate_settled_coins(db):
-    # Caller holds BEGIN IMMEDIATE across schema change and historical backfill.
-    if any(column[1] == "awarded_coins" for column in db.execute("PRAGMA table_info(progress)")):
+def _reassigned_approvals(db):
+    # Both approval and rename events can occur in the same second. Replay their
+    # common audit sequence, moving old approvals with the owner, never the spelling.
+    renames = {}
+    names = set()
+    for event_id, action, target, details in db.execute("""SELECT id,action,target,details_json FROM guild_audit_logs
+            WHERE category='users' AND (action='hard_delete' OR (action='rename' AND json_valid(details_json)))"""):
+        if action == "hard_delete":
+            names.add(target)
+            continue
+        data = json.loads(details)
+        if not isinstance(data, dict):
+            continue
+        old, new = data.get("old_name"), data.get("new_name")
+        if isinstance(old, str) and old and isinstance(new, str) and new and old != new:
+            renames[event_id] = old, new
+            names.update((old, new))
+    if not names:
         return
-    db.execute("ALTER TABLE progress ADD COLUMN awarded_coins INTEGER CHECK(awarded_coins >= 0)")
-    # Approval history records the actual payout. Older standalone databases
-    # have no review history, so preserve the amount used by their old balance.
-    db.execute("""UPDATE progress AS p SET awarded_coins = COALESCE((
-        SELECT json_extract(h.after_json,'$.coins') FROM quest_history h
-        WHERE h.quest_id=p.quest AND h.action='approve'
-          AND json_valid(h.before_json) AND json_valid(h.after_json)
-          AND json_extract(h.before_json,'$.submitter')=p.name
-          AND json_type(h.after_json,'$.coins')='integer'
-          AND json_extract(h.after_json,'$.coins') >= 0
-          AND h.created_at >= p.updated
-        ORDER BY h.id LIMIT 1
-    ), (SELECT coins FROM quests WHERE id=p.quest)) WHERE status='done'""")
+    approvals = {}
+    audit = {}
+    for event_id, action, target, actor, created, details in db.execute("""
+            SELECT id,action,target,actor_id,created_at,details_json FROM guild_audit_logs
+            WHERE (category='users' AND action IN ('create','hard_delete','rename'))
+               OR (category='deliveries' AND action='approve') ORDER BY id"""):
+        if action == "rename":
+            if event_id in renames:
+                old, new = renames[event_id]
+                approvals[new] = approvals.pop(old, {})
+        elif action in ("create", "hard_delete"):
+            approvals.pop(target, None)
+        else:
+            # Legacy targets are "#<quest> <title> · <username>". A username
+            # cannot contain whitespace, but the title may contain the separator.
+            match = re.fullmatch(r"#([0-9]{1,19}) .* · (\S+)", target, re.DOTALL)
+            if not match or match[2] not in names:
+                continue
+            quest, owner = int(match[1]), match[2]
+            try:
+                data = json.loads(details)
+            except ValueError:
+                continue
+            coins = data.get("coins") if isinstance(data, dict) else None
+            if type(coins) is not int or not 0 <= coins < 2**63 or not 0 < quest < 2**63:
+                continue
+            records = approvals.setdefault(owner, {})
+            trail = audit.setdefault((owner, quest), [])
+            # A member can complete a quest only once. Don't guess on conflicting evidence.
+            records[quest] = None if quest in records else (owner, len(trail))
+            trail.append((coins, actor, created))
+
+    # An alias may be reused before the clock ticks. Every approval under that
+    # alias must pair in insertion order across the two logs, not just one row.
+    verified = {}
+    for (owner, quest), trail in audit.items():
+        history = db.execute("""SELECT json_extract(after_json,'$.coins'),actor_id,created_at
+            FROM quest_history WHERE quest_id=? AND action='approve'
+              AND json_valid(before_json) AND json_valid(after_json)
+              AND json_extract(before_json,'$.submitter')=? AND json_type(after_json,'$.coins')='integer'
+            ORDER BY id""", (quest, owner)).fetchall()
+        if len(history) == len(trail) and all(
+                h[0] == coins and h[1] == actor and h[2] <= created
+                for h, (coins, actor, created) in zip(history, trail)):
+            verified[owner, quest] = history
+    for name, records in approvals.items():
+        for quest, approval in records.items():
+            if approval and (history := verified.get((approval[0], quest))):
+                coins, _, created = history[approval[1]]
+                yield name, quest, coins, created
 
 
-def balance(db, name):
+def migrate_settled_coins(db):
+    # Caller holds BEGIN IMMEDIATE across the backfill and its completion marker.
+    # Subsequent price edits are not evidence about a pre-upgrade payout.
+    db.execute("CREATE TABLE IF NOT EXISTS guild_migrations(name TEXT PRIMARY KEY) WITHOUT ROWID")
+    fresh = not any(column[1] == "awarded_coins" for column in db.execute("PRAGMA table_info(progress)"))
+    migration = "awarded_coins_rename_v1"
+    if not fresh and db.execute("SELECT 1 FROM guild_migrations WHERE name=?", (migration,)).fetchone():
+        return
+    if fresh:
+        db.execute("ALTER TABLE progress ADD COLUMN awarded_coins INTEGER CHECK(awarded_coins >= 0)")
+        # Standalone databases may lack either audit trail. Preserve their old
+        # balance in the absence of an identifiable approval.
+        # Exclude history from a previous owner of the same login. If a release
+        # and a new approval tie on time, only the ordered audit below can tell.
+        db.execute("""WITH released AS (
+            SELECT CASE WHEN action='hard_delete' THEN target ELSE json_extract(details_json,'$.old_name') END AS name,
+                   MAX(created_at) AS last_release FROM guild_audit_logs
+            WHERE category='users' AND (action='hard_delete' OR (action='rename' AND json_valid(details_json)))
+            GROUP BY 1
+        ) UPDATE progress AS p SET awarded_coins = COALESCE((
+            SELECT MIN(json_extract(h.after_json,'$.coins')) FROM quest_history h
+            WHERE h.quest_id=p.quest AND h.action='approve'
+              AND json_valid(h.before_json) AND json_valid(h.after_json)
+              AND json_extract(h.before_json,'$.submitter')=p.name
+              AND json_type(h.after_json,'$.coins')='integer'
+              AND json_extract(h.after_json,'$.coins') >= 0
+              AND h.created_at >= p.updated
+              AND NOT EXISTS (SELECT 1 FROM released WHERE name=p.name AND last_release>=h.created_at)
+            GROUP BY h.quest_id HAVING COUNT(DISTINCT json_extract(h.after_json,'$.coins'))=1
+        ), (SELECT coins FROM quests WHERE id=p.quest)) WHERE status='done'""")
+
+    # Also repair databases already backfilled by current username. Require a
+    # matching quest approval and evidence of a previous fallback price. Do not
+    # change unrelated settlements or write again on restart.
+    for name, quest, coins, created in _reassigned_approvals(db):
+        db.execute("""UPDATE progress AS p SET awarded_coins=?
+            WHERE p.name=? AND p.quest=? AND p.status='done' AND p.awarded_coins IS NOT ? AND p.updated<=?
+              AND (? OR p.awarded_coins IS NULL OR p.awarded_coins=(SELECT coins FROM quests WHERE id=p.quest)
+                  OR EXISTS (SELECT 1 FROM quest_history h WHERE h.quest_id=p.quest
+                      AND h.created_at>=p.updated AND json_valid(h.after_json)
+                      AND json_extract(h.after_json,'$.coins')=p.awarded_coins
+                      AND (h.action='edit' OR (h.action='approve' AND json_valid(h.before_json)
+                           AND json_extract(h.before_json,'$.submitter')=p.name))))""",
+                   (coins, name, quest, coins, created, fresh))
+    db.execute("INSERT OR IGNORE INTO guild_migrations(name) VALUES(?)", (migration,))
+
+
+def balance(db, file_id):
     return db.execute("""SELECT (SELECT COALESCE(SUM(p.awarded_coins),0) FROM progress p
-        WHERE p.name=? AND p.status='done') + COALESCE((SELECT bonus FROM guild_promotions WHERE owner=?),0) - (SELECT COALESCE(SUM(cost),0) FROM redemptions WHERE member=? AND status!='cancelled')""",
-                      (name, name, name)).fetchone()[0]
+        WHERE p.file_id=? AND p.status='done') + COALESCE((SELECT bonus FROM guild_promotions WHERE file_id=?),0)
+        - (SELECT COALESCE(SUM(cost),0) FROM redemptions WHERE file_id=? AND status!='cancelled')""",
+                      (file_id, file_id, file_id)).fetchone()[0]
 
 
 def photo(db, item, problem, *, include_inactive=False):
@@ -194,7 +295,7 @@ def return_stock(db, item, quantity, problem):
 
 
 def edit_redemption(db, order, item, cost, problem):
-    if cost > order["cost"] and cost - order["cost"] > balance(db, order["member"]):
+    if cost > order["cost"] and cost - order["cost"] > balance(db, order["file_id"]):
         raise problem(409, "兑换人剩余铜币不足以补齐差额")
     if item != order["reward"]:
         taken = db.execute("UPDATE rewards SET stock=stock-1, revision=revision+1 WHERE id=? AND active=1 AND stock>0",
@@ -206,11 +307,15 @@ def edit_redemption(db, order, item, cost, problem):
                   reward=?, cost=?, revision=revision+1 WHERE id=?""", (item, cost, order["id"]))
 
 
-def dispatch(db, path, body, name, role, field, read_image, problem, *, review_required=False):
+def dispatch(db, path, body, file_id, role, field, read_image, problem, *, review_required=False):
     if path == "/api/rewards" and body is None:
-        history = db.execute("""SELECT d.id,d.member,r.title,d.cost,d.created,d.mail,d.status,d.cancel_reason FROM redemptions d
-            JOIN rewards r ON r.id=d.reward WHERE ? OR d.member=? ORDER BY d.id DESC""", (role == "admin" and not review_required, name))
-        result = {"role": role, "balance": balance(db,name), "history": [dict(r) for r in history],
+        history = db.execute("""SELECT d.id,f.username AS member,r.title,d.cost,d.created,d.mail,d.status,d.cancel_reason,
+            CASE WHEN d.file_id=? THEN d.request END AS request FROM redemptions d
+            JOIN guild_files f ON f.id=d.file_id JOIN rewards r ON r.id=d.reward
+            WHERE ? OR d.file_id=? ORDER BY d.id DESC""",
+            (file_id, role == "admin" and not review_required, file_id))
+        result = {"role": role, "balance": balance(db, file_id), "history": [dict(r) for r in history],
+                  "request_scope": f"file/{file_id}",
                   "items": [dict(r) for r in db.execute("SELECT id,title,price,stock,revision,photo_revision FROM rewards WHERE active=1 ORDER BY id DESC")]}
         if role == "admin":
             config = db.execute("SELECT host,port,mode,sender,recipient,username FROM mail_config").fetchone()
@@ -225,11 +330,11 @@ def dispatch(db, path, body, name, role, field, read_image, problem, *, review_r
         item = body.get("id")
         if type(item) is not int or not 0 < item <= 2**63-1:
             raise problem(400,"请选择物品")
-        prior = db.execute("SELECT COALESCE(requested_reward,reward),status FROM redemptions WHERE member=? AND request=?", (name,key)).fetchone()
+        prior = db.execute("SELECT COALESCE(requested_reward,reward),status,id FROM redemptions WHERE file_id=? AND request=?", (file_id,key)).fetchone()
         if prior:
             if prior[0] != item:
                 raise problem(409,"兑换请求不一致")
-            return {"status": prior["status"]}
+            return {"id": prior["id"], "status": prior["status"], "balance": balance(db, file_id)}
         row = db.execute("SELECT price,stock FROM rewards WHERE id=? AND active=1",(item,)).fetchone()
         if not row:
             raise problem(409,"物品已下架")
@@ -237,13 +342,13 @@ def dispatch(db, path, body, name, role, field, read_image, problem, *, review_r
             raise problem(409, "奖赏价格已变化，请重新确认后兑换")
         if row["stock"] == 0:
             raise problem(409,"奖赏已兑完")
-        if balance(db,name) < row["price"]:
+        if balance(db,file_id) < row["price"]:
             raise problem(409,"铜币不足")
         db.execute("UPDATE rewards SET stock=stock-1, revision=revision+1 WHERE id=?", (item,))
         status = "pending" if review_required else "approved"
-        db.execute("INSERT INTO redemptions(member,reward,cost,created,request,status) VALUES(?,?,?,?,?,?)",
-                   (name,item,row["price"],int(time.time()),key,status))
-        return {"status": status}
+        order_id = db.execute("INSERT INTO redemptions(file_id,reward,cost,created,request,status) VALUES(?,?,?,?,?,?)",
+                              (file_id,item,row["price"],int(time.time()),key,status)).lastrowid
+        return {"id": order_id, "status": status, "balance": balance(db, file_id)}
     if role != "admin":
         raise problem(403,"需要管理员权限")
     if path in ("/api/rewards/add", "/api/rewards/stock") and body is not None:
@@ -357,7 +462,8 @@ def notify_next(db, manager_settings=None, dev_bypass=False, mirror=None):
     config = effective_mail_config(db, manager_settings, dev_bypass=dev_bypass)
     if not config:
         return False
-    order = db.execute("""SELECT d.*,r.title FROM redemptions d JOIN rewards r ON d.reward=r.id
+    order = db.execute("""SELECT d.*,f.username AS member,r.title FROM redemptions d JOIN rewards r ON d.reward=r.id
+        JOIN guild_files f ON f.id=d.file_id
         WHERE d.mail IN ('pending','failed') AND d.retry<=? AND
               ((d.status IN ('pending','approved') AND ?) OR (d.status='cancelled' AND d.cancel_recipient!=''))
         ORDER BY d.id LIMIT 1""", (int(time.time()), bool((config.get("recipient") or "").strip()))).fetchone()

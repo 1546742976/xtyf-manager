@@ -102,7 +102,7 @@ function mountAdmin(page) {
       input.required = true;
       label.append(input);
       limits.append(label, element('button', '保存人数上限'));
-      bind(limits, 'capacity', () => ({id: quest.id, capacity: Number(input.value)}), '人数上限已更新');
+      bind(limits, 'capacity', () => ({id: quest.id, revision: quest.revision, capacity: Number(input.value)}), '人数上限已更新');
       records.append(limits);
       for (const row of rows) {
         records.append(element('p', `${row.name} · ${row.status === 'done' ? '已交付' : '已领取'} · ${new Date(row.updated * 1000).toLocaleString('zh-CN')}`));
@@ -118,7 +118,7 @@ function mountAdmin(page) {
       select.value = user.role;
       label.append(select);
       row.append(label, element('button', '保存权限'));
-      bind(row, 'role', () => ({ name: user.name, role: select.value }), '权限已更新');
+      bind(row, 'role', () => ({ file_id: user.file_id, revision: user.revision, name: user.name, role: select.value }), '权限已更新');
       users.append(row);
     }
   }

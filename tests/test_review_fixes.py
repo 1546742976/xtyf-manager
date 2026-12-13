@@ -12,7 +12,7 @@ import hashlib
 from uuid import uuid4
 from unittest.mock import patch
 
-from test_tasks import app_module
+from test_tasks import app_module, set_permissions
 from modules import invoices, funds
 from modules.funds_revisions import migrate as migrate_revisions
 
@@ -25,7 +25,7 @@ class TestReviewFixes(unittest.TestCase):
         created = self.admin.post('/api/member', json={
             'name': name, 'username': name, 'password': 'review-password', 'role': 'manager'}).get_json()
         self.uid = created['id']
-        self.admin.post(f'/api/admin/permissions/{self.uid}', json={'permissions': ['funds.review']})
+        self.assertEqual(set_permissions(self.admin, self.uid, ['funds.review']).status_code, 200)
         self.member = app_module.app.test_client()
         self.member.post('/login', json={'username': name, 'password': 'review-password'})
 
@@ -74,9 +74,7 @@ class TestReviewFixes(unittest.TestCase):
             'name': approver_name, 'username': approver_name,
             'password': 'review-password', 'role': 'manager'}).get_json()
         self.assertTrue(user['ok'], user)
-        granted = self.admin.post(
-            f"/api/admin/permissions/{user['id']}",
-            json={'permissions': ['funds.review']})
+        granted = set_permissions(self.admin, user['id'], ['funds.review'])
         self.assertEqual(granted.status_code, 200, granted.get_json())
         approver = app_module.app.test_client()
         self.assertTrue(approver.post('/login', json={
