@@ -13,6 +13,14 @@ function page(fetch,initial={}) {
  return {context,modes,palettes,colors,toggle,topToggle,notice,noticeText,result,retry,meta,media,changes,label,root:context.document.documentElement.dataset};
 }
 const success=async(_url,options)=>({ok:true,json:async()=>({ok:true,...JSON.parse(options.body)})});
+test('default light palette follows the layout without changing the stored palette key',()=>{
+ for(const [layout,name,color] of [['classic','Mistral 暖橙','#f6f4f1'],['clarity','晴空蓝','#f6f8fc']]){
+  const p=page(success,{workspaceLayout:layout});
+  assert.equal(p.root.palette,'silver');
+  assert.equal(p.label.textContent,name);
+  assert.equal(p.meta.content,color);
+ }
+});
 test('ten palettes select and preserve opposite mode preference',async()=>{
  const p=page(success);
  for(const button of p.palettes) {

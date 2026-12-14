@@ -57,6 +57,89 @@ class TestWorkspaceSettings(unittest.TestCase):
         self.assertEqual(other_device.get('/api/data').get_json()['me']['session_version'], session_version)
         self.assertEqual(self.admin.get('/api/account/preferences').get_json(), self.before_preferences)
 
+    def test_layout_is_independent_of_palettes_and_scoped_to_active_member(self):
+        route = '/api/account/preferences'
+        device = self.member_login()
+        version = device.get('/api/data').json['me']['session_version']
+        colors = {'mode': 'system', 'light_theme': 'paw', 'dark_theme': 'xueli',
+                  'light_custom': True, 'dark_custom': True,
+                  'light_accent': '#112233', 'dark_accent': '#aabbcc'}
+        self.assertEqual(self.member.post(route, json=colors).status_code, 200)
+        before = device.get(route).json
+        self.assertEqual(before['workspace_layout'], 'classic')
+        self.assertEqual(self.member.post(route, json={'workspace_layout': 'clarity'}).json,
+                         {'ok': True, 'workspace_layout': 'clarity'})
+        self.assertEqual(device.get(route).json, dict(before, workspace_layout='clarity'))
+        self.assertEqual(device.get('/api/data').json['me']['session_version'], version)
+        self.assertEqual(self.admin.get(route).json, self.before_preferences)
+        for url in ('/', '/tasks', '/tasks?type=daily', '/account', '/funds/', '/invoices/', '/discussions/'):
+            with self.subTest(url=url):
+                page = device.get(url)
+                self.assertEqual(page.status_code, 200)
+                html = page.get_data(as_text=True)
+                self.assertIn('data-workspace-layout="clarity"', html)
+                self.assertIn('clarity/workspace.css', html)
+                self.assertEqual(html.count('id="workspace-sidebar"'), 1)
+                self.assertNotIn('id="ws-team"', html)
+                self.assertNotIn('href="/members"', html)
+                self.assertNotIn('id="quick-links-edit"', html)
+        # An older device switching colors should leave the new preference intact.
+        self.assertEqual(device.post(route, json={'theme': 'dark'}).status_code, 200)
+        self.assertEqual(self.member_login().get(route).json['workspace_layout'], 'clarity')
+        self.assertEqual(device.post(route, json={'workspace_layout': 'classic'}).status_code, 200)
+        restored = self.member.get(route).json
+        self.assertEqual(restored, dict(before, theme='dark', mode='dark'))
+        html = self.member.get('/').get_data(as_text=True)
+        self.assertIn('data-workspace-layout="classic"', html)
+        self.assertNotIn('clarity/', html)
+
+    def test_layout_rejects_invalid_or_cross_account_writes(self):
+        route = '/api/account/preferences'
+        before = self.member.get(route).json
+        valid = {'workspace_layout': 'clarity'}
+        for body in ([{'workspace_layout': value} for value in ('', 'other', True, 1, [], {}, None)]
+                     + [dict(valid, member_id=1), dict(valid, theme='dark'), dict(valid, role='admin')]):
+            with self.subTest(body=body):
+                self.assertEqual(self.member.post(route, json=body).status_code, 400)
+        self.assertEqual(self.member.post(route, json=valid, headers={'X-CSRF-Token': 'invalid'}).status_code, 403)
+        anonymous = app_module.app.test_client()
+        self.assertEqual(anonymous.post(route, json=valid).status_code, 401)
+        self.assertEqual(self.member.get(route).json, before)
+        self.assertEqual(self.admin.get(route).json, self.before_preferences)
+
+    def test_reserve_layout_does_not_grant_navigation_or_business_permissions(self):
+        changed = self.admin.post(f'/api/member/{self.member_id}/profile',
+                                  json={'role': 'reserve', 'role_revision': 0})
+        self.assertEqual(changed.status_code, 200)
+        reserve = self.member_login()
+        saved = reserve.post('/api/account/preferences', json={'workspace_layout': 'clarity'})
+        self.assertEqual(saved.status_code, 200)
+        html = reserve.get('/tasks').get_data(as_text=True)
+        self.assertIn('data-workspace-layout="clarity"', html)
+        self.assertIn('href="/account"', html)
+        self.assertIn('href="/discussions"', html)
+        for restricted in ('ws-finance', 'ws-team', 'href="/members"', 'href="/funds/"', 'href="/guild"'):
+            self.assertNotIn(restricted, html)
+        self.assertEqual(reserve.get('/api/members').status_code, 403)
+
+    def test_layout_migration_defaults_and_repeated_startup(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE members(id INTEGER PRIMARY KEY, ui_theme TEXT);
+            INSERT INTO members VALUES (1,'dark');
+        """)
+        settings.migrate(db)
+        row = db.execute('SELECT workspace_layout,theme_mode FROM members').fetchone()
+        self.assertEqual(row, ('classic', 'dark'))
+        with db:
+            db.execute("UPDATE members SET workspace_layout='clarity',dark_theme='graphite'")
+        settings.migrate(db)
+        row = db.execute('SELECT workspace_layout,theme_mode,dark_theme FROM members').fetchone()
+        self.assertEqual(row, ('clarity', 'dark', 'graphite'))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("UPDATE members SET workspace_layout='unknown'")
+
     def test_legacy_switch_preserves_palettes_and_exits_system(self):
         self.member.post('/api/account/preferences', json={
             'mode': 'system', 'light_theme': 'paw', 'dark_theme': 'xueli'})

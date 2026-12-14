@@ -3,11 +3,24 @@
 {% block title %}任务管理{% endblock %}
 {% block content %}
 <div class="ux-page-head">
+  {% if clarity %}
+  <div><h1>任务管理</h1><p>在任务中心创建新任务</p></div>
+  <div class="ux-page-actions"><a class="btn" href="{{ url_for('tasks') }}"><svg class="ws-icon" aria-hidden="true"><use href="#ws-tasks"/></svg>任务中心</a><a class="btn" href="{{ url_for('members') }}"><svg class="ws-icon" aria-hidden="true"><use href="#ws-users"/></svg>成员管理</a><a class="btn" data-download-name="tasks.csv" href="{{ url_for('export_csv') }}"><svg class="ws-icon" aria-hidden="true"><use href="#ws-export"/></svg>导出任务 CSV</a></div>
+  {% else %}
   <div><p class="ux-eyebrow">TEAM / MANAGEMENT</p><h1>任务管理</h1><p>管理造车组别、排期和现有任务；新任务在任务中心创建。</p></div>
   <div class="ux-page-actions"><a class="btn" href="{{ url_for('tasks') }}">任务中心</a><a class="btn" href="{{ url_for('members') }}">成员管理</a><a class="btn" data-download-name="tasks.csv" href="{{ url_for('export_csv') }}">导出任务 CSV</a></div>
+  {% endif %}
 </div>
 
 
+{% if clarity %}
+<section class="panel management-list" id="management-tasks" tabindex="-1">
+  <div class="ws-section-title">
+    <h2>任务列表 <span class="muted" id="task-count"></span></h2>
+    <a href="#project-catalog">造车组别字典 <svg class="ws-icon" aria-hidden="true"><use href="#ws-next"/></svg></a>
+  </div>
+  <div class="toolbar management-filters" role="group" aria-label="筛选任务">
+{% else %}
 <section class="panel">
   <h2>造车组别字典</h2><p class="ux-note">按车种/机器人类别管理任务，例如步兵、哨兵、重装、飞镖。可自行增加或重命名；不会改变成员的专业组。</p>
   <div id="catalog-grid" class="catalog-grid"></div>
@@ -16,6 +29,7 @@
 <section class="panel">
   <h2>任务列表 <span class="muted" id="task-count"></span></h2>
   <div class="toolbar">
+{% endif %}
     <input type="search" aria-label="搜索任务" id="t-filter-q" placeholder="搜索任务 / 负责人 / 组别">
     <label class="toolbar-field"><span>造车组别</span><select id="t-filter-project"><option value="">全部组别</option></select></label>
     <label class="toolbar-field"><span>状态</span><select id="t-filter-status"><option value="">全部状态</option></select></label>
@@ -32,6 +46,13 @@
     </table>
   </div>
 </section>
+{% if clarity %}
+<section class="panel" id="project-catalog" tabindex="-1">
+  <div class="ws-section-title"><h2>造车组别字典</h2><a href="#management-tasks">返回任务列表</a></div>
+  <p class="ux-note">按车种/机器人类别管理任务，例如步兵、哨兵、重装、飞镖。可自行增加或重命名；不会改变成员的专业组。</p>
+  <div id="catalog-grid" class="catalog-grid"></div>
+</section>
+{% endif %}
 
 {% endblock %}
 {% block scripts %}

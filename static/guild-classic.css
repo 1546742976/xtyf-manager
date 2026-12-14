@@ -1,0 +1,118 @@
+.guild-stats {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+@media (max-width: 1260px) {
+  .guild-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.guild-stat-card {
+  padding: 14px clamp(10px, 1.1vw, 18px);
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--ux-surface, var(--card));
+  display: grid;
+  gap: 4px;
+}
+
+button.guild-stat-card {
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+}
+button.guild-stat-card:hover, button.guild-stat-card:focus-visible {
+  border-color: currentColor;
+}
+.guild-stat-card small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.guild-stat-card strong {
+  font-size: 24px;
+  line-height: 1.2;
+}
+
+.guild-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.guild-tab {
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--ux-surface, var(--card));
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: transform .15s ease, background-color .18s ease, border-color .18s ease;
+}
+
+.guild-tab:hover {
+  transform: translateY(-1px);
+}
+
+.guild-tab.is-active {
+  background: var(--accent, #2563eb);
+  border-color: var(--accent, #2563eb);
+  color: #fff;
+  font-weight: 600;
+}
+.guild-card-list {
+  display: grid;
+  gap: 14px;
+}
+
+.guild-quest-card {
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset, rgba(127, 127, 127, .04));
+  display: grid;
+  gap: 10px;
+}
+.guild-badge.is-mark {
+  font-weight: 700;
+}
+
+.guild-badge.is-active {
+  color: #15803d;
+  border-color: rgba(21, 128, 61, .35);
+  background: rgba(21, 128, 61, .08);
+}
+
+.guild-badge.is-withdrawn,
+.guild-badge.is-banned {
+  color: #b91c1c;
+  border-color: rgba(185, 28, 28, .35);
+  background: rgba(185, 28, 28, .08);
+}
+
+.guild-badge.is-pending {
+  color: #b45309;
+  border-color: rgba(217, 119, 6, .4);
+  background: rgba(245, 158, 11, .14);
+}
+@media (max-width: 680px) {
+  .guild-pane .guild-toolbar {
+    align-items: stretch;
+  }
+
+  .guild-pane .guild-toolbar > input[type="search"],
+  .guild-pane .guild-toolbar > .toolbar-field {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .guild-pane .guild-toolbar > .toolbar-field select {
+    width: 100%;
+  }
+
+}

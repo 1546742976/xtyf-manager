@@ -1,10 +1,22 @@
+{% if me.workspace_layout %}
+<fieldset class="palette-options layout-options" {% if me.must_change_password %}disabled{% endif %}>
+  <legend>界面布局</legend>
+  {% for layout, label, hint in [('classic', '经典', '侧栏导航'), ('clarity', '晴空', '简洁顶栏')] %}
+  <button type="button" class="palette-option layout-option" data-layout-choice="{{ layout }}" aria-pressed="{{ 'true' if me.workspace_layout == layout else 'false' }}">
+    <span class="palette-preview layout-preview" aria-hidden="true"><i></i><b></b><b></b></span>
+    <span><strong>{{ label }}</strong> {{ hint }}</span>
+  </button>
+  {% endfor %}
+  <p role="status" aria-live="polite" data-layout-result class="ux-account-result"></p>
+</fieldset>
+{% endif %}
 <fieldset class="theme-mode-options" {% if me.must_change_password %}disabled{% endif %}>
   <legend>显示模式</legend>
   {% for mode, label in [('light','亮色'), ('dark','暗色'), ('system','跟随系统')] %}
   <label><input type="radio" name="{{ theme_control_id }}-mode" data-theme-mode-choice value="{{ mode }}">{{ label }}</label>
   {% endfor %}
 </fieldset>
-{% for mode, label, palettes in [('light','亮色配色',[('silver','Mistral 暖橙'),('rm-light','RM 机甲红蓝'),('mist','云雾绿'),('paw','奶霜猫爪粉'),('custom-light','自定义浅色')]),('dark','暗色配色',[('space','GitHub 暗黑'),('rm-dark','黑白极简'),('graphite','石墨灰金'),('xueli','雪梨星语'),('custom-dark','自定义深色')])] %}
+{% for mode, label, palettes in [('light','亮色配色',[('silver','晴空蓝' if clarity else 'Mistral 暖橙'),('rm-light','RM 机甲红蓝'),('mist','云雾绿'),('paw','奶霜猫爪粉'),('custom-light','自定义浅色')]),('dark','暗色配色',[('space','GitHub 暗黑'),('rm-dark','黑白极简'),('graphite','石墨灰金'),('xueli','雪梨星语'),('custom-dark','自定义深色')])] %}
 <fieldset class="palette-options" {% if me.must_change_password %}disabled{% endif %}>
   <legend>{{ label }}</legend>
   {% for palette, name in palettes %}

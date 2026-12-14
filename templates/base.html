@@ -1,5 +1,6 @@
 <!-- Shared authenticated workspace shell; login keeps its standalone layout. -->
 <!DOCTYPE html>
+{% set clarity = me and me.workspace_layout == 'clarity' %}
 <html lang="zh-CN" {% include "_theme_attributes.html" %} {% if page == 'login' %}data-page="login"{% endif %}>
 <head>
 <link rel="icon" href="{{ url_for('static', filename='pwa/icon-192.png') }}">
@@ -11,16 +12,23 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='ui.css') }}">
   {% if me %}<link rel="stylesheet" href="{{ url_for('static', filename='image-viewer.css') }}">{% endif %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='clarity/workspace.css' if clarity else 'workspace.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='collaboration.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='apple.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='clarity/controls.css' if clarity else 'classic.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='task-center.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='item-topics.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='themes.css') }}">
   {% if me %}<link rel="stylesheet" href="{{ url_for('static', filename='site-updates.css') }}">{% endif %}
   {% if page == 'account' %}<link rel="stylesheet" href="{{ url_for('static', filename='account-avatar.css') }}">{% endif %}
   {% if page == 'assets' %}<link rel="stylesheet" href="{{ url_for('static', filename='assets.css') }}">{% endif %}
-  {% if page == 'guild' %}<link rel="stylesheet" href="{{ url_for('static', filename='guild-hub.css') }}">{% endif %}
+  {% if page == 'guild' %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='clarity/guild.css' if clarity else 'guild-classic.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='guild-hub.css') }}">
+  {% endif %}
+  {% if clarity and page == 'dashboard' %}<link rel="stylesheet" href="{{ url_for('static', filename='clarity/dashboard.css') }}">{% endif %}
+  {% if clarity and page == 'tasks' %}<link rel="stylesheet" href="{{ url_for('static', filename='clarity/tasks.css') }}">{% endif %}
+  {% if clarity and page == 'discussions' %}<link rel="stylesheet" href="{{ url_for('static', filename='clarity/collaboration.css') }}">{% endif %}
   {% if association_web and page == 'login' %}<link rel="stylesheet" href="{{ url_for('static', filename='association-login.css') }}">{% endif %}
 </head>
 <body class="{% if me %}ws-app{% endif %}">

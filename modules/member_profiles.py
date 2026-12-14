@@ -211,11 +211,21 @@ def account_profile():
 def account_preferences():
     actor = current_user()
     if request.method == "GET":
-        return jsonify(ok=True, **preferences(actor))
+        return jsonify(ok=True, workspace_layout=actor["workspace_layout"], **preferences(actor))
     data = request.get_json(silent=True)
     saved = preferences(actor)
     if not isinstance(data, dict):
         return jsonify(ok=False, error="外观设置格式不正确"), 400
+    if set(data) == {"workspace_layout"}:
+        layout = data["workspace_layout"]
+        if layout not in ("classic", "clarity"):
+            return jsonify(ok=False, error="请选择有效的界面布局"), 400
+        # Layout and palette saves may arrive from different tabs or client versions.
+        # Each updates only its own columns, without revoking the current session.
+        db = get_db()
+        with db:
+            db.execute("UPDATE members SET workspace_layout=? WHERE id=?", (layout, actor["id"]))
+        return jsonify(ok=True, workspace_layout=layout)
     if set(data) == {"theme"}:
         # Existing two-mode clients may still switch without losing a palette.
         if not isinstance(data["theme"], str) or data["theme"] not in {"light", "dark"}:

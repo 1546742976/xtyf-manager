@@ -1,22 +1,58 @@
 {# The same role-aware navigation is shared by dashboard, task, member, funds and invoice pages. #}
 <svg class="ws-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  {% if clarity %}
+  <symbol id="ws-assets" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M8 4.3l9 5"/></symbol>
+  <symbol id="ws-planning" viewBox="0 0 24 24"><path d="M3 3v17h18M7 6h6m-3 5h8m-4 5h6"/></symbol>
+  <symbol id="ws-shield" viewBox="0 0 24 24"><path d="M12 2c2 2 6 3 9 3v6c0 5-4 9-9 11-5-2-9-6-9-11V5c3 0 7-1 9-3Z"/><path d="m8.5 12 2.5 2.5 5-5"/></symbol>
+  <symbol id="ws-alert" viewBox="0 0 24 24"><path d="M10 4 2 18a2 2 0 0 0 2 3h16a2 2 0 0 0 2-3L14 4a2.3 2.3 0 0 0-4 0ZM12 10v4m0 3v.1"/></symbol>
+  <symbol id="ws-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="ws-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h3"/></symbol>
+  <symbol id="ws-refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M20 10A8.3 8.3 0 0 0 5 7M4 14a8.3 8.3 0 0 0 15 3"/></symbol>
+  <symbol id="ws-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="ws-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="ws-export" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+  {% endif %}
   <symbol id="ws-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
   <symbol id="ws-tasks" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="m9 10 2 2 4-4M9 16h6"/></symbol>
   <symbol id="ws-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 6a3 3 0 0 1 0 6m1 4a5 5 0 0 1 3 4"/></symbol>
   <symbol id="ws-money" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="15" rx="2"/><path d="M2 11h20M5 6V4a2 2 0 0 1 2-2h12"/></symbol>
   <symbol id="ws-invoice" viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3zM9 8h6M9 12h6"/></symbol>
   <symbol id="ws-discussions" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4V5z"/><path d="M8 9h8M8 12h5"/></symbol>
+  {% if clarity %}
+  <symbol id="ws-guild" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m16.5 7.5-3 6-6 3 3-6z"/></symbol>
+  <symbol id="ws-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m9.5 4 .6-2h3.8l.6 2 2.1 1.2 2.2-.4 1.9 3.3-1.4 1.7v4.4l1.4 1.7-1.9 3.3-2.2-.4-2.1 1.2-.6 2h-3.8l-.6-2-2.1-1.2-2.2.4-1.9-3.3 1.4-1.7V9.8L3.3 8.1l1.9-3.3 2.2.4z"/></symbol>
+  {% else %}
   <symbol id="ws-guild" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9.5 11.5l2 2 3.5-4"/></symbol>
   <symbol id="ws-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></symbol>
+  {% endif %}
   <symbol id="ws-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2"/></symbol>
   <symbol id="ws-exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m4-4 4-4-4-4m-9 4h13"/></symbol>
 </svg>
 <aside class="workspace-sidebar" id="workspace-sidebar" aria-label="主导航">
+  {% if clarity %}
+  <div class="ws-brand-row">
+    <a class="ws-brand" href="{{ url_for('index') }}" aria-label="巡天御风工作台">
+      <span class="ws-brand-mark" aria-hidden="true">{% include "_brand_mark.html" %}</span>
+      <span class="ws-brand-text"><strong>巡天御风</strong></span>
+    </a>
+    <button class="ws-menu-dismiss" type="button" aria-label="关闭主导航">
+      <svg class="ws-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M5 19 19 5"/></svg>
+    </button>
+  </div>
+  {% else %}
   <a class="ws-brand" href="{{ url_for('index') }}" aria-label="巡天御风工作台">
     <span class="ws-brand-mark" aria-hidden="true">{% include "_brand_mark.html" %}</span>
     <span class="ws-brand-text"><strong>巡天御风</strong><small>TEAM MANAGEMENT</small></span>
   </a>
+  {% endif %}
   <nav class="ws-nav" aria-label="业务工作区">
+    {% if clarity %}
+    <div class="ws-nav-group ws-nav-main">
+      <div class="ws-nav-caption">工作空间</div>
+      {% if me.role != "reserve" %}
+      <a href="{{ url_for('index') }}" class="ws-nav-link{% if page == 'dashboard' %} is-active{% endif %}"{% if page == 'dashboard' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-grid"/></svg>工作台</a>
+      {% endif %}
+    {% else %}
     {% if me.role != "reserve" %}
     <div class="ws-nav-group">
       <div class="ws-nav-caption">工作空间</div>
@@ -26,33 +62,85 @@
     <div class="ws-nav-group">
       <div class="ws-nav-caption">团队协作</div>
       {% if assets_enabled and me.role != "reserve" %}<a href="/assets" class="ws-nav-link{% if page == 'assets' %} is-active{% endif %}"{% if page == 'assets' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-grid"/></svg>资产管理</a>{% endif %}
+    {% endif %}
       <a href="{{ url_for('tasks') }}" class="ws-nav-link{% if page == 'tasks' %} is-active{% endif %}"{% if page == 'tasks' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-tasks"/></svg>任务中心</a>
       {% if not packaged_client and can_manage_guild %}
       <a href="{{ url_for('guild_hub.index') }}" class="ws-nav-link{% if page == 'guild' %} is-active{% endif %}"{% if page == 'guild' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-guild"/></svg>冒险家协会</a>
       {% endif %}
       <a href="{{ url_for('discussions.index') }}" class="ws-nav-link{% if page == 'discussions' %} is-active{% endif %}"{% if page == 'discussions' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-discussions"/></svg>协作<span id="collab-unread" class="nav-badge" style="display:none" hidden aria-label="协作未读消息">0</span></a>
-      {% if me.role in ('admin', 'manager') %}
-      <a href="{{ url_for('manage') }}" class="ws-nav-link{% if page == 'manage' %} is-active{% endif %}"{% if page == 'manage' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-tasks"/></svg>任务管理</a>
+    {% if clarity %}</div>{% endif %}
+    {% if me.role in ('admin', 'manager') %}
+    {% if clarity %}
+    <div class="ws-nav-group ws-dropdown">
+      <span class="ws-nav-caption">团队管理</span>
+      <button class="ws-nav-trigger" type="button" aria-controls="ws-team" aria-expanded="false">团队<svg class="ws-icon" aria-hidden="true"><use href="#ws-next"/></svg></button>
+      <div id="ws-team" class="ws-nav-panel">
+    {% endif %}
+      <a href="{{ url_for('manage') }}" class="ws-nav-link{% if page == 'manage' %} is-active{% endif %}"{% if page == 'manage' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="{{ '#ws-planning' if clarity else '#ws-tasks' }}"/></svg>任务管理</a>
       <a href="{{ url_for('members') }}" class="ws-nav-link{% if page == 'members' %} is-active{% endif %}"{% if page == 'members' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-users"/></svg>成员管理</a>
-      {% endif %}
+    {% if clarity %}
+      </div>
     </div>
+    {% endif %}
+    {% endif %}
+    {% if not clarity %}</div>{% endif %}
     {% if me.role != "reserve" %}
+    {% if clarity %}
+    <div class="ws-nav-group ws-dropdown ws-funds-nav">
+      <span class="ws-nav-caption">{{ '财务与资产' if assets_enabled else '财务中心' }}</span>
+      <button class="ws-nav-trigger" type="button" aria-controls="ws-finance" aria-expanded="false">财务<svg class="ws-icon" aria-hidden="true"><use href="#ws-next"/></svg></button>
+      {% if can_review_funds %}<a href="/funds/?review_status=pending" class="ws-nav-link ws-funds-pending" id="fundsPendingBadge" aria-label="待审核资金记录" title="查看待审核资金记录" hidden><span class="nav-badge">0</span></a>{% endif %}
+      <div id="ws-finance" class="ws-nav-panel">
+        {% if assets_enabled and me.role != "reserve" %}<a href="/assets" class="ws-nav-link{% if page == 'assets' %} is-active{% endif %}"{% if page == 'assets' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-assets"/></svg>资产管理</a>{% endif %}
+    {% else %}
     <div class="ws-nav-group">
       <div class="ws-nav-caption">财务中心</div>
       <div class="ws-funds-nav">
+    {% endif %}
         <a href="/funds/" class="ws-nav-link{% if page == 'funds' %} is-active{% endif %}"{% if page == 'funds' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-money"/></svg>资金台账</a>
+        {% if not clarity %}
         {% if can_review_funds %}<a href="/funds/?review_status=pending" class="ws-nav-link ws-funds-pending" id="fundsPendingBadge" aria-label="待审核资金记录" title="查看待审核资金记录" hidden><span class="nav-badge">0</span></a>{% endif %}
       </div>
+        {% endif %}
       <a href="/invoices/" class="ws-nav-link{% if page == 'invoices' %} is-active{% endif %}"{% if page == 'invoices' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-invoice"/></svg>{{ '发票中心' if can_manage_invoices else '我的发票' }}</a>
+      {% if clarity %}</div>{% endif %}
     </div>
+    {% if not clarity %}
     <div class="ws-nav-group">
       <div class="ws-nav-caption">个人中心</div>
-      <a href="{{ url_for('account') }}" class="ws-nav-link{% if page == 'account' %} is-active{% endif %}"{% if page == 'account' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-settings"/></svg>账户设置</a>
-      <a href="{{ url_for('site_updates.timeline') }}" class="ws-nav-link{% if page == 'updates' %} is-active{% endif %}"{% if page == 'updates' %} aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#ws-history"/></svg>更新日志</a>
-      {% if me.role == 'admin' %}<a href="{{ url_for('security.security_page') }}" class="ws-nav-link{% if page == 'security' %} is-active{% endif %}"><svg aria-hidden="true"><use href="#ws-settings"/></svg>权限与审计</a>{% endif %}
+      {% include "_workspace_personal_links.html" %}
     </div>
     {% endif %}
+    {% endif %}
   </nav>
+  {% if clarity %}
+  <div class="ws-sidebar-bottom">
+    <button type="button" class="ws-theme-toggle ws-top-theme-toggle" data-theme-toggle aria-label="切换亮色或暗色" {% if me.must_change_password %}disabled{% endif %}>
+      <svg class="ws-theme-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5 8.5 8.5 0 1 0 20.5 13.2Z"/></svg>
+      <svg class="ws-theme-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg>
+    </button>
+    <div class="ws-dropdown ws-account">
+      <button class="ws-nav-trigger" type="button" aria-controls="ws-profile" aria-expanded="false" aria-label="{{ me.name }}，账户菜单" title="{{ me.name }} · {{ role_names[me.role] }}">
+        {% set avatar_class = "ws-avatar" %}{% include "_account_avatar.html" %}
+      </button>
+      <div id="ws-profile" class="ws-nav-panel">
+        <a class="ws-user-card" href="{{ url_for('account') }}">
+          <span class="ws-user-info"><strong>{{ me.name }}</strong><small>{{ role_names[me.role] }}</small></span>
+          <svg class="ws-icon" aria-hidden="true"><use href="#ws-next"/></svg>
+        </a>
+        {% if me.role != "reserve" %}
+        {% include "_workspace_personal_links.html" %}
+        {% endif %}
+        <span class="theme-decor theme-decor-sidebar" aria-hidden="true"></span>
+        <form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="ws-signout" title="退出登录" aria-label="退出登录"><svg aria-hidden="true"><use href="#ws-exit"/></svg>退出登录</button></form>
+      </div>
+    </div>
+    <div class="ws-appearance-feedback">
+      <p id="sidebar-theme-result" data-theme-result class="ws-theme-result" role="status" aria-live="polite"></p>
+      <button id="sidebar-theme-retry" data-theme-retry class="btn sm" hidden type="button">重试保存主题</button>
+    </div>
+  </div>
+  {% else %}
   <span class="theme-decor theme-decor-sidebar" aria-hidden="true"></span>
   <div class="ws-sidebar-bottom">
     <div class="ws-user-row">
@@ -69,6 +157,7 @@
     <button id="sidebar-theme-retry" data-theme-retry class="btn sm" hidden type="button">重试保存主题</button>
     <form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="ws-signout"><svg aria-hidden="true"><use href="#ws-exit"/></svg>退出登录</button></form>
   </div>
+  {% endif %}
 </aside>
 <div class="ws-sidebar-overlay" data-ws-close aria-hidden="true"></div>
 

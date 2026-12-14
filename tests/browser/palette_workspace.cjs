@@ -4,6 +4,147 @@ const {chromium,webkit,devices}=require('playwright');
 const root=path.resolve(__dirname,'../..'),out=path.join(root,'.venv','palette-workspace-check');fs.mkdirSync(out,{recursive:true});
 const palettes=['silver','rm-light','mist','paw','space','rm-dark','graphite','xueli'];
 const widths=[375,390,767,768,850,1280];
+async function assertClarityNavigation(page, base) {
+  const menu = page.locator('[data-ws-menu]');
+  const drawer = page.locator('#workspace-sidebar');
+  const current = drawer.locator('[aria-current="page"]');
+  await page.setViewportSize({width:850,height:820});
+  await page.goto(base+'/');
+  await page.locator('#dashboard-stats [aria-label]').first().waitFor();
+  const cards = page.locator('.ws-dashboard-stat');
+  assert.deepEqual(await cards.evaluateAll(links => links.map(a => new URL(a.href).searchParams.get('focus'))),
+    ['mine','ongoing','due7','overdue']);
+  await cards.first().focus();
+  await page.evaluate(() => renderWorkspaceDashboard());
+  assert.ok(await cards.first().evaluate(el => document.activeElement === el), 'sync keeps the focused link');
+  assert.equal(await drawer.isVisible(), false);
+  await menu.press('Enter');
+  assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+  assert.equal(await current.getAttribute('href'), '/');
+  assert.equal(await page.locator('.workspace-main').evaluate(el => el.inert), true);
+  assert.ok(await drawer.locator('.ws-menu-dismiss').evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({state:'hidden'});
+  assert.ok(await menu.evaluate(el => document.activeElement === el));
+  await menu.click();
+  await page.setViewportSize({width:851,height:820});
+  await menu.waitFor({state:'hidden'});
+  await page.waitForFunction(() => !document.querySelector('.workspace-main').inert);
+  assert.ok(await current.isVisible());
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  // Use the same role-filtered links with a keyboard at the desktop breakpoint.
+  const team = drawer.locator('[aria-controls="ws-team"]');
+  const finance = drawer.locator('[aria-controls="ws-finance"]');
+  const profile = drawer.locator('[aria-controls="ws-profile"]');
+  const members = drawer.locator('a[href="/members"]');
+  assert.equal(await members.count(), 1);
+  assert.equal(await members.isVisible(), false);
+  assert.ok(await drawer.evaluate(el => el.clientHeight < 72 && el.scrollWidth <= el.clientWidth + 1));
+  await team.press('Enter');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#ws-team a[href="/manage"]').evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  assert.ok(await team.evaluate(el => el === document.activeElement));
+  assert.equal(await members.isVisible(), false);
+  await team.click();
+  await finance.click();
+  assert.equal(await team.getAttribute('aria-expanded'), 'false');
+  assert.ok(await drawer.locator('a[href="/invoices/"]').isVisible());
+  await page.locator('.ws-overview-title h1').click();
+  assert.equal(await finance.getAttribute('aria-expanded'), 'false');
+  const help = page.locator('.ws-explanation summary');
+  const heading = page.locator('.ws-recent h2');
+  const firstTop = (await heading.boundingBox()).y;
+  await help.press('Enter');
+  await page.locator('.ws-explanation .task-tone-legend').waitFor();
+  assert.equal((await heading.boundingBox()).y, firstTop);
+  assert.ok((await help.boundingBox()).x > (await heading.boundingBox()).x);
+  await help.press('Enter');
+  await profile.press('Space');
+  assert.ok(await drawer.locator('form[action="/logout"] button').isVisible());
+  await page.setViewportSize({width:320,height:820});
+  await menu.waitFor();
+  assert.equal(await profile.getAttribute('aria-expanded'), 'false');
+  for (const [url,table,action] of [
+    ['/members','#member-table','[data-member-profile]'],
+    ['/manage','#task-table','[data-edit-task]'],
+  ]) {
+    await menu.click();
+    await drawer.locator('a[href="'+url+'"]').click();
+    await page.waitForURL(base+url);
+    await page.locator(table+' '+action).first().waitFor();
+    assert.equal(await current.getAttribute('href'), url);
+    const row = page.locator(table+' tbody tr').first();
+    const headers = await page.locator(table+' th').allTextContents();
+    assert.deepEqual(await row.locator('td[data-label]').evaluateAll(cells => cells.map(td => td.dataset.label)),
+      headers.slice(0,-1), 'mobile labels keep all desktop fields');
+    assert.ok(await row.evaluate(tr => tr.scrollWidth <= tr.clientWidth + 1));
+    assert.ok(await row.locator(action).evaluate(button => {
+      const r = button.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && r.height >= 44;
+    }), 'edit action fits the phone card');
+    if (url === '/members') {
+      await page.locator('a[href="#member-entry"]').click();
+      await page.locator('#member-entry a[href="#members-roster"]').click();
+      assert.ok(await page.locator('#members-roster').evaluate(el => el === document.activeElement));
+    }
+  }
+  await menu.click();
+  await drawer.locator('a[href="/invoices/"]').click();
+  await page.waitForURL(base+'/invoices/');
+  for (const handler of ['scanDuplicates','organizeFiles','refreshPDF']) {
+    const selector = 'button[onclick="'+handler+'()"]';
+    assert.equal(await page.locator(selector).count(),1);
+    await page.locator('.invoice-jobs-head '+selector).waitFor();
+  }
+  await page.setViewportSize({width:1280,height:900});
+}
+
+async function checkQuickLinks(page, base, text) {
+  await page.goto(base+'/');
+  await page.locator('#quick-links-edit:enabled').click();
+  await page.locator('#quick-links-input').fill(`- [${text}](/tasks)`);
+  await page.locator('#quick-links-toggle').click();
+  await page.locator('#quick-links-preview a').filter({hasText:text}).waitFor();
+  await page.locator('#quick-links-form [type=submit]').click();
+  await page.locator('#quick-links-dialog').waitFor({state:'hidden'});
+  await page.locator('#quick-links-content a').filter({hasText:text}).waitFor();
+}
+
+async function assertLayoutPreferences(page, base) {
+  const choice = name => page.locator(`[data-layout-choice="${name}"]`);
+  const active = name => page.locator(`html[data-workspace-layout="${name}"] [data-layout-choice="${name}"][aria-pressed=true]`);
+  await checkQuickLinks(page, base, '经典链接');
+  await page.goto(base+'/account');
+  await active('classic').waitFor();
+  const url = '**/api/account/preferences';
+  await page.route(url, route => route.fulfill({status:503,json:{ok:false,error:'模拟保存失败'}}), {times:1});
+  await choice('clarity').click();
+  await page.locator('[data-layout-result].error').filter({hasText:'模拟保存失败'}).waitFor();
+  assert.ok(await active('classic').isVisible());
+  await choice('clarity').press('Enter');
+  await active('clarity').waitFor();
+  assert.equal(await page.locator('[data-palette-choice=silver]').innerText(), '晴空蓝');
+  await page.reload();
+  await active('clarity').waitFor();
+  await page.goto(base+'/');
+  await page.locator('#quick-links-content a').filter({hasText:'经典链接'}).waitFor();
+  await checkQuickLinks(page, base, '晴空链接');
+  await assertClarityNavigation(page, base);
+  await page.goto(base+'/account');
+  const username = page.locator('#account-profile-form [name=username]');
+  await username.fill('unsaved-profile-draft');
+  await choice('classic').click();
+  await page.locator('[data-layout-result]').filter({hasText:'保留本页输入'}).waitFor();
+  assert.equal(await username.inputValue(), 'unsaved-profile-draft');
+  assert.equal(await choice('classic').getAttribute('aria-pressed'), 'true');
+  await page.goto(base+'/');
+  await page.locator('#quick-links-content a').filter({hasText:'晴空链接'}).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-workspace-layout'), 'classic');
+  assert.equal(await page.locator('.ws-nav-trigger').count(), 0);
+  assert.ok(await page.locator('#workspace-sidebar a[href="/members"]').isVisible());
+}
+
 // The vector fills its native viewBox; ensure rounded logo hosts cannot cut it off.
 async function assertCompleteLogo(page, selector) {
  const logo=await page.locator(selector).evaluate(host=>{
@@ -54,6 +195,9 @@ async function assertSidebarUnreadBadge(page, url) {
    await page.goto(base+url);
    await assertSidebarUnreadBadge(page,url);
   }
+
+  await assertLayoutPreferences(page,base);
+  results.push('classic and clarity, retained drafts, quick links, keyboard and responsive navigation');
 
   for(const [i,palette] of palettes.entries()){
    await page.setViewportSize({width:1280,height:900});
@@ -119,6 +263,17 @@ async function assertSidebarUnreadBadge(page, url) {
     await p.goto(base+'/');
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await p.screenshot({path:path.join(out,'webkit-iphone13-xueli.png'),fullPage:true});
+    await p.goto(base+'/account');
+    await p.locator('[data-layout-choice=clarity]').tap();
+    await p.locator('html[data-workspace-layout=clarity][data-palette=xueli]').waitFor();
+    await p.locator('[data-ws-menu]').tap();
+    await p.locator('#workspace-sidebar a[href="/tasks"]').tap();
+    await p.waitForURL(base+'/tasks');
+    assert.equal(await p.locator('html').getAttribute('data-workspace-layout'),'clarity');
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await p.goto(base+'/account');
+    await p.locator('[data-layout-choice=classic]').tap();
+    await p.locator('html[data-workspace-layout=classic][data-palette=xueli]').waitFor();
     results.push({engine:'WebKit',device:'iPhone 13 emulation',passed:true});
   }
   fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({ok:true,results,webkitAvailable,realDevices:false},null,2));console.log('PALETTES_OK '+JSON.stringify({palettes:8,widths:6,results,realDevices:false}));

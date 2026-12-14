@@ -72,7 +72,15 @@ function renderMemberTable() {
     members
       .map(
         (member) =>
-          `<tr><td>${Number(member.id)}</td><td>${esc(member.name)}</td><td>${esc(member.username)}</td><td>${esc(memberGroups(member).join("、") || "未分组")}</td><td>${esc(memberVehicleGroups(member).join("、") || "未分组")}</td><td>${member.is_deleted ? esc(roleName(member.role)) : (admin ? roleSelect(member) : esc(roleName(member.role)))}</td><td>${member.is_deleted ? "已删除" : (member.is_active ? "在职" : "停用")}${member.must_change_password ? " / 待改初始密码" : ""}</td><td class="nowrap">${member.is_deleted
+          `<tr>
+            <td data-label="ID">${Number(member.id)}</td>
+            <td data-label="姓名">${esc(member.name)}</td>
+            <td data-label="用户名">${esc(member.username)}</td>
+            <td data-label="专业组">${esc(memberGroups(member).join("、") || "未分组")}</td>
+            <td data-label="造车组别">${esc(memberVehicleGroups(member).join("、") || "未分组")}</td>
+            <td data-label="角色">${member.is_deleted ? esc(roleName(member.role)) : (admin ? roleSelect(member) : esc(roleName(member.role)))}</td>
+            <td data-label="状态">${member.is_deleted ? "已删除" : (member.is_active ? "在职" : "停用")}${member.must_change_password ? " / 待改初始密码" : ""}</td>
+            <td class="nowrap">${member.is_deleted
             ? admin ? `<button class="btn ghost sm" type="button" data-member-restore="${Number(member.id)}">恢复账号</button>` : ""
             : admin
               ? `<button class="btn ghost sm" type="button" data-member-profile="${Number(member.id)}">编辑资料</button>${Number(member.id) !== Number(state.me?.id) ? `<button class="btn ghost sm" type="button" data-member-delete="${Number(member.id)}">删除</button>` : ""}`

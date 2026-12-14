@@ -1,0 +1,20 @@
+  <div class="split member-entry-layout">
+    <form id="member-form" class="form-grid member-create-form" aria-labelledby="member-create-title">
+      <h3 class="span-2 member-form-title" id="member-create-title">{% if clarity %}<svg class="ws-icon" aria-hidden="true"><use href="#ws-users"/></svg>{% endif %}添加单个成员</h3>
+      <label>姓名<input name="name" maxlength="64" required></label>
+      <label>用户名（默认姓名）<input name="username" maxlength="64"></label>
+      <label{% if me.role != 'admin' %} class="span-2"{% endif %}>初始密码（留空随机生成）<input name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" placeholder="8 至 1024 位"></label>
+      {% if me.role == 'admin' %}
+      <label>角色<select name="role"><option value="member">成员</option><option value="reserve">梯队队员</option><option value="manager">项管</option><option value="admin">超级管理员</option></select></label>
+      {% endif %}
+      <fieldset class="span-2"><legend>专业组（技能方向，可多选）</legend><div id="member-create-groups" class="choice-host"></div></fieldset>
+      <fieldset class="span-2"><legend>造车组别（可多选）</legend><div id="member-create-projects" class="choice-host"></div></fieldset>
+      <div class="member-form-actions"><button class="btn primary" type="submit">添加成员</button><p class="form-message" role="alert"></p></div>
+    </form>
+    <form id="import-form" class="form-grid member-import-form" aria-labelledby="member-import-title">
+      <h3 class="span-2 member-form-title" id="member-import-title">{% if clarity %}<svg class="ws-icon" aria-hidden="true"><use href="#ws-invoice"/></svg>{% endif %}批量导入</h3>
+      <label class="span-2">每行：姓名,专业组1;专业组2[,用户名]<textarea name="text" rows="8" placeholder="张三,视觉;电控&#10;李四,机械,lisi"></textarea></label>
+      <fieldset class="span-2"><legend>为本批次成员选择造车组别（可多选）</legend><div id="member-import-projects" class="choice-host"></div></fieldset>
+      <div class="member-form-actions"><button class="btn" type="submit">批量导入</button><p class="form-message" role="alert"></p></div>
+    </form>
+  </div>

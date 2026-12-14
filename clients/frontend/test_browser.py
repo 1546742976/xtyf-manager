@@ -194,6 +194,17 @@ def run():
             wait_until(page,"window.XTYF.bootstrap.me.theme_mode==='light'")
             assert frame.locator('html').get_attribute('data-theme')=='light'
             results.append('theme persists across local routes and native back restores previous page')
+            frame.locator('[data-layout-choice="clarity"]').click()
+            frame.locator('html[data-workspace-layout="clarity"] [data-layout-choice="clarity"][aria-pressed=true]').wait_for()
+            assert page.evaluate("XTYF.bootstrap.me.workspace_layout") == 'clarity'
+            page.evaluate("XTYF.navigate('/funds/')")
+            frame.locator('html[data-workspace-layout="clarity"] .ledger-summary').wait_for()
+            page.evaluate("XTYF.navigate('/account')")
+            wait_theme_initialized(page)
+            frame.locator('[data-layout-choice="classic"]').click()
+            frame.locator('html[data-workspace-layout="classic"] [data-layout-choice="classic"][aria-pressed=true]').wait_for()
+            assert page.evaluate("XTYF.bootstrap.me.workspace_layout") == 'classic'
+            results.append('account layout switch survives native navigation and restores the sidebar')
             page.evaluate("XTYF.navigate('/invoices/')")
             frame.locator('#fileInput').wait_for(state='attached')
             frame.locator('#fileInput').evaluate("el=>{el.onchange=null;el.click();}")

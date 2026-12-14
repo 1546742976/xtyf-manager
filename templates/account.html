@@ -2,13 +2,33 @@
 {% block title %}账户设置{% endblock %}
 {% block content %}
 <div class="ux-page-head">
+  {% if clarity %}
+  <div><h1>账户设置</h1>
+    <p>如需更改姓名，请联系超级管理员</p></div>
+  {% if not me.must_change_password %}
+  <nav class="ws-section-links" aria-label="跳至账户设置">
+    <a href="#account-password-title">密码</a>
+    <a href="#account-email-title">邮件</a>
+    <a href="#appearance-title">外观</a>
+    {% if pwa_enabled and not packaged_client %}<a href="#pwa-title">应用</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% else %}
   <div><p class="ux-eyebrow">WORKSPACE / ACCOUNT</p><h1>账户设置</h1>
     <p>维护个人登录名、专业组和造车组别，安全更新密码；姓名由超级管理员统一维护。</p></div>
+  {% endif %}
 </div>
 {% if me.must_change_password %}<p class="panel error account-password-warning" role="alert">当前使用的是初始或重置密码。请先设置一个与当前密码不同的新密码，之后才能进入工作区。</p>{% endif %}
 <div class="ux-account-grid{% if me.must_change_password %} ux-account-password-required{% endif %}">
   <section class="panel ux-account-profile" aria-label="账户资料">
+    {% if clarity %}
+    <div class="account-identity">
+      {% set avatar_class = "ux-account-avatar" %}{% include "_account_avatar.html" %}
+      <h2>个人信息</h2>
+    </div>
+    {% else %}
     {% set avatar_class = "ux-account-avatar" %}{% include "_account_avatar.html" %}
+    {% endif %}
     {% if not me.must_change_password %}<div class="account-avatar-editor" id="avatar-editor" hidden>
       <div class="account-avatar-actions">
         <button type="button" class="btn" id="avatar-change">更换头像</button>
@@ -19,7 +39,9 @@
       <p class="ux-note">支持 JPG、PNG、WebP 静态图片，最大 10 MiB。选择后可调整裁剪范围。</p>
       <p id="avatar-result" class="ux-account-result" role="status" aria-live="polite"></p>
     </div>{% endif %}
+    {% if not clarity %}
     <h2>个人信息</h2>
+    {% endif %}
     {% if has_guild_file and not me.must_change_password %}<p><a class="btn" href="{{ url_for('promotions.archive') }}">我的酒馆档案</a></p>{% endif %}
     {% include "_ios_install.html" %}
     <dl class="ux-account-info">
@@ -60,7 +82,7 @@
   {% include "_email_settings.html" %}
     <section class="panel appearance-panel ux-account-appearance" aria-labelledby="appearance-title">
       <h2 id="appearance-title">外观</h2>
-      <p class="appearance-description">选择适合你的工作界面，主题会随账户同步到其他设备。</p>
+      <p class="appearance-description">布局、显示模式和配色会随账户同步到其他设备。</p>
       {% set theme_control_id = "account" %}{% include "_theme_choices.html" %}
       <p id="theme-result" data-theme-result class="ux-account-result" role="status" aria-live="polite">{% if me.must_change_password %}修改初始密码后即可设置外观。{% endif %}</p>
       <button id="theme-retry" data-theme-retry class="btn" hidden type="button">重试保存主题</button>

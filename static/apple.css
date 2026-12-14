@@ -1,4 +1,4 @@
-/* Apple-inspired visual layer. Load last on every workspace, including finance. */
+/* Shared controls and business pages. The selected workspace provides its own frame. */
 :root {
   color-scheme: light;
   --bg: #f5f5f7;
@@ -27,13 +27,14 @@
   --ux-teal: var(--muted);
   --ux-green: var(--green);
   --ux-danger: var(--red);
-  --ux-radius: 16px;
+  --ux-radius: var(--radius-card);
   --ux-shadow: var(--shadow);
   --accent: var(--primary);
   --surface-inset: #f9f9fb;
   --surface-hover: #f0f0f3;
   --control-border: #b9b9c1;
   --radius-control: 10px;
+  --radius-button: var(--radius-control);
   --radius-card: 16px;
   --sidebar-width: 248px;
   --collab-soft: var(--surface-inset);
@@ -125,96 +126,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
   outline-offset: 3px !important;
 }
 
-/* Quiet, translucent workspace chrome. */
-.workspace-sidebar {
-  width: var(--sidebar-width);
-  background: var(--sidebar-bg);
-  color: var(--text);
-  border-right: 1px solid var(--border);
-  box-shadow: none;
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-}
-.ws-brand, .ws-brand:hover { color: var(--text) !important; padding: 32px 24px 20px; gap: 12px; }
-.ws-brand-mark, .login-mark {
-  display: grid; place-items: center; flex: none;
-  /* SVG geometry reaches its viewBox edge; never mask it at rounded corners. */
-  background: transparent; overflow: visible;
-  width: 42px; height: 42px; border-radius: 12px;
-}
-.brand-logo {
-  display: block;
-  box-sizing: border-box;
-  width: 100%; height: 100%;
-  /* Inset the artwork within both 42px sidebar and 56px sign-in marks. */
-  padding: 8%;
-  object-fit: contain;
-}
-.ws-brand-text strong { font-size: 18px; font-weight: 650; letter-spacing: -.02em; }
-.ws-brand-text small { color: var(--muted); font-size: 9px; letter-spacing: .1em; margin-top: 3px; }
-.ws-nav { padding: 4px 16px 24px; }
-.ws-nav-group { margin: 24px 0; }
-.ws-nav-caption { color: var(--muted); font-size: 11px; font-weight: 500; letter-spacing: .03em; padding: 0 12px 8px; }
-.ws-nav-link {
-  color: var(--dark) !important; font-size: 14px; font-weight: 500;
-  min-height: 44px; padding: 10px 12px; gap: 12px; border-radius: 10px;
-  margin: 4px 0; transition: background .2s, color .2s;
-}
-.ws-nav-link svg { width: 19px; height: 19px; color: var(--muted); stroke-width: 1.65; }
-.ws-nav-link:hover, .ws-signout:hover { background: var(--surface-hover); color: var(--text) !important; }
-.ws-nav-link.is-active { background: var(--surface-selected); color: var(--brand-text) !important; font-weight: 600; }
-.ws-nav-link.is-active svg { color: var(--brand-text); }
-.ws-nav-link.is-active::before { display: none; }
-.ws-sidebar-bottom { margin: 0 16px 20px; padding-top: 12px; border-top-color: var(--border); }
-.ws-user-card { color: var(--text) !important; padding: 8px; min-height: 52px; border-radius: 12px; }
-.ws-user-card:hover { background: var(--surface-hover); }
-.ws-user-row { display: flex; align-items: center; gap: 4px; }
-.ws-user-row .ws-user-card { flex: 1; min-width: 0; }
-.ws-user-row .ws-user-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-theme-toggle { -webkit-appearance: none; appearance: none; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border: 1px solid var(--control-border); border-radius: 12px; color: var(--text); background: var(--card); cursor: pointer; }
-.ws-theme-toggle:hover { background: var(--surface-hover); }
-.ws-theme-toggle:disabled { opacity: .5; cursor: wait; }
-.ws-theme-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.ws-theme-toggle .ws-theme-sun, :root[data-theme="dark"] .ws-theme-toggle .ws-theme-moon { display: none; }
-:root[data-theme="dark"] .ws-theme-toggle .ws-theme-sun { display: block; }
-.ws-theme-result.error { margin: 6px 8px; font-size: 12px; overflow-wrap: anywhere; }
-.ws-avatar, .ws-top-avatar { background: var(--surface-neutral); color: var(--dark); font-weight: 600; border-radius: 50%; }
-.ws-avatar { width: 38px; height: 38px; }
-.ws-user-info strong { font-size: 13px; font-weight: 600; }
-.ws-user-info small { color: var(--muted); font-size: 12px; }
-button.ws-signout { color: var(--muted) !important; font-size: 13px; min-height: 44px; padding: 10px 8px; }
-.workspace-main { margin-left: var(--sidebar-width); }
-.workspace-topbar {
-  min-height: 72px; padding: 0 40px;
-  background: var(--topbar-bg); border-bottom: 1px solid var(--border);
-  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-}
-.ws-breadcrumb, .ws-breadcrumb a, .ws-top-user { color: var(--muted) !important; font-size: 13px; }
-.ws-breadcrumb strong { color: var(--text); font-weight: 500; }
-.ws-breadcrumb-sep { color: var(--muted); }
-.ws-top-user { min-height: 44px; }
-.ws-top-avatar { width: 32px; height: 32px; }
-.ws-menu-toggle { width: 44px; height: 44px; border-radius: 12px; border-color: var(--border); background: var(--card); }
-.ws-menu-toggle span { background: var(--text); }
-.ws-app .workspace-main > .container,
-.ws-app .workspace-main > .container-fluid,
-.ws-app .workspace-content > :is(.container, .container-fluid) { padding: 36px 40px 48px !important; max-width: 1680px !important; margin: 0 auto !important; }
-.ws-app .workspace-main .page-head { padding: 36px 40px 0 !important; max-width: 1680px !important; margin: 0 auto; }
-.ux-eyebrow { color: var(--muted); font-size: 10px !important; font-weight: 600; letter-spacing: .14em; margin-bottom: 10px !important; }
-.ws-app .workspace-main .ux-page-head h1, .ws-app .workspace-main .page-head h1 {
-  color: var(--text); font-size: clamp(28px, 2.6vw, 36px) !important;
-  font-weight: 650; line-height: 1.2; letter-spacing: -.045em; margin-bottom: 10px;
-}
-.ws-app .ux-page-head { margin-bottom: 32px; gap: 20px; }
 .ux-page-head p:not(.ux-eyebrow), .ux-head-sub { font-size: 14px; color: var(--muted); line-height: 1.7; }
-.ux-page-actions { gap: 12px; }
-.ws-app .ux-page-actions .btn { min-height: 44px; }
-.sync-status { color: var(--green); font-size: 12px; }
-.sync-status.sync-error { color: var(--red); }
 
 /* Shared cards, controls and data surfaces. */
 .panel, .ux-panel, .table-wrap, .login-card, .ws-dashboard-card,
-.ws-dashboard-stat, .stat, .stat-card, .ux-funds .card, .invoice-jobs {
+:where([data-workspace-layout="classic"]) .ws-dashboard-stat, .stat, .stat-card, .ux-funds .card, .invoice-jobs {
   background: var(--card); border: 1px solid var(--border);
   border-radius: var(--radius-card) !important; box-shadow: var(--shadow) !important;
 }
@@ -224,8 +140,8 @@ button.ws-signout { color: var(--muted) !important; font-size: 13px; min-height:
 .panel h2, .ws-dashboard-card h2 { font-size: 18px !important; font-weight: 600; margin: 0 0 18px; }
 .btn, .ws-app .btn, .ws-app .page-head .actions button,
 .toolbar .text-btn, .detail-actions button, .pagination button, .invoice-jobs-head button {
-  min-height: 44px; padding: 10px 18px; font-size: 13px; font-weight: 500;
-  border-radius: var(--radius-control) !important;
+  min-height: 44px; padding: var(--button-padding, 10px 18px); font-size: 13px; font-weight: var(--button-weight, 500);
+  border-radius: var(--radius-button) !important;
   transition: background .2s, border-color .2s, box-shadow .2s;
 }
 .btn { border-color: var(--border); color: var(--text); background: var(--card); }
@@ -241,7 +157,7 @@ button.ws-signout { color: var(--muted) !important; font-size: 13px; min-height:
   background: var(--primary-dark) !important; border-color: var(--primary-dark) !important;
 }
 .btn.danger { background: var(--red); border-color: var(--red); color: var(--on-primary); }
-.btn.sm, .btn-sm, .pagination button { min-height: 36px; padding: 6px 12px; font-size: 12px; border-radius: 9px !important; }
+.btn.sm, .btn-sm, .pagination button { min-height: 36px; padding: 6px 12px; font-size: 12px; border-radius: var(--radius-small-button,9px) !important; }
 button:active:not(:disabled), .btn:active:not(:disabled) { filter: brightness(.96); }
 .business-feedback { position: fixed; z-index: 20000; bottom: 20px; right: 20px; width: min(440px, calc(100vw - 40px)); padding: 14px; border: 1px solid var(--control-border); border-radius: 12px; background: var(--card); color: var(--text); box-shadow: var(--shadow); display: flex; gap: 12px; align-items: center; }
 .business-feedback[hidden] { display: none; }
@@ -274,9 +190,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary) !import
   #create-form .task-create-dependencies, #create-form .task-create-details { grid-column: 1 / -1; }
 }
 .toolbar, .filter-bar { background: var(--card); padding: 16px !important; border-radius: var(--radius-card) !important; gap: 12px !important; margin-bottom: 24px; }
-.seg { padding: 4px; gap: 3px; border: 0; background: var(--surface-neutral); border-radius: 10px; }
-.seg button { min-height: 36px; padding: 6px 14px; border-radius: 9px; font-size: 13px; color: var(--muted); }
-.seg button.active { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 .stat, .stat-card { border-left: 1px solid var(--border) !important; border-top: 1px solid var(--border); padding: 22px; }
 .stat-value, .stat-card .value { font-size: 30px; letter-spacing: -.04em; font-weight: 600; line-height: 1.3; }
 .stat-label, .stat-card .label { font-size: 13px !important; margin-top: 6px; }
@@ -310,30 +223,6 @@ tbody tr:hover td { background: var(--surface-inset); }
 .catalog-block, .revision { border-radius: 16px; }
 .choice-item { min-height: 40px; align-items: center !important; border-radius: 10px; }
 
-/* Overview: typography-led metrics and tidy icon tiles. */
-.ws-dashboard-stats { gap: 20px; margin-bottom: 24px; }
-.ws-dashboard-stat { padding: 24px; min-height: 156px; }
-.ws-dashboard-stat .ws-label { color: var(--muted); font-size: 13px; font-weight: 500; }
-.ws-dashboard-stat .ws-value { color: var(--text); font-size: clamp(32px, 3vw, 42px); font-weight: 600; letter-spacing: -.055em; line-height: 1.25; margin: 10px 0; }
-.ws-dashboard-stat .ws-footnote { color: var(--muted); font-size: 11px; }
-.ws-dashboard-grid { grid-template-columns: minmax(0, 1.45fr) minmax(300px, .85fr); gap: 24px; }
-.ws-dashboard-card { padding: 28px; }
-.ws-dashboard-aside { gap: 24px; }
-.ws-section-lead { gap: 16px; align-items: flex-start; }
-.ws-section-lead h2 { margin: 0 !important; }
-.ws-dashboard-card .ws-subtitle { color: var(--muted); font-size: 12px; margin-top: 6px; }
-.ws-section-lead a { font-size: 12px; white-space: nowrap; padding-top: 4px; }
-.ws-task-row-title strong { font-weight: 500; }
-.ws-task-row-title small, .ws-task-row .ws-task-date { color: var(--muted); font-size: 11px; }
-.ws-quick-grid { gap: 12px; margin-top: 20px; }
-.ws-quick-link {
-  background: var(--surface-inset); border: 1px solid var(--border); border-radius: 16px;
-  padding: 18px; gap: 14px; min-height: 108px; color: var(--text) !important;
-  font-size: 13px; font-weight: 500; transition: background .2s, border-color .2s;
-}
-.ws-quick-link:hover { background: var(--ux-brand-soft); border-color: var(--collab-selected-border); }
-.ws-quick-link svg { width: 22px; height: 22px; fill: none; stroke: var(--primary); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.ws-page-help { color: var(--muted); font-size: 13px; line-height: 1.9; margin: 0; }
 .task-plan-dates { color: var(--muted); font-size: 12px; margin: 12px 0 0; }
 .modal-mask > .modal.schedule-dialog { max-width: 1120px; padding: 0; overflow: hidden; }
 .schedule-shell { display: flex; flex-direction: column; max-height: 88vh; max-height: 88dvh; }
@@ -400,14 +289,8 @@ tbody tr:hover td { background: var(--surface-inset); }
   .schedule-controls label { width: 100%; }
   .schedule-controls input { width: 100%; min-width: 0; }
 }
-#task-table { min-width: 1200px; }
-#task-table .cell-title { min-width: 180px; }
 
 /* Finance has standalone templates; keep Bootstrap modal layout intact. */
-.ux-funds .card-header { background: var(--card); border-bottom-color: var(--border); padding: 18px 24px; border-radius: 16px 16px 0 0 !important; }
-.ux-funds .nav-tabs { border: 0; display: inline-flex; gap: 4px; padding: 4px; background: var(--surface-neutral); border-radius: 10px; max-width: 100%; flex-wrap: wrap; }
-.ux-funds .nav-tabs .nav-link { border: 0; border-radius: 9px; min-height: 40px; color: var(--muted); font-size: 13px; padding: 8px 20px; }
-.ux-funds .nav-tabs .nav-link.active { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 .ux-funds .modal-header { background: var(--surface-inset); color: var(--text); border-bottom-color: var(--border); }
 .ux-funds .modal-header .btn-close { filter: none; }
 .ws-app.ux-invoices .dropzone { padding: 32px; border: 1px dashed var(--control-border); border-radius: var(--radius-card); background: var(--card); }
@@ -418,10 +301,6 @@ tbody tr:hover td { background: var(--surface-inset); }
 .dropzone .dz-text strong { color: var(--primary); font-weight: 500; }
 .dropzone .dz-help { display: inline-block; color: var(--muted); font-size: 12px; margin-top: 4px; }
 .ws-app.ux-invoices .page-head .actions button { background: var(--card); border-color: var(--border); color: var(--text); }
-.ws-app.ux-invoices .page-head .actions button:not(.btn-accent):not(.btn-warn):hover { background: var(--surface-hover); }
-.ws-app.ux-invoices .page-head .actions button.btn-accent { background: var(--primary) !important; color: var(--on-primary) !important; }
-.ws-app.ux-invoices .page-head .actions button.btn-warn { background: var(--orange-soft); color: var(--orange-text); border-color: var(--control-border); }
-.ux-invoices .toolbar .text-btn { color: var(--primary); }
 .ux-invoices .table-wrap .btn-sm { background: var(--card); color: var(--text); border-color: var(--border); }
 .ux-invoices .table-wrap .btn-sm:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-border); }
 .ux-invoices .invoice-jobs { padding: 24px; }
@@ -464,44 +343,10 @@ tbody tr:hover td { background: var(--surface-inset); }
   .login-card input[name][autocomplete] { font-size: 16px; }
 }
 
-@media (max-width: 1200px) {
-  .ws-dashboard-grid { grid-template-columns: 1fr; }
-  .ws-dashboard-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ws-dashboard-aside { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); align-items: start; }
-  .ws-app .workspace-main > .container, .ws-app .workspace-main > .container-fluid,
-  .ws-app .workspace-content > :is(.container, .container-fluid) { padding: 28px !important; }
-  .ws-app .workspace-main .page-head { padding: 28px 28px 0 !important; }
-  .workspace-topbar { padding: 0 28px; }
-}
-@media (max-width: 850px) {
-  .workspace-main { margin-left: 0; }
-  .workspace-sidebar { background: var(--sidebar-bg); }
-  .workspace-topbar { padding: 0 20px; min-height: 68px; }
-  body.ws-menu-open .ws-sidebar-overlay { background: var(--scrim); backdrop-filter: blur(3px); }
-  .ws-dashboard-aside { grid-template-columns: 1fr; }
-  .ws-app .workspace-main > .container, .ws-app .workspace-main > .container-fluid,
-  .ws-app .workspace-content > :is(.container, .container-fluid) { padding: 24px 20px 36px !important; }
-  .ws-app .workspace-main .page-head { padding: 28px 20px 0 !important; }
-}
 @media (max-width: 560px) {
-  .workspace-topbar { padding: 0 16px; gap: 12px; }
-  .ws-breadcrumb { gap: 8px; font-size: 12px; }
-  .ws-app .workspace-main > .container, .ws-app .workspace-main > .container-fluid,
-  .ws-app .workspace-content > :is(.container, .container-fluid) { padding: 28px 16px !important; }
-  .ws-app .workspace-main .page-head { padding: 28px 16px 0 !important; }
-  .ws-app .ux-page-head { margin-bottom: 24px; }
   .ux-page-actions .sync-status { flex-basis: 100%; }
   .ws-app .ux-page-actions .btn { flex: 1 1 auto; white-space: nowrap; }
   .ux-page-head p:not(.ux-eyebrow), .ux-head-sub { font-size: 13px; }
-  .ws-dashboard-stats { gap: 12px; }
-  .ws-dashboard-stat { padding: 18px; min-height: 138px; border-radius: 18px !important; }
-  .ws-dashboard-stat .ws-value { font-size: 34px; }
-  .ws-dashboard-stat .ws-label { font-size: 12px; }
-  .ws-dashboard-grid, .ws-dashboard-aside { gap: 20px; }
-  .ws-dashboard-card, .panel { padding: 20px !important; }
-  .ws-section-lead { flex-wrap: wrap; gap: 8px; }
-  .ws-quick-grid { gap: 10px; }
-  .ws-quick-link { padding: 16px; min-height: 100px; }
   .toolbar-field { align-items: center; flex-wrap: wrap; }
   .toolbar-field select { min-width: 0; }
   .toolbar .seg { width: 100%; }
@@ -511,10 +356,10 @@ tbody tr:hover td { background: var(--surface-inset); }
   .btn.sm, .btn-sm, .pagination button { min-height: 44px; }
   .stat, .stat-card { padding: 18px; }
   .stat-value, .stat-card .value { font-size: 26px; overflow-wrap: anywhere; }
-  .ws-app.ux-invoices .dropzone { padding: 24px 18px; }
-  .ux-funds .nav-tabs { display: flex; }
+  .ws-app.ux-invoices .workspace-content .dropzone { padding: 24px 18px; }
+  .ws-app.ux-funds .nav-tabs { display: flex; }
   .ux-funds .nav-tabs .nav-item { flex: 1; }
-  .ux-funds .nav-tabs .nav-link { width: 100%; padding: 8px 10px; }
+  .ws-app.ux-funds .nav-tabs .nav-link { width: 100%; padding: 8px 10px; }
   .ux-invoices .detail-grid { grid-template-columns: 1fr; }
   .modal-mask > .modal, .ux-invoices .modal-content { padding: 20px; }
   .login-wrap { padding: 16px 0; min-height: calc(100svh - 68px); }
@@ -584,12 +429,9 @@ tbody tr:hover td { background: var(--surface-inset); }
 .daily-meter span { display:flex; justify-content:space-between; gap:12px; }
 .daily-meter progress { width:100%; height:12px; accent-color:var(--primary); }
 /* Daily goals share the dashboard's right column; narrow screens retain DOM order. */
-.ws-dashboard-aside { min-width:0; grid-template-columns:minmax(0,1fr); }
 .ws-dashboard-daily { min-width:0; }
 .ws-dashboard-daily .ws-section-lead { flex-wrap:wrap; align-items:center; gap:10px 16px; }
-.ws-dashboard-daily .ws-section-lead h2 { flex:1 1 100%; }
 .ws-dashboard-daily .ws-section-lead a { white-space:normal; overflow-wrap:anywhere; padding-top:0; }
-.ws-dashboard-daily .ws-section-lead .btn { margin-left:auto; min-height:44px; }
 .ws-dashboard-daily .daily-grid { grid-template-columns:minmax(0,1fr); margin-bottom:0; }
 .ws-dashboard-daily .daily-card { padding:16px; }
 .ws-dashboard-daily .daily-card h2 { font-size:17px; line-height:1.5; }

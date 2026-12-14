@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% block title %}协作{% endblock %}
 {% block content %}
+{% if clarity %}
+<div class="ux-page-head"><div><h1>协作</h1><p>所有登录成员均可参与</p></div><button class="btn primary" type="button" id="collab-new-topic" aria-haspopup="dialog" aria-controls="collab-topic-dialog"><svg class="ws-icon" aria-hidden="true"><use href="#ws-plus"/></svg>新建话题</button></div>
+{% else %}
 <div class="ux-page-head"><div><p class="ux-eyebrow">WORKSPACE / COLLABORATION</p><h1>协作</h1><p>围绕话题交流进展、分享资料；所有登录成员都可参与。</p></div><button class="btn primary" type="button" id="collab-new-topic" aria-haspopup="dialog" aria-controls="collab-topic-dialog">新建话题</button></div>
+{% endif %}
 <section id="collab-hub" class="panel collab-hub" data-member-id="{{ me.id }}">
   <section class="collab-list-pane" aria-label="话题列表">
     <form id="collab-search" class="collab-search"><label for="collab-query">搜索话题</label><div><input id="collab-query" name="q" type="search" maxlength="120" placeholder="输入话题标题"><button type="submit" class="btn">搜索</button></div></form>

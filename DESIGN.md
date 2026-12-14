@@ -2,7 +2,7 @@
 
 ## 1. Product and users
 
-This is an internal operations workstation for team members, project managers, and administrators. Use the eight approved L1–L4 / D1–D4 palettes with a sidebar and project timeline, synchronized per account. The primary tasks are scanning work, finding ownership, updating a task without losing concurrent changes, and maintaining team catalogs.
+This is an internal operations workstation for team members, project managers, and administrators. Each account can use the Classic (经典) sidebar or the Clarity (晴空) top navigation. Both layouts share the same permissions, project timeline, and palette preferences. The primary tasks are scanning work, finding ownership, updating a task without losing concurrent changes, and maintaining team catalogs.
 
 ## 2. Foundations
 
@@ -14,7 +14,9 @@ This is an internal operations workstation for team members, project managers, a
 
 ## 3. Layout and responsiveness
 
-- Desktop (1280): fixed 248px workspace sidebar, sticky top bar, content-owned scrolling, multi-column boards.
+- Choose a layout in 账户设置 → 外观 → 界面布局. New and upgraded accounts start with 经典. The server saves the layout separately from color settings. If there are edits on the page, the new layout takes effect on the next page load. Signed-out pages use the original layout.
+- 经典 uses the 248px sidebar on desktop. 晴空 uses a compact top bar, with a navigation drawer at 850px and below. Both layouts expose the same dashboard quick links.
+- The default light palette (`silver`) is Mistral 暖橙 in 经典 and 晴空蓝 in 晴空. Switching layouts preserves the selected display mode, palettes, and custom accent colors.
 - Tablet (768): sidebar drawer, one or two board columns, controls wrap without horizontal page overflow.
 - Mobile (375): one content column, full-width primary controls, tables retain their local horizontal scroller, dialogs use the viewport with a 12px inset.
 - Main controls and mobile actions are at least 44px; desktop table actions may use 36px controls and remain keyboard reachable.

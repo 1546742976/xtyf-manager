@@ -2,39 +2,41 @@
 {% block title %}成员管理{% endblock %}
 {% block content %}
 <div class="ux-page-head">
+  {% if clarity %}
+  <div><h1>成员管理</h1><p>每位成员可加入多个造车组别</p></div>
+  <div class="ux-page-actions">
+    <a class="btn" href="{{ url_for('manage') }}"><svg class="ws-icon" aria-hidden="true"><use href="#ws-planning"/></svg>任务管理</a>
+    <a class="btn" data-download-name="members.csv" href="{{ url_for('export_members_csv') }}"><svg class="ws-icon" aria-hidden="true"><use href="#ws-export"/></svg>导出成员 CSV</a>
+    <a class="btn primary" href="#member-entry"><svg class="ws-icon" aria-hidden="true"><use href="#ws-plus"/></svg>添加与导入</a>
+  </div>
+  {% else %}
   <div><p class="ux-eyebrow">TEAM / MEMBERS</p><h1>成员管理</h1><p>集中维护成员专业组、造车组别和账号权限；一个人可同时参与多个造车组别。</p></div>
   <div class="ux-page-actions"><a class="btn" href="{{ url_for('manage') }}">任务管理</a><a class="btn" data-download-name="members.csv" href="{{ url_for('export_members_csv') }}">导出成员 CSV</a></div>
+  {% endif %}
 </div>
 
+{% if clarity %}
+<section class="panel management-list" id="members-roster" tabindex="-1">
+  <div class="ws-section-title">
+    <h2>成员列表 <span class="muted" id="member-count"></span></h2>
+    <a href="#member-catalog">专业组与造车组别 <svg class="ws-icon" aria-hidden="true"><use href="#ws-next"/></svg></a>
+  </div>
+{% else %}
 <section class="panel">
   <h2>成员管理 <span class="muted" id="member-count"></span></h2>
+{% endif %}
   <p class="ux-note">新建或重置的密码只用于首次进入改密页面。随机凭据仅在本次操作结果中显示，请逐人通过可信渠道私下交付，勿发到群聊；遗失后请重新重置。</p>
-  <div class="split member-entry-layout">
-    <form id="member-form" class="form-grid member-create-form" aria-labelledby="member-create-title">
-      <h3 class="span-2 member-form-title" id="member-create-title">添加单个成员</h3>
-      <label>姓名<input name="name" maxlength="64" required></label>
-      <label>用户名（默认姓名）<input name="username" maxlength="64"></label>
-      <label{% if me.role != 'admin' %} class="span-2"{% endif %}>初始密码（留空随机生成）<input name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" placeholder="8 至 1024 位"></label>
-      {% if me.role == 'admin' %}
-      <label>角色<select name="role"><option value="member">成员</option><option value="reserve">梯队队员</option><option value="manager">项管</option><option value="admin">超级管理员</option></select></label>
-      {% endif %}
-      <fieldset class="span-2"><legend>专业组（技能方向，可多选）</legend><div id="member-create-groups" class="choice-host"></div></fieldset>
-      <fieldset class="span-2"><legend>造车组别（可多选）</legend><div id="member-create-projects" class="choice-host"></div></fieldset>
-      <div class="member-form-actions"><button class="btn primary" type="submit">添加成员</button><p class="form-message" role="alert"></p></div>
-    </form>
-    <form id="import-form" class="form-grid member-import-form" aria-labelledby="member-import-title">
-      <h3 class="span-2 member-form-title" id="member-import-title">批量导入</h3>
-      <label class="span-2">每行：姓名,专业组1;专业组2[,用户名]<textarea name="text" rows="8" placeholder="张三,视觉;电控&#10;李四,机械,lisi"></textarea></label>
-      <fieldset class="span-2"><legend>为本批次成员选择造车组别（可多选）</legend><div id="member-import-projects" class="choice-host"></div></fieldset>
-      <div class="member-form-actions"><button class="btn" type="submit">批量导入</button><p class="form-message" role="alert"></p></div>
-    </form>
-  </div>
+  {% if clarity %}
+  <div class="toolbar management-filters" role="group" aria-label="筛选成员">
+  {% else %}
+  {% include "_member_entry.html" %}
   <div class="toolbar">
+  {% endif %}
     <input type="search" aria-label="搜索成员" id="m-filter-q" placeholder="搜索姓名 / 用户名">
     <label class="toolbar-field"><span>专业组</span><select id="m-filter-group"><option value="">全部组别</option></select></label>
     <label class="toolbar-field"><span>造车组别</span><select id="m-filter-project"><option value="">全部造车组别</option></select></label>
     {% if me.role == "admin" %}<label class="toolbar-field"><input type="checkbox" id="m-show-deleted"> 显示已删除成员</label>{% endif %}
-    <select id="m-filter-role">
+    <select id="m-filter-role" aria-label="筛选角色">
       <option value="">全部角色</option>
       <option value="member">成员</option><option value="reserve">梯队队员</option>
       <option value="manager">项管</option>
@@ -51,8 +53,17 @@
     </table>
   </div>
 </section>
+{% if clarity %}
+<section class="panel" id="member-entry" tabindex="-1">
+  <div class="ws-section-title"><h2>添加与导入</h2><a href="#members-roster">返回成员列表</a></div>
+  {% include "_member_entry.html" %}
+</section>
+<section class="panel" id="member-catalog" tabindex="-1">
+  <div class="ws-section-title"><h2>专业组字典</h2><a href="#members-roster">返回成员列表</a></div>
+{% else %}
 <section class="panel">
   <h2>专业组字典</h2>
+{% endif %}
   <p class="ux-note">专业组代表技能方向。超级管理员可删除和恢复：删除后停止新分配，成员与历史记录仍保留关联。</p>
   <div class="catalog-grid">
     <section class="catalog-block">

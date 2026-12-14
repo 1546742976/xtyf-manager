@@ -72,6 +72,8 @@ def chart_palette(requested, user):
         if requested not in CHART_PALETTES or CHART_PALETTES[requested][5] != mode:
             requested = 'space' if mode == 'dark' else 'silver'
     surface, text, muted, border, primary, mode = CHART_PALETTES[requested]
+    if requested == 'silver' and user.get('workspace_layout') == 'clarity':
+        surface, text, muted, border, primary = '#ffffff', '#191b22', '#555e70', '#a8b7cb', '#0066cf'
     return requested, {'surface': surface, 'text': text, 'muted': muted, 'border': border,
                        'primary': primary, 'income': '#80d99a' if mode == 'dark' else '#248348',
                        'expense': '#ff6b66' if mode == 'dark' else '#c93432'}

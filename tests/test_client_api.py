@@ -152,6 +152,22 @@ class TestClientAPI(unittest.TestCase):
                 self.assertEqual(revoked["is_finance"], role == "admin")
                 self.assertEqual(revoked["can_review_funds"], role == "admin")
 
+    def test_layout_bootstraps_with_custom_colors_and_honors_password_gate(self):
+        self.login()
+        pref = {"workspace_layout": "clarity"}
+        self.assertEqual(self.bootstrap().json["me"]["workspace_layout"], "classic")
+        self.assertEqual(self.post("/api/account/preferences", pref).status_code, 403)
+        self.assertTrue(self.post("/api/password", {"old": self.password, "new": "test-native-pass-2026"}).json["ok"])
+        self.assertTrue(self.post("/api/account/preferences", pref).json["ok"])
+        colors = {"mode": "system", "light_theme": "mist", "dark_theme": "xueli",
+                  "light_custom": True, "dark_custom": False,
+                  "light_accent": "#123456", "dark_accent": "#abcdef"}
+        self.assertTrue(self.post("/api/account/preferences", colors).json["ok"])
+        me = self.bootstrap().json["me"]
+        self.assertEqual(me["workspace_layout"], "clarity")
+        for key in ("light_custom", "dark_custom", "light_accent", "dark_accent"):
+            self.assertEqual(me[key], colors[key])
+
     def test_theme_preferences_are_live_and_account_scoped(self):
         self.onboard()
         changed = self.post("/api/account/preferences", {

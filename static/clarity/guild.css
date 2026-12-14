@@ -1,0 +1,123 @@
+.guild-stats {
+  display:grid;
+  grid-template-columns:repeat(6,minmax(0,1fr));
+  gap:1px;
+  padding:4px;
+  background:var(--ws-lens);
+  box-shadow:var(--shadow);
+  border-radius:var(--radius-card);
+  margin-bottom:var(--section-gap);
+}
+.guild-stat-card {
+  display:grid;
+  align-content:space-between;
+  min-width:0;
+  gap:8px;
+  padding:16px clamp(12px,1.2vw,22px);
+  background:transparent;
+  color:var(--text);
+  border-radius:20px;
+  border:0;
+  font:inherit;
+  text-align:start;
+}
+.guild-stat-card:first-child { border-top-left-radius:inherit; }
+.guild-stat-card:last-child { border-bottom-right-radius:inherit; }
+button.guild-stat-card { cursor:pointer; position:relative; transition:background-color .18s; }
+button.guild-stat-card::after {
+  content:""; position:absolute; bottom:25px; right:16px;
+  width:7px; height:7px; border:solid var(--muted); border-width:1.5px 1.5px 0 0; transform:rotate(45deg);
+}
+button.guild-stat-card:is(:hover,:focus-visible) {
+  background:var(--surface-inset); color:var(--brand-text); z-index:1;
+}
+.guild-stat-card small { color:var(--muted); font-size:12px; font-weight:500; }
+.guild-stat-card strong {
+  font-size:24px; line-height:1.25; font-variant-numeric:tabular-nums;
+  font-weight:650; overflow-wrap:anywhere; padding-right:14px;
+}
+@media (min-width:1261px) {
+  .guild-stat-card:first-child { border-bottom-left-radius:inherit; }
+  .guild-stat-card:last-child { border-top-right-radius:inherit; }
+}
+@media (min-width:681px) and (max-width:1260px) {
+  .guild-stats { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .guild-stat-card:nth-child(3) { border-top-right-radius:inherit; }
+  .guild-stat-card:nth-child(4) { border-bottom-left-radius:inherit; }
+}
+.guild-tabs {
+  display:flex; align-items:stretch; gap:4px; flex-wrap:wrap;
+  margin-bottom:20px; padding:4px;
+}
+.guild-tab {
+  min-height:44px; flex:1 1 auto; padding:8px 10px;
+  color:var(--dark); background:transparent; border:1px solid transparent;
+  font:inherit; font-size:14px; font-weight:500; cursor:pointer;
+  transition:background-color .18s,border-color .18s;
+}
+.guild-tab:hover { background:var(--surface-hover); }
+
+@media (max-width:1020px) {
+  .guild-tab { padding-inline:7px; font-size:13px; }
+}
+.guild-card-list {
+  display: grid;
+  gap: 12px;
+}
+
+.guild-quest-card {
+  min-width:0;
+  padding:18px 4px;
+  border-top:1px solid var(--border);
+  overflow-wrap:anywhere;
+  display: grid;
+  gap: 10px;
+}
+
+.guild-card-list:has(.guild-quest-card) { gap:0; }
+.guild-quest-title-row h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.guild-badge.is-mark {
+  font-weight:650; color:var(--brand-text); background:var(--ux-brand-soft); border-color:transparent;
+}
+.guild-badge.is-active { color:var(--green-text); background:var(--green-soft); border-color:transparent; }
+.guild-badge.is-withdrawn, .guild-badge.is-banned {
+  color:var(--red-text); background:var(--red-soft); border-color:transparent;
+}
+.guild-badge.is-pending { color:var(--orange-text); background:var(--orange-soft); border-color:transparent; }
+.guild-quest-actions .btn.danger, .guild-inline-actions .btn.danger {
+  background:var(--red-soft); border-color:transparent; color:var(--red-text);
+}
+.guild-quest-actions .btn.danger:hover:not(:disabled), .guild-inline-actions .btn.danger:hover:not(:disabled) {
+  border-color:var(--red-text);
+}
+.guild-quest-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.promotion-aside .promotion-total { padding:12px; background:var(--ux-brand-soft); border-radius:var(--radius-control); }
+.promotion-total strong { font-size:23px; color:var(--brand-text); }
+@media (max-width: 680px) {
+  .guild-stat-card:nth-child(2) { border-top-right-radius:inherit; }
+  .guild-stat-card:nth-child(5) { border-bottom-left-radius:inherit; }
+  .guild-stat-card { padding:11px 14px; gap:4px; }
+  .guild-stat-card strong { font-size:21px; }
+  button.guild-stat-card::after { bottom:19px; }
+  .guild-actions-head .btn { padding-inline:9px; }
+  .guild-tabs { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); }
+  .guild-tab { padding:6px 2px; grid-column:span 3; font-size:12px; }
+  .guild-tab:nth-child(n+5), .guild-tab:nth-last-child(3):first-child, .guild-tab:nth-last-child(3):first-child ~ .guild-tab { grid-column:span 4; }
+  .guild-pane .guild-toolbar { align-items:end; gap:8px; }
+  .guild-pane .guild-toolbar > input[type="search"] { flex:1 1 100%; min-width:0; }
+  .guild-pane .guild-toolbar > .toolbar-field { flex:1 1 110px; min-width:0; flex-direction:column; align-items:start; }
+  .guild-pane .guild-toolbar > .toolbar-field select { min-width:0; width:100%; }
+  .guild-pane .guild-toolbar > .hint { flex-basis:100%; }
+  .guild-quest-actions .btn, .guild-inline-actions .btn { min-height:44px; }
+  .guild-quest-actions { gap:6px; }
+  .guild-quest-actions .btn { padding-inline:10px; }
+}

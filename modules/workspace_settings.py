@@ -32,6 +32,7 @@ def migrate(db):
             db.execute("ALTER TABLE members ADD COLUMN dark_theme TEXT NOT NULL DEFAULT 'space' "
                        "CHECK(dark_theme IN ('space','rm-dark','graphite','xueli'))")
         for name, definition in (
+            ("workspace_layout", "TEXT NOT NULL DEFAULT 'classic' CHECK(workspace_layout IN ('classic','clarity'))"),
             ("light_custom", "INTEGER NOT NULL DEFAULT 0 CHECK(light_custom IN (0,1))"),
             ("dark_custom", "INTEGER NOT NULL DEFAULT 0 CHECK(dark_custom IN (0,1))"),
             ("light_accent", "TEXT NOT NULL DEFAULT '#3266c7'"),
