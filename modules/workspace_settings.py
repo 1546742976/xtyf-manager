@@ -109,7 +109,8 @@ def dashboard_links():
 @bp.put("/api/workspace/quick-links")
 @login_required
 def workspace_quick_links():
-    if current_user()["role"] != "admin":
+    actor = current_user()
+    if not actor or actor["role"] != "admin" or actor["must_change_password"]:
         return jsonify(ok=False, error="仅超级管理员可编辑快捷链接"), 403
     data = request.get_json(silent=True)
     markdown = data.get("markdown") if isinstance(data, dict) else None
@@ -126,6 +127,11 @@ def workspace_quick_links():
         return jsonify(ok=False, error="快捷链接版本无效，请刷新页面"), 400
     db = get_db()
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        # Authorization and the update must use the same write transaction.
+        actor = current_user()
+        if not actor or actor["role"] != "admin" or actor["must_change_password"]:
+            return jsonify(ok=False, error="管理员身份已变化，请重新登录"), 403
         updated = db.execute("UPDATE workspace_quick_links SET markdown=?, version=version+1 "
                              "WHERE id=1 AND version=?", (markdown, version))
         if not updated.rowcount:
