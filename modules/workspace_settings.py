@@ -1,7 +1,8 @@
-"""Account appearance preferences and the workspace's single target date."""
+"""Account appearance preferences and shared workspace settings."""
 from datetime import date, datetime, timedelta, timezone
 import re
 
+import mistune
 from flask import Blueprint, g, jsonify, request
 
 from common import current_user, get_db, login_required, now_str
@@ -45,6 +46,12 @@ def migrate(db):
             updated_by INTEGER REFERENCES members(id), updated_at TEXT NOT NULL DEFAULT ''
         )""")
         db.execute("INSERT OR IGNORE INTO workspace_countdown(id) VALUES(1)")
+        db.execute("""CREATE TABLE IF NOT EXISTS workspace_quick_links (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            markdown TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1)
+        )""")
+        db.execute("INSERT OR IGNORE INTO workspace_quick_links(id) VALUES(1)")
         db.commit()
     except Exception:
         db.rollback()
@@ -64,6 +71,72 @@ def preferences(user=None):
 
 def theme_context():
     return {"theme_preferences": preferences(current_user())}
+
+
+class QuickLinksRenderer(mistune.HTMLRenderer):
+    SAFE_PROTOCOLS = ("http:", "https:", "mailto:")
+    GOOD_DATA_PROTOCOLS = ()
+
+    def link(self, text, url, title=None):
+        href = self.sanitize_url(url)
+        if href == "#harmful-link":
+            return text
+        attrs = self.render_attrs({"href": href, "title": title, "target": "_blank", "rel": "noopener noreferrer"})
+        return f"<a{attrs}>{text}</a>"
+
+    def image(self, text, url, title=None):
+        # Avoid fetching third-party images on every member's dashboard.
+        return text
+
+    def heading(self, text, level, **attrs):
+        return super().heading(text, min(level + 2, 6))
+
+
+render_links = mistune.create_markdown(
+    renderer=QuickLinksRenderer(escape=True), hard_wrap=True, plugins=["url", "table", "strikethrough"],
+)
+
+
+@bp.get("/api/workspace/quick-links")
+@login_required
+def dashboard_links():
+    row = get_db().execute("SELECT markdown, version FROM workspace_quick_links WHERE id=1").fetchone()
+    source = dict(row) if current_user()["role"] == "admin" else {}
+    return jsonify(ok=True, html=render_links(row["markdown"]), **source)
+
+
+@bp.post("/api/workspace/quick-links/preview")
+@bp.put("/api/workspace/quick-links")
+@login_required
+def workspace_quick_links():
+    actor = current_user()
+    if not actor or actor["role"] != "admin" or actor["must_change_password"]:
+        return jsonify(ok=False, error="仅超级管理员可编辑快捷链接"), 403
+    data = request.get_json(silent=True)
+    markdown = data.get("markdown") if isinstance(data, dict) else None
+    if not isinstance(markdown, str) or len(markdown) > 20000 or "\x00" in markdown:
+        return jsonify(ok=False, error="请提交不超过 20000 字的 Markdown 文本"), 400
+    if not markdown.strip():
+        markdown = ""
+    html = render_links(markdown)
+    if request.method == "POST":
+        return jsonify(ok=True, html=html)
+
+    version = data.get("version")
+    if type(version) is not int or not 1 <= version <= 9223372036854775807:
+        return jsonify(ok=False, error="快捷链接版本无效，请刷新页面"), 400
+    db = get_db()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        # Authorization and the update must use the same write transaction.
+        actor = current_user()
+        if not actor or actor["role"] != "admin" or actor["must_change_password"]:
+            return jsonify(ok=False, error="管理员身份已变化，请重新登录"), 403
+        updated = db.execute("UPDATE workspace_quick_links SET markdown=?, version=version+1 "
+                             "WHERE id=1 AND version=?", (markdown, version))
+        if not updated.rowcount:
+            return jsonify(ok=False, error="其他管理员已更新快捷链接。请先复制当前内容，再刷新页面合并修改。"), 409
+    return jsonify(ok=True, html=html, markdown=markdown, version=version + 1)
 
 
 def beijing_today():

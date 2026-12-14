@@ -168,6 +168,29 @@ class TestWorkspaceSettings(unittest.TestCase):
                 self.assertEqual(self.admin.get('/api/workspace/countdown').get_json()['countdown'],
                                  self.before_countdown)
 
+    def test_quick_links_save_checks_current_admin_inside_write_transaction(self):
+        endpoint = '/api/workspace/quick-links'
+        before = self.admin.get(endpoint).get_json()
+        payload = {'markdown': '- [任务中心](/tasks)', 'version': before['version']}
+        resolve = settings.current_user
+        for changes in (None, {'role': 'manager'}, {'must_change_password': True}):
+            with self.subTest(identity=changes):
+                def current_identity():
+                    actor = resolve()
+                    if not settings.get_db().in_transaction:
+                        return actor
+                    return dict(actor, **changes) if changes is not None else None
+
+                with patch.object(settings, 'current_user', side_effect=current_identity):
+                    denied = self.admin.put(endpoint, json=payload)
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(denied.get_json()['error'], '管理员身份已变化，请重新登录')
+                self.assertEqual(self.admin.get(endpoint).get_json(), before)
+
+        saved = self.admin.put(endpoint, json=dict(payload, markdown=before['markdown']))
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.get_json()['version'], before['version'] + 1)
+
 
 class TestWorkspaceMigrationAndCalendar(unittest.TestCase):
     def test_migration_preserves_legacy_dark_and_new_choices_on_repeat(self):

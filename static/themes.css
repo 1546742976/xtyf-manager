@@ -194,6 +194,28 @@ body.ws-app {background:var(--page-background,var(--bg)) !important;}
 .countdown-dialog h2 {font-size:22px;margin:0;}
 .countdown-dialog p {margin:0;color:var(--muted);}
 .countdown-dialog .error {color:var(--red-text);}
+#quick-links[hidden],#quick-links [hidden],#quick-links-result:empty {display:none !important;}
+#quick-links .ws-section-lead {align-items:center;margin-bottom:12px;}
+#quick-links-form {grid-template-columns:minmax(0,1fr);}
+#quick-links-input {width:100%;padding:12px;font-family:ui-monospace,monospace;line-height:1.6;}
+#quick-links-preview {border:1px solid var(--border);border-radius:12px;padding:12px;}
+#quick-links-toggle {margin-right:auto;}
+.quick-links-content {max-height:min(48vh,480px);overflow:auto;overflow-wrap:anywhere;font-size:14px;line-height:1.75;}
+.quick-links-content :is(h3,h4,h5,h6) {font-size:15px;line-height:1.5;margin:1em 0 .4em;font-weight:600;}
+.quick-links-content h3 {font-size:17px;}
+.quick-links-content :is(ul,ol) {padding-left:1.5em;margin:.5em 0;}
+.quick-links-content li + li {margin-top:.35em;}
+.quick-links-content li::marker {color:var(--muted);}
+.quick-links-content a {text-decoration:underline;text-underline-offset:3px;}
+.quick-links-content a:hover {text-decoration-thickness:2px;}
+.quick-links-content p {margin:.5em 0;color:var(--text);}
+.quick-links-content blockquote {margin:.75em 0;border-left:3px solid var(--border);padding-left:12px;}
+.quick-links-content pre {white-space:pre-wrap;}
+.quick-links-content code {background:var(--surface-inset);border-radius:4px;padding:2px 4px;}
+.quick-links-content table {min-width:0;width:100%;border-collapse:collapse;}
+.quick-links-content :is(th,td) {padding:6px 8px;white-space:normal;border:1px solid var(--border);}
+.quick-links-content > :first-child {margin-top:0;}
+.quick-links-content > :last-child {margin-bottom:0;}
 .ux-invoices .actions .btn-primary,.ux-invoices .btn-accent {background:var(--primary) !important;color:var(--on-primary) !important;border-color:var(--primary) !important;}
 @media(max-width:767px) {
   .ws-top-theme-toggle [data-current-palette] {display:none;}
