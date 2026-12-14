@@ -42,9 +42,12 @@ document.addEventListener("DOMContentLoaded", () => {
   let profile = null;
   if (profileForm) profileForm.querySelector('[type="submit"]').disabled = true;
 
-  function showProfile() {
+  function showProfile(submittedUsername) {
     if (!profile) return;
-    profileForm.elements.username.value = profile.username;
+    const username = profileForm.elements.username;
+    // A late load may update the reset value, but must leave typed text alone.
+    username.defaultValue = profile.username;
+    if (username.value === submittedUsername) username.value = profile.username;
     accountChoices(document.getElementById("account-group-choices"), "group_ids", groups, profile.group_ids);
     accountChoices(document.getElementById("account-project-choices"), "project_ids", projects, profile.project_ids);
     document.getElementById("account-id").textContent = profile.id;
@@ -89,14 +92,15 @@ document.addEventListener("DOMContentLoaded", () => {
     profileResult.textContent = "正在保存…";
     profileResult.classList.remove("error");
     try {
+      const submittedUsername = profileForm.elements.username.value;
       const result = await accountApi("/api/account/profile", {
-        username: profileForm.elements.username.value,
+        username: submittedUsername,
         group_ids: accountSelected(profileForm, "group_ids"),
         project_ids: accountSelected(profileForm, "project_ids"),
       });
       if (!result) return;
       profile = result.profile;
-      showProfile();
+      showProfile(submittedUsername);
       profileResult.textContent = "个人资料已更新，现有任务和成员 ID 不变";
     } catch (error) {
       profileResult.classList.add("error");

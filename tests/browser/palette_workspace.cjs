@@ -131,11 +131,25 @@ async function assertLayoutPreferences(page, base) {
   await page.locator('#quick-links-content a').filter({hasText:'经典链接'}).waitFor();
   await checkQuickLinks(page, base, '晴空链接');
   await assertClarityNavigation(page, base);
-  await page.goto(base+'/account');
+  // Keep the initial profile read in flight until the layout has been saved.
+  let releaseProfile;
+  const profileGate = new Promise(resolve => { releaseProfile = resolve; });
+  await page.route('**/api/account/profile', async route => {
+    await profileGate;
+    await route.continue();
+  }, {times:1});
   const username = page.locator('#account-profile-form [name=username]');
-  await username.fill('unsaved-profile-draft');
-  await choice('classic').click();
-  await page.locator('[data-layout-result]').filter({hasText:'保留本页输入'}).waitFor();
+  const submit = page.locator('#account-profile-form [type=submit]');
+  try {
+    await page.goto(base+'/account');
+    await username.fill('unsaved-profile-draft');
+    await choice('classic').click();
+    await page.locator('[data-layout-result]').filter({hasText:'保留本页输入'}).waitFor();
+    assert.ok(await submit.isDisabled(), 'profile is still loading');
+  } finally {
+    releaseProfile();
+  }
+  await page.locator('#account-profile-form [type=submit]:enabled').waitFor();
   assert.equal(await username.inputValue(), 'unsaved-profile-draft');
   assert.equal(await choice('classic').getAttribute('aria-pressed'), 'true');
   await page.goto(base+'/');
@@ -185,7 +199,7 @@ async function assertSidebarUnreadBadge(page, url) {
  const server=spawn(process.env.REVIEW_PYTHON||'python',['-B',path.join(__dirname,'theme_server.py')],{cwd:root,env:process.env,stdio:['ignore','pipe','pipe']});let browser,log='';const results=[];
  try{
   const base=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(log)),30000);server.stderr.on('data',d=>log+=d);server.stdout.on('data',d=>{const m=String(d).match(/THEME_DEMO_URL=(\S+)/);if(m){clearTimeout(timer);resolve(m[1]);}});server.once('exit',code=>{clearTimeout(timer);reject(Error('server '+code+' '+log));});});
-  browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1280,height:900},reducedMotion:'reduce'});const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1280,height:900},reducedMotion:'reduce',serviceWorkers:'block'});const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await context.route('**/discussions/api/**',r=>r.fulfill({json:{ok:true,source:'api',items:[]}}));
   await page.goto(base+'/login');await assertCompleteLogo(page,'.login-mark');await page.locator('[name=username]').fill('admin');await page.locator('[name=password]').fill('theme-demo-password');await page.locator('#login-form button[type=submit]').click();await page.waitForURL(base+'/');
   const api=async(url,data,method='POST')=>page.evaluate(async({url,data,method})=>{const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});return {status:r.status,...await r.json()};},{url,data,method});
