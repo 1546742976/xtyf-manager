@@ -9,7 +9,7 @@ from flask import Blueprint, jsonify, request, session
 from common import ROLE_NAMES, current_user
 from modules.funds import can_review, is_personal_reviewer
 from modules.invoice_validation import STATUSES as INVOICE_STATUSES
-from modules.security import csrf_token, has_permission
+from modules.security import can_correct_invoices, csrf_token, has_permission
 from modules.workspace_settings import DARK_THEMES, LIGHT_THEMES, THEME_MODES, preferences
 
 PROTOCOL_VERSION = 1
@@ -36,6 +36,7 @@ def create_client_blueprint(authenticate, statuses, priorities):
         review = bool(business_access and can_review(user))
         personal_reviewer = bool(business_access and is_personal_reviewer(user))
         invoices = bool(business_access and has_permission("invoices.manage", user))
+        correct_invoices = invoices and can_correct_invoices(user)
         return jsonify(
             ok=True,
             protocolVersion=PROTOCOL_VERSION,
@@ -54,6 +55,7 @@ def create_client_blueprint(authenticate, statuses, priorities):
                 "match_personal_invoices": personal_reviewer and invoices,
                 "review_funds": review,
                 "manage_invoices": invoices,
+                "correct_invoices": correct_invoices,
                 "manage_mail": admin,
                 "manage_guild": bool(business_access and has_permission("guild.manage", user)),
                 "manage_security": admin,
@@ -74,6 +76,7 @@ def create_client_blueprint(authenticate, statuses, priorities):
             personal_reviewer=personal_reviewer,
             can_match_personal_invoices=personal_reviewer and invoices,
             can_manage_invoices=invoices,
+            can_correct_invoices=correct_invoices,
             is_finance=invoices,
             csrf_token=csrf_token(),
         )

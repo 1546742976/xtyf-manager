@@ -29,6 +29,7 @@ import logging
 import csv
 import io
 import shutil
+import sqlite3
 import hashlib
 import hmac
 import uuid
@@ -45,7 +46,7 @@ from flask import (Blueprint, Response, current_app, g, has_request_context, jso
 from urllib.parse import quote
 
 from common import ROLE_NAMES, current_user, get_db
-from modules.security import has_permission
+from modules.security import can_correct_invoices, has_permission
 from modules import invoice_jobs
 from modules.invoice_storage import InvoiceFileLock
 from modules.csv_security import safe_csv_cell
@@ -83,6 +84,15 @@ def finance_required(view):
     def wrapper(*args, **kwargs):
         if not _is_finance():
             return jsonify({'success': False, 'error': '无权限'}), 403
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def corrector_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if not can_correct_invoices(current_user()):
+            return jsonify(success=False, error='仅指定的发票纠错人可操作'), 403
         return view(*args, **kwargs)
     return wrapper
 
@@ -440,6 +450,20 @@ def _is_safe_rel(rel):
     return '..' not in [p for p in s.split('/') if p]
 
 
+def _active_pdf_path(rel):
+    """One canonical, non-private path per invoice, including on Windows."""
+    if not isinstance(rel, str) or not _is_safe_rel(rel) or not rel.lower().endswith('.pdf'):
+        return None
+    rel = rel.replace('\\', '/')
+    parts = rel.split('/')
+    if len(parts) < 2 or any(not part or ':' in part or is_skipped(part) for part in parts[:-1]):
+        return None
+    path = _safe_join(rel)
+    if not path or os.path.relpath(path, os.path.realpath(BASE_DIR)).replace('\\', '/') != rel:
+        return None
+    return path
+
+
 def _user_upload_dir():
     """上传暂存文件按成员 ID 隔离。"""
     directory = os.path.join(UPLOAD_DIR, str(current_user()['id']))
@@ -679,71 +703,69 @@ def build_folder_structure():
                 ensure_dir(os.path.join(ep, status))
 
 
-# ---- 状态流转：移动 PDF 到新状态目录 + 同步元数据（键统一正斜杠）----
-def move_invoice_file(inv_id, new_status):
-    if not _is_safe_rel(inv_id) or new_status not in STATUS_NAMES:
-        return False
-    inv_id = inv_id.replace('\\', '/')
-    meta = {k.replace('\\', '/'): v for k, v in load_meta().items()}
-    inv_meta = meta.get(inv_id, {})
-
-    filename = inv_meta.get('filename', '')
-    month = inv_meta.get('month', '')
-    if not month or not filename:
-        filename = os.path.basename(inv_id)
-        parts = inv_id.replace('\\', '/').split('/')
-        if parts:
-            m = re.match(r'^(\d{4}\.\d{1,2})', parts[0])
-            if m: month = _normalize_month(m.group(1))
-        if not month or not filename: return False
-
-    filename = _safe_name(filename)
-    if not MONTH_PATTERN.match(month):
-        return False
-
-    old_path = _safe_join(inv_id)
-    if not old_path:
-        old_rel = inv_meta.get('rel_path', '')
-        if _is_safe_rel(old_rel):
-            old_path = _safe_join(old_rel)
-    if not old_path:
-        old_path = _find_existing_file(month, filename) or ''
-    if not old_path or not os.path.isfile(old_path): return False
-
-    ensure_dir(os.path.join(BASE_DIR, month, new_status))
-    new_path = os.path.join(BASE_DIR, month, new_status, filename)
-
-    if os.path.normcase(old_path) == os.path.normcase(new_path): return True
-
-    counter = 1
-    while os.path.exists(new_path):
-        name, ext = os.path.splitext(filename)
-        new_path = os.path.join(BASE_DIR, month, new_status, f"{name}_{counter}{ext}")
-        counter += 1
-
+def _commit_invoice_moves(meta, moves):
+    """Write metadata once per edit. Compensate earlier renames on any failure."""
+    completed = []
     try:
-        old_rel = os.path.relpath(old_path, BASE_DIR).replace('\\', '/')
-        if os.path.isfile(old_path):
-            _snapshot_before_mutation(old_path, new_path)
-            shutil.move(old_path, new_path)
-        new_rel = os.path.relpath(new_path, BASE_DIR).replace('\\', '/')
-        inv_meta['rel_path'] = new_rel
-        inv_meta['filename'] = os.path.basename(new_path)
-        meta.pop(inv_id, None)
-        meta[new_rel] = inv_meta
+        for source, destination in moves:
+            if os.path.lexists(destination):
+                raise FileExistsError(destination)
+            ensure_dir(os.path.dirname(destination))
+            _snapshot_before_mutation(source, destination)
+            os.rename(source, destination)
+            completed.append((source, destination))
         save_meta(meta)
-        _migrate_cache_key(old_rel, new_rel)
-        return True
-    except Exception as e:
-        print(f'[移动失败] {old_path} -> {new_path}: {e}')
-        return False
+    except Exception:
+        failed = False
+        for source, destination in reversed(completed):
+            try:
+                if os.path.lexists(source):
+                    raise FileExistsError(source)
+                os.rename(destination, source)
+            except OSError:
+                logging.exception('发票移动回滚失败，请核对 %s', source)
+                failed = True
+        if failed:
+            raise RuntimeError('文件回滚失败，请联系管理员核对后再操作')
+        raise
 
 
-def _find_existing_file(month, filename):
-    for root, dirs, files in os.walk(BASE_DIR):
-        dirs[:] = [d for d in dirs if not is_skipped(d)]
-        if filename in files: return os.path.join(root, filename)
-    return None
+def _save_invoice_edits(meta, edits):
+    """Plan every destination before moving files, including same-name collisions."""
+    moves, paths = [], {}
+    reserved = set()
+    for inv_id, updated, move in edits:
+        destination = inv_id
+        if move:
+            directory = f"{updated['month']}/{updated['status']}"
+            if os.path.dirname(inv_id).replace('\\', '/') != directory:
+                filename = os.path.basename(inv_id)
+                stem, ext = os.path.splitext(filename)
+                counter = 0
+                while True:
+                    destination = f'{directory}/{filename}'
+                    target = _active_pdf_path(destination)
+                    if not target:
+                        return None, (jsonify(success=False, error='发票目录无效'), 400)
+                    if not os.path.lexists(target) and os.path.normcase(target) not in reserved and destination not in meta:
+                        break
+                    counter += 1
+                    filename = f'{stem}_{counter}{ext}'
+                reserved.add(os.path.normcase(target))
+                moves.append((_active_pdf_path(inv_id), target))
+                paths[inv_id] = destination
+                meta.pop(inv_id, None)
+        updated.update(rel_path=destination, filename=os.path.basename(destination))
+        meta[destination] = updated
+    try:
+        _commit_invoice_moves(meta, moves)
+    except (OSError, RuntimeError) as exc:
+        logging.warning('发票保存失败: %s', exc)
+        message = '文件回滚失败，请联系管理员核对' if str(exc).startswith('文件回滚失败') else '发票保存失败，请稍后重试'
+        return None, (jsonify(success=False, error=message), 503)
+    for old, new in paths.items():
+        _migrate_cache_key(old, new)
+    return paths, None
 
 
 def organize_all_files():
@@ -1108,11 +1130,15 @@ def _read_invoice_snapshot(user, *, include_personal_key=False, internal_review=
         return None
     meta = {key.replace('\\', '/'): value for key, value in load_meta().items()}
     finance = _is_finance(user)
+    if finance and request.endpoint == 'invoices.api_invoices' and not _personal_view():
+        g.invoice_page_meta = meta
     names = {row['id']: row['name'] for row in get_db().execute('SELECT id,name FROM members')}
     result = []
     for original in snapshot['records']:
         item = dict(original)
         owner = meta.get(item['id'], {})
+        if not owner and state != 'current' and not os.path.isfile(_active_pdf_path(item['id']) or ''):
+            continue
         if not internal_review and not finance and not _belongs_to_user(owner, user):
             continue
         item['submitter_id'] = owner.get('submitter_id')
@@ -1120,6 +1146,9 @@ def _read_invoice_snapshot(user, *, include_personal_key=False, internal_review=
         item['submitter_original'] = owner.get('submitter', item.get('submitter', ''))
         item['submitter'] = names.get(item['submitter_id'], item['submitter_original'])
         item['amount'] = decimal_amount(item['amount'])
+        if owner.get('amount_corrected'):
+            item.update(money_fields(owner['confirmed_amount_cents']), source='人工修正')
+            item['amount'] = Decimal(item['amount'])
         if include_personal_key:
             item['personal_invoice_key'] = owner.get('personal_invoice_key')
         result.append(item)
@@ -1232,7 +1261,8 @@ def _add_invoice(invoices, meta, month, status, filepath, use_cache=True, cache=
     if confirmed is not None:
         if type(confirmed) is not int or not 0 <= confirmed <= MAX_CENTS:
             raise RuntimeError(f'发票确认金额分值无效：{inv_id}')
-        inv['amount'], inv['source'] = Decimal(format_cents(confirmed)), '人工确认'
+        inv['amount'] = Decimal(format_cents(confirmed))
+        inv['source'] = '人工修正' if inv_meta.get('amount_corrected') else '人工确认'
         cache_dirty = False
     else:
         inv['amount'], inv['source'], cache_dirty = resolve_amount(
@@ -1344,7 +1374,8 @@ def index():
     user = current_user()
     # Jinja tojson protects the user name inside the inline app config script.
     return render_template("invoices.html", me=user, page="invoices",
-                           role_names=ROLE_NAMES, is_finance=_is_finance(user))
+                           role_names=ROLE_NAMES, is_finance=_is_finance(user),
+                           can_correct_invoices=can_correct_invoices(user))
 
 
 # ==================== 列表 / 统计 / 提交人 ====================
@@ -1414,7 +1445,19 @@ def api_invoices():
     total = len(result)
     start = (page - 1) * per_page
     end = start + per_page
-    return jsonify({'data': result[start:end], 'total': total, 'page': page, 'per_page': per_page})
+    rows = result[start:end]
+    if rows and hasattr(g, 'invoice_page_meta'):
+        meta = g.invoice_page_meta
+        for row in rows:
+            entry = meta.get(row['id'], {})
+            row['revision'] = _invoice_revision(row['id'], entry)
+            if inv_id:
+                row['history'] = entry.get('correction_history', [])
+                try:
+                    row['allocated'] = bool(_allocated_invoice_keys([entry]))
+                except sqlite3.Error:
+                    row['allocated'] = None
+    return jsonify({'data': rows, 'total': total, 'page': page, 'per_page': per_page})
 
 
 @bp.route('/api/stats')
@@ -1444,6 +1487,90 @@ def api_owners():
         'SELECT id,name,username,is_active,deleted_at FROM members ORDER BY name,id')])
 
 
+def _invoice_revision(invoice_id, entry):
+    # Hash canonical metadata, not a second-resolution timestamp. The private
+    # reimbursement key is included in the hash but never sent to the browser.
+    value = json.dumps([invoice_id, entry], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _record_change(entry, action, **changes):
+    actor = current_user()
+    event = dict(action=action, actor_id=actor['id'], actor=actor['name'],
+                 at=datetime.now().astimezone().isoformat(timespec='seconds'), **changes)
+    entry['correction_history'] = [*entry.get('correction_history', []), event]
+
+
+def _set_submitter(entry, name, member_id):
+    previous = entry.get('submitter_id') or 0
+    if previous != member_id or (not previous and name != entry.get('submitter', '')):
+        _record_change(entry, 'submitter', before=previous, after=member_id,
+                       before_name=entry.get('submitter', ''), after_name=name)
+    entry.update(submitter=name, submitter_id=member_id, ownership_source='manual')
+
+
+def _check_unallocated(entries):
+    try:
+        if _allocated_invoice_keys(entries):
+            return jsonify(success=False, code='INVOICE_ALLOCATED',
+                           error='已关联个人报销，请先解除关联。已付款的申请须先由财务纠错或撤销付款。'), 409
+    except sqlite3.Error:
+        return jsonify(success=False, error='无法核对报销关联，请稍后重试'), 503
+
+
+def _stale_invoice():
+    return jsonify(success=False, code='INVOICE_CHANGED', error='发票已更新，请刷新后重新核对'), 409
+
+
+def _correction_target(data, meta):
+    """Read the current invoice under the same lock used to allocate reimbursements."""
+    key = data.get('id')
+    path = _active_pdf_path(key)
+    if not path:
+        return None, (jsonify(success=False, error='无效发票 ID'), 400)
+    if not os.path.isfile(path):
+        return None, (jsonify(success=False, error='发票已移动或不存在'), 404)
+    key = key.replace('\\', '/')
+    entry = meta.get(key, {})
+    if data.get('revision') != _invoice_revision(key, entry):
+        return None, _stale_invoice()
+    if error := _check_unallocated([entry]):
+        return None, error
+    rows = []
+    parts = key.split('/')
+    _add_invoice(rows, meta, entry.get('month', parts[0]), entry.get('status', parts[1]),
+                 path, cache=load_cache())
+    return rows[0], None
+
+
+@bp.post('/api/invoice/correct-amount')
+@corrector_required
+def api_correct_amount():
+    data = money_json()
+    try:
+        cents = to_cents(data.get('amount'), positive=True)
+    except ValueError as exc:
+        return jsonify(success=False, error=str(exc)), 400
+    try:
+        meta = load_meta()
+        invoice, error = _correction_target(data, meta)
+        if error:
+            return error
+        key = invoice['id']
+        if int(invoice['amount_cents']) != cents:
+            entry = meta.setdefault(key, {})
+            _record_change(entry, 'amount', before=format_cents(int(invoice['amount_cents'])),
+                           after=format_cents(cents))
+            entry.update(confirmed_amount_cents=cents, amount_corrected=True,
+                         updated=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+            save_meta(meta)
+            g.audit_details.update(before_cents=invoice['amount_cents'], after_cents=str(cents))
+        return jsonify(success=True, id=key, **money_fields(cents))
+    except (OSError, RuntimeError) as exc:
+        logging.warning('发票金额修正未完成: %s', exc)
+        return jsonify(success=False, error='金额修正失败，请检查文件后重试'), 503
+
+
 @bp.route('/api/invoice/update', methods=['POST'])
 @finance_required
 # ---- 修改发票：支持人工校正月份/开票日期，同时保证文件路径和元数据同步 ----
@@ -1454,8 +1581,10 @@ def api_invoice_update():
     if error := validate_fields(data):
         return jsonify(success=False, error=error), 400
     inv_id = data.get('id', '')
-    if not isinstance(inv_id, str) or not _is_safe_rel(inv_id):
+    if not _active_pdf_path(inv_id):
         return jsonify(success=False, error='无效发票 ID'), 400
+    if {'amount', 'amount_cents', 'confirmed_amount_cents'} & data.keys():
+        return jsonify(success=False, error='请使用专用的金额修正入口'), 400
     inv_id = inv_id.replace('\\', '/')
     source = _safe_join(inv_id)
     if not source or not os.path.isfile(source):
@@ -1463,6 +1592,8 @@ def api_invoice_update():
 
     meta = {k.replace('\\', '/'): v for k, v in load_meta().items()}
     existing = meta.get(inv_id, {})
+    if 'revision' in data and data['revision'] != _invoice_revision(inv_id, existing):
+        return _stale_invoice()
     parts = inv_id.split('/')
     old_month = existing.get('month') or parts[0]
     old_status = existing.get('status')
@@ -1480,11 +1611,12 @@ def api_invoice_update():
     except ValueError as exc:
         return jsonify(success=False, error=str(exc)), 400
 
-    if owner is not None and owner[1] != existing.get('submitter_id') and _allocated_invoice_keys((existing,)):
-        return jsonify(success=False, error='已关联个人报销的发票须保留原提交人'), 409
+    if owner is not None and owner[1] != existing.get('submitter_id'):
+        if error := _check_unallocated([existing]):
+            return error
     updated = dict(existing)
     if owner is not None:
-        updated.update(submitter=owner[0], submitter_id=owner[1], ownership_source='manual')
+        _set_submitter(updated, *owner)
     for field in ('notes', 'category_override', 'reimbursed_date', 'tags', 'invoice_number'):
         if field in data:
             updated[field] = data[field]
@@ -1496,50 +1628,11 @@ def api_invoice_update():
     updated['status'] = new_status
     updated['updated'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
-    # The month is also the on-disk directory. Do not leave a saved metadata
-    # month pointing at the old directory; status changes use the same path.
-    old_dir = os.path.dirname(inv_id).replace('\\', '/')
-    target_dir_rel = f'{new_month}/{new_status}'
-    move_needed = (('month' in data or 'status' in data) and old_dir != target_dir_rel)
-    new_rel = inv_id
-    dest = source
-    if move_needed:
-        directory = _safe_join(new_month, new_status)
-        if not directory:
-            return jsonify(success=False, error='月份目录无效'), 400
-        try:
-            ensure_dir(directory)
-            dest = os.path.join(directory, os.path.basename(source))
-            stem, ext = os.path.splitext(os.path.basename(source))
-            counter = 1
-            while os.path.exists(dest):
-                dest = os.path.join(directory, f'{stem}_{counter}{ext}')
-                counter += 1
-            _snapshot_before_mutation(source, dest)
-            shutil.move(source, dest)
-            # Build the public relative path from validated logical components;
-            # avoid platform-specific path rendering on Windows.
-            new_rel = '/'.join((new_month, new_status, os.path.basename(dest)))
-        except OSError as exc:
-            return jsonify(success=False, error=f'发票文件移动失败: {exc}'), 500
-
-    updated['rel_path'] = new_rel
-    updated['filename'] = os.path.basename(dest)
-    new_meta = dict(meta)
-    new_meta.pop(inv_id, None)
-    new_meta[new_rel] = updated
-    try:
-        save_meta(new_meta)
-    except Exception:
-        if move_needed:
-            try:
-                shutil.move(dest, source)
-            except OSError:
-                logging.exception('Failed to roll back invoice move: %s', inv_id)
-        raise
-    if move_needed:
-        _migrate_cache_key(inv_id, new_rel)
-    return jsonify(success=True, moved=move_needed, id=new_rel, rel_path=new_rel)
+    paths, error = _save_invoice_edits(meta, [(inv_id, updated, 'month' in data or 'status' in data)])
+    if error:
+        return error
+    new_rel = paths.get(inv_id, inv_id)
+    return jsonify(success=True, moved=bool(paths), id=new_rel, rel_path=new_rel)
 
 
 @bp.route('/api/invoice/batch', methods=['POST'])
@@ -1564,30 +1657,39 @@ def api_invoice_batch():
             name, owner_id = _resolve_submitter(updates)
         except ValueError as exc:
             return jsonify(success=False, error=str(exc)), 400
-        updates.update(submitter=name, submitter_id=owner_id, ownership_source='manual')
+        updates.update(submitter=name, submitter_id=owner_id)
 
+    if any(not _active_pdf_path(key) for key in ids):
+        return jsonify(success=False, error='无效发票 ID'), 400
+    ids = [key.replace('\\', '/') for key in ids]
+    versions = data.get('revisions')
+    if len(set(ids)) != len(ids) or (versions is not None and not isinstance(versions, dict)):
+        return jsonify(success=False, error='发票列表或版本无效'), 400
     meta = {k.replace('\\', '/'): v for k, v in load_meta().items()}
+    for key in ids:
+        if not os.path.isfile(_active_pdf_path(key)):
+            return _stale_invoice()
+        if versions is not None and versions.get(key) != _invoice_revision(key, meta.get(key, {})):
+            return _stale_invoice()
     if 'submitter_id' in updates:
-        entries = [meta.get(inv_id.replace('\\', '/'), {}) for inv_id in ids if isinstance(inv_id, str)]
-        if _allocated_invoice_keys(entry for entry in entries if entry.get('submitter_id') != updates['submitter_id']):
-            return jsonify(success=False, error='已关联个人报销的发票须保留原提交人'), 409
+        changed = [meta.get(key, {}) for key in ids if meta.get(key, {}).get('submitter_id') != owner_id]
+        if error := _check_unallocated(changed):
+            return error
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    moved_count = 0
-    for inv_id in ids:
-        if not isinstance(inv_id, str): continue
-        inv_id = inv_id.replace('\\', '/')
-        if not _is_safe_rel(inv_id) or not os.path.isfile(_safe_join(inv_id) or ''): continue
-        if inv_id not in meta: meta[inv_id] = {}
-        old_status = meta[inv_id].get('status', '')
-        for field, value in updates.items(): meta[inv_id][field] = value
-        meta[inv_id]['updated'] = now
-        new_status = updates.get('status', old_status)
-        if new_status != old_status and new_status in STATUS_NAMES:
-            save_meta(meta)
-            if move_invoice_file(inv_id, new_status): moved_count += 1
-            meta = {k.replace('\\', '/'): v for k, v in load_meta().items()}
-    save_meta(meta)
-    return jsonify({'success': True, 'count': len(ids), 'moved': moved_count})
+    edits = []
+    for key in ids:
+        entry = dict(meta.get(key, {}))
+        if 'submitter_id' in updates:
+            _set_submitter(entry, name, owner_id)
+        move = 'status' in updates and updates['status'] != entry.get('status')
+        if move:
+            entry.setdefault('month', key.split('/')[0])
+        entry.update(updates, updated=now)
+        edits.append((key, entry, move))
+    paths, error = _save_invoice_edits(meta, edits)
+    if error:
+        return error
+    return jsonify(success=True, count=len(ids), moved=len(paths))
 
 
 # ---- 查重 API ----
@@ -2463,6 +2565,7 @@ def api_export_zip():
 _SNAPSHOT_READ_ENDPOINTS = {'invoices.api_invoices', 'invoices.api_stats',
                             'invoices.api_submitters', 'invoices.api_export_download'}
 _SNAPSHOT_WRITE_ENDPOINTS = {'invoices.api_invoice_update', 'invoices.api_invoice_batch',
+                            'invoices.api_correct_amount',
                             'invoices.api_upload_confirm', 'invoices.api_upload_confirm_batch',
                             'invoices.api_organize', 'invoices.api_refresh'}
 
