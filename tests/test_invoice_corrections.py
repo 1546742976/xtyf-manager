@@ -174,6 +174,18 @@ class TestInvoiceCorrections(InvoiceCorrectionCase):
         choices = self.owner.get('/funds/api/application-invoices').get_json()['data']
         self.assertEqual(next(item['amount_cents'] for item in choices if item['id'] == invoice), '2650')
 
+    def test_batch_checks_allocated_invoice_even_when_it_already_has_target_owner(self):
+        locked, free = self.issue(), self.issue()
+        self.allocate(locked)
+        self.assertEqual(self.admin.post('/invoices/api/invoice/update', json={
+            **self.ref(free), 'submitter_id': self.chen_id}).status_code, 200)
+        before = invoices.load_meta()
+        response = self.chen.post('/invoices/api/invoice/batch', json={
+            'ids': [free, locked], 'updates': {'submitter_id': self.owner_id}})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()['code'], 'INVOICE_ALLOCATED')
+        self.assertEqual(invoices.load_meta(), before)
+
     def test_batch_and_correction_roll_back_on_storage_failure(self):
         first, second = self.issue(), self.issue()
         refs = {key: self.ref(key)['revision'] for key in (first, second)}

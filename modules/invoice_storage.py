@@ -2,9 +2,41 @@
 import errno
 import json
 import os
+import re
 import threading
 import time
 import zipfile
+
+from modules.invoice_validation import STATUSES
+
+MONTH_PATTERN = re.compile(r'^(\d{4}\.\d{1,2})$')
+
+
+def _linked(path):
+    return os.path.islink(path) or (hasattr(os.path, 'isjunction') and os.path.isjunction(path))
+
+
+def _raise_walk_error(error):
+    raise error
+
+
+def iter_invoice_pdfs(root):
+    """The catalog and business export share the same set of active PDFs."""
+    for directory, dirs, files in os.walk(root, onerror=_raise_walk_error):
+        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in {'__pycache__', '_待清理'}
+                   and not _linked(os.path.join(directory, d))]
+        relative = os.path.relpath(directory, root)
+        if relative == '.':
+            continue
+        parts = relative.split(os.sep)
+        # Legacy folders are recursive. In a month only the month root and
+        # its immediate reimbursement-status directories are invoice locations.
+        if MONTH_PATTERN.fullmatch(parts[0]):
+            dirs[:] = [d for d in dirs if d in STATUSES] if len(parts) == 1 else []
+        for name in files:
+            path = os.path.join(directory, name)
+            if name.lower().endswith('.pdf') and not os.path.islink(path) and os.path.isfile(path):
+                yield path
 
 
 def write_invoice_archive(root, out_path):
@@ -16,16 +48,12 @@ def write_invoice_archive(root, out_path):
     target = os.path.realpath(out_path) if isinstance(out_path, (str, os.PathLike)) else None
     active = set()
     with zipfile.ZipFile(out_path, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for directory, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if not d.startswith('.') and d not in {'__pycache__', '_待清理'}
-                       and not os.path.islink(os.path.join(directory, d))]
-            for name in files:
-                path = os.path.join(directory, name)
-                if not name.lower().endswith('.pdf') or os.path.islink(path) or os.path.realpath(path) == target:
-                    continue
-                relative = os.path.relpath(path, root).replace('\\', '/')
-                archive.write(path, relative)
-                active.add(relative)
+        for path in iter_invoice_pdfs(root):
+            if target and os.path.realpath(path) == target:
+                continue
+            relative = os.path.relpath(path, root).replace('\\', '/')
+            archive.write(path, relative)
+            active.add(relative)
         meta_path = os.path.join(root, '.invoice_meta.json')
         if not os.path.isfile(meta_path):
             return len(active)

@@ -129,6 +129,23 @@ class TestInvoiceTrash(InvoiceCorrectionCase):
         self.assertEqual(self.restore(token).status_code, 200)
         self.assertEqual(path.read_bytes(), original)
 
+    def test_restore_checks_contents_after_an_active_pdf_is_replaced_in_place(self):
+        key = self.issue('47.52')
+        original = Path(invoices.BASE_DIR, key).read_bytes()
+        token = self.remove(key)
+        active = self.issue('58.92')
+        path = Path(invoices.BASE_DIR, active)
+        prior = path.stat()
+        self.assertEqual(prior.st_size, len(original))
+        invoices.invoice_dedupe_indexes()
+        path.write_bytes(original)
+        os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+        result = self.restore(token)
+        self.assertEqual(result.status_code, 409)
+        self.assertIn('相同文件', result.get_json()['error'])
+        self.assertFalse(Path(invoices.BASE_DIR, key).exists())
+        self.assertTrue(Path(invoices.BASE_DIR, '.trash', token + '.pdf').exists())
+
     def test_recovery_compares_manual_and_extracted_numbers_in_both_directions(self):
         old_number, active_number = uuid4().hex, uuid4().hex
         key = self.issue('21.65', number=old_number)
@@ -153,6 +170,42 @@ class TestInvoiceTrash(InvoiceCorrectionCase):
         self.assertEqual(self.restore(token).status_code, 200)
         row = self.row(key)
         self.assertEqual((row['amount'], row['source']), ('33.60', '文件名'))
+
+    def test_legacy_owner_change_preserves_inferred_month_status_and_original_location(self):
+        key = f'2026.8已报/配件-18.30元-{uuid4().hex}.pdf'
+        path = Path(invoices.BASE_DIR, key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'%PDF-1.4\n% ' + uuid4().hex.encode() + b'\n%%EOF')
+        self.assertEqual(self.chen.post('/invoices/api/refresh').status_code, 200)
+        old = self.row(key)
+        self.assertEqual((old['month'], old['status']), ('2026.8', '已报销'))
+        response = self.chen.post('/invoices/api/invoice/update', json={
+            **self.ref(key), 'submitter_id': self.owner_id})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()['moved'])
+        current = self.row(key, self.owner)
+        self.assertEqual((current['month'], current['status']), (old['month'], old['status']))
+        self.assertTrue(path.is_file())
+        token = self.remove(key)
+        rows = self.chen.get('/invoices/api/trash').get_json()['data']
+        summary = next(item for item in rows if item['trash_id'] == token)
+        self.assertEqual((summary['month'], summary['status']), (old['month'], old['status']))
+        self.assertEqual(self.restore(token).status_code, 200)
+        self.assertEqual(self.row(key, self.owner)['status'], '已报销')
+
+    def test_legacy_revision_rejects_replaced_file_even_without_metadata_changes(self):
+        key = f'2026.12/配件-14.90元-{uuid4().hex}.pdf'
+        path = Path(invoices.BASE_DIR, key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'%PDF-1.4\n% ' + uuid4().hex.encode() + b'\n%%EOF')
+        self.assertEqual(self.chen.post('/invoices/api/refresh').status_code, 200)
+        ref = self.ref(key)
+        replacement = b'%PDF-1.4\n% replacement ' + uuid4().hex.encode() + b'\n%%EOF'
+        path.write_bytes(replacement)
+        result = self.chen.post('/invoices/api/invoice/trash', json={**ref, 'reason': '原件有误'})
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(result.get_json()['code'], 'INVOICE_CHANGED')
+        self.assertEqual(path.read_bytes(), replacement)
 
     def test_restore_rejects_changed_pdf(self):
         key = self.issue()
@@ -200,16 +253,32 @@ class TestInvoiceTrash(InvoiceCorrectionCase):
         self.assertEqual(self.restore(token).status_code, 200)
         self.assertEqual(path.read_bytes(), original)
 
-    def test_failed_snapshot_never_resurrects_deleted_invoice(self):
-        key = self.issue()
+    def reject_snapshot_writes(self):
         replace = os.replace
 
         def reject_snapshot(source, destination):
             if os.fspath(destination) == invoices.SNAPSHOT_FILE:
                 raise OSError('synthetic snapshot failure')
-            replace(source, destination)
+            return replace(source, destination)
 
-        with patch('os.replace', side_effect=reject_snapshot):
+        return patch('os.replace', side_effect=reject_snapshot)
+
+    def test_mixed_snapshot_generations_hide_legacy_rows_without_identity(self):
+        key = self.issue()
+        snapshot = invoices.load_json(invoices.SNAPSHOT_FILE)
+        snapshot.pop('identities')
+        snapshot['generation'] = uuid4().hex
+        self.addCleanup(self.chen.post, '/invoices/api/refresh')
+        invoices.save_json(invoices.SNAPSHOT_FILE, snapshot)
+        response = self.owner.get('/invoices/api/invoices', query_string={'id': key})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers['X-Invoice-Snapshot-State'], 'updating')
+        self.assertEqual(response.get_json()['total'], 0)
+        self.assertIsNone(self.row(key, self.chen))
+
+    def test_failed_snapshot_never_resurrects_deleted_invoice(self):
+        key = self.issue()
+        with self.reject_snapshot_writes():
             token = self.remove(key)
         self.assertIsNone(self.row(key, self.admin))
         self.assertIsNone(self.row(key, self.owner))
@@ -219,14 +288,7 @@ class TestInvoiceTrash(InvoiceCorrectionCase):
     def test_reused_path_cannot_show_trashed_invoice_details_after_snapshot_failure(self):
         key = self.issue(amount='99.87', number=uuid4().hex)
         new_owner, member_id = self.member('更换归属测试')
-        replace = os.replace
-
-        def reject_snapshot(source, destination):
-            if os.fspath(destination) == invoices.SNAPSHOT_FILE:
-                raise OSError('synthetic snapshot failure')
-            return replace(source, destination)
-
-        with patch('os.replace', side_effect=reject_snapshot):
+        with self.reject_snapshot_writes():
             self.remove(key)
             replacement = self.issue(amount='99.87', number=uuid4().hex)
             self.assertEqual(replacement, key)
@@ -236,6 +298,76 @@ class TestInvoiceTrash(InvoiceCorrectionCase):
         self.assertIsNone(self.row(key, self.chen))
         self.assertEqual(self.chen.post('/invoices/api/refresh').status_code, 200)
         self.assertEqual(self.row(key, new_owner)['invoice_number'], invoices.load_meta()[key]['invoice_number'])
+
+    def test_failed_snapshot_does_not_attach_current_revision_to_old_details(self):
+        key = self.issue()
+        url = '/invoices/api/invoice/update'
+        self.assertEqual(self.chen.post(url, json={**self.ref(key), 'notes': '旧备注'}).status_code, 200)
+        held = self.ref(key)
+        number = uuid4().hex
+        with self.reject_snapshot_writes():
+            result = self.chen.post(url, json={**held, 'notes': '新备注', 'invoice_number': number,
+                                               'tags': ['新标签'], 'category_override': '配件'})
+            self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.admin.post(url, json={**held, 'notes': '过期修改'}).status_code, 409)
+        row = self.row(key, self.admin)
+        self.assertEqual((row['notes'], row['invoice_number'], row['tags'], row['category']),
+                         ('新备注', number, ['新标签'], '配件'))
+        # Simulate a second finance user saving the detail form after the failed publication.
+        response = self.admin.post(url, json={
+            'id': key, 'revision': row['revision'],
+            'submitter_id': self.chen_id, 'notes': row['notes'], 'invoice_number': row['invoice_number'],
+            'tags': row['tags'], 'category_override': row['category'],
+        })
+        self.assertEqual(response.status_code, 200)
+        saved = invoices.load_meta()[key]
+        self.assertEqual((saved['notes'], saved['invoice_number'], saved['tags'], saved['category_override']),
+                         ('新备注', number, ['新标签'], '配件'))
+
+    def test_reused_legacy_path_never_combines_old_details_with_new_owner(self):
+        new_owner, new_id = self.member('历史票新提交人')
+        filename = f'配件-12.00元-{uuid4().hex}.pdf'
+        old = '2026.12/未报销/' + filename
+        other = '2026.12/正在报销/' + filename
+        meta = invoices.load_meta()
+        for key, owner, note, cents in ((old, self.owner_id, '旧票专属', 1200), (other, new_id, '新票', 3400)):
+            path = Path(invoices.BASE_DIR, key)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'%PDF-1.4\n% ' + uuid4().hex.encode() + b'\n%%EOF')
+            meta[key] = dict(filename=filename, submitter_id=owner, notes=note, confirmed_amount_cents=cents,
+                             month='2026.12', status=key.split('/')[1])
+        invoices.save_meta(meta)
+        self.assertEqual(self.chen.post('/invoices/api/refresh').status_code, 200)
+        ref = self.ref(other)
+        self.assertEqual(self.row(old, self.owner)['notes'], '旧票专属')
+        with self.reject_snapshot_writes():
+            self.remove(old)
+            moved = self.chen.post('/invoices/api/invoice/update', json={**ref, 'status': '未报销'})
+            self.assertEqual(moved.status_code, 200)
+            self.assertEqual(moved.get_json()['id'], old)
+        self.assertIsNone(self.row(old, new_owner))
+        self.assertIsNone(self.row(old, self.chen))
+        self.assertIsNone(self.row(other, new_owner))
+        self.assertNotIn(filename, self.admin.get('/invoices/api/export/download').get_data(as_text=True))
+        self.assertEqual(new_owner.get('/invoices/api/stats').get_json()['total_count'], 0)
+        self.assertEqual(self.chen.post('/invoices/api/refresh').status_code, 200)
+        current = self.row(old, new_owner)
+        self.assertEqual((current['notes'], current['amount']), ('新票', '34.00'))
+
+    def test_archives_exclude_pdfs_outside_the_active_invoice_catalog(self):
+        root = Path(invoices.BASE_DIR)
+        filename = f'配件-19.90元-{uuid4().hex}.pdf'
+        active = ['2026.12/' + filename, '2026.12/已报销/' + filename, '历史/归档/' + filename]
+        outside = [filename, '2026.12/草稿/' + filename, '2026.12/已报销/草稿/' + filename]
+        for name in active + outside:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'%PDF-1.4\n% ' + uuid4().hex.encode() + b'\n%%EOF')
+            self.addCleanup(path.unlink, missing_ok=True)
+        rows = invoices.scan_invoices(persist_cache=False)
+        self.assertEqual({r['id'] for r in rows if r['filename'] == filename}, set(active))
+        with self.admin.get('/invoices/api/export_zip') as response, zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+            self.assertEqual({n for n in archive.namelist() if n.endswith(filename)}, set(active))
 
     def test_command_line_export_shares_private_directory_filter(self):
         key = self.issue(number=uuid4().hex)

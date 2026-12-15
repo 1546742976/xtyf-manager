@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const playwright = require('playwright');
 
@@ -46,7 +47,46 @@ async function checkPager(page) {
   await page.unroute('**/invoices/api/invoice/restore');
 }
 
-async function exercise(browser, base, engine) {
+async function checkLegacyOwner(page, base, root, owner) {
+  const folder = path.join(root, 'invoices', '历史归档');
+  const filename = '合成旧票-23.17元-器件.pdf';
+  await fs.mkdir(folder, {recursive:true});
+  await fs.writeFile(path.join(folder, filename), '%PDF-1.4\n% legacy test only\n%%EOF');
+  await post(page, '/invoices/api/refresh', {});
+  await page.goto(base+'/invoices/');
+  const row = page.locator('#invoiceTableBody tr').filter({hasText:'23.17'});
+  await row.locator('button[data-invoice-detail]').click();
+  const detail = page.locator('#detailModal[open]');
+  assert.equal(await detail.locator('#detMonth').inputValue(), '历史归档');
+  await detail.locator('#detSubmitter').selectOption(String(owner.id));
+  const saved = page.waitForResponse(response => response.url().endsWith('/invoices/api/invoice/update'));
+  await detail.locator('.btn-save').click();
+  const response = await saved;
+  assert.equal(response.status(), 200, await response.text());
+  assert.deepEqual(Object.keys(response.request().postDataJSON()).sort(), ['id','revision','submitter_id']);
+  const bill = await response.json();
+  assert.equal(bill.id, '历史归档/'+filename);
+  assert.equal(bill.moved, false);
+  await row.getByText('合成财务',{exact:true}).waitFor();
+  await row.locator('button[data-invoice-detail]').click();
+  await detail.locator('#detMonth').fill('2026.11');
+  await detail.locator('#detDate').fill('2026-11-28');
+  await detail.locator('#detNotes').fill('重新归档');
+  await detail.locator('#detTags').fill('标签一, 标签二');
+  const edited = page.waitForResponse(res => res.url().endsWith('/invoices/api/invoice/update'));
+  await detail.locator('.btn-save').click();
+  const editResponse = await edited;
+  assert.equal(editResponse.status(), 200, await editResponse.text());
+  const {id,revision,...changes} = editResponse.request().postDataJSON();
+  assert.equal(id,bill.id);
+  assert.ok(revision);
+  assert.deepEqual(changes,{month:'2026.11',date:'2026-11-28',notes:'重新归档',tags:['标签一','标签二']});
+  assert.equal((await editResponse.json()).id,'2026.11/未报销/'+filename);
+  await detail.waitFor({state:'hidden'});
+  await row.getByText('2026.11',{exact:true}).waitFor();
+}
+
+async function exercise(browser, base, engine, root) {
   const page = await browser.newPage({viewport:{width:1280,height:860}, serviceWorkers:'block'});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -114,7 +154,9 @@ async function exercise(browser, base, engine) {
   await search.fill('invoice-other');
   assert.equal(await detail.locator('#detSubmitter').inputValue(),'1','search cannot silently switch owner');
   await detail.locator('#detSubmitter').selectOption(String(other.id));
+  const ownerSave = page.waitForRequest(req => req.url().endsWith('/invoices/api/invoice/update'));
   await detail.locator('.btn-save').click();
+  assert.deepEqual(Object.keys((await ownerSave).postDataJSON()).sort(), ['id','revision','submitter_id']);
   await updated.getByText('合成财务',{exact:true}).waitFor();
   await updated.locator('[data-invoice-select]').check();
   await page.locator('#batchOwnerSearch').fill('#1');
@@ -179,7 +221,10 @@ async function exercise(browser, base, engine) {
   });
   await detail.locator('.btn-cancel').click();
   await checkPager(page);
+  await checkLegacyOwner(page, base, root, other);
   await page.goto(base+'/invoices/?scope=mine');
+  await updated.waitFor();
+  await page.waitForFunction(()=>window.App.stats?.total_count===1);
   assert.equal(await page.locator('#invoiceTrashOpen').isVisible(),false);
 
   await page.context().clearCookies();
@@ -203,17 +248,17 @@ async function check(engine) {
   let output='', log='', browser;
   server.stderr.on('data', data=>log+=data);
   try {
-    const base = await new Promise((resolve,reject)=>{
+    const [,base,root] = await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('server startup timeout')),30000);
       server.stdout.on('data', chunk=>{
         output+=chunk;
-        const match=output.match(/BROWSER_URL=(\S+)/);
-        if(match){clearTimeout(timer);resolve(match[1]);}
+        const match=output.match(/BROWSER_URL=(\S+)\r?\nBROWSER_ROOT=([^\r\n]+)\r?\n/);
+        if(match){clearTimeout(timer);resolve(match);}
       });
       server.once('exit',code=>{clearTimeout(timer);reject(Error('server exit '+code));});
     });
     browser = await playwright[engine].launch({headless:true});
-    await exercise(browser,base,engine);
+    await exercise(browser,base,engine,root);
   } catch(error) {
     console.error(engine,log.slice(-2500));
     throw error;

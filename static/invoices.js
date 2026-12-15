@@ -571,10 +571,9 @@ document.getElementById('detDate').value=inv.date||'';
 document.getElementById('detStatus').value=inv.status||'未报销';
 document.getElementById('detReimbursedDate').value=inv.reimbursed_date||'';
 try{await loadInvoiceOwners()}catch(error){showToast(error.message,'error');return}
-document.getElementById('detSubmitter').innerHTML=invoiceOwnerOptions(inv.submitter_id||0,inv.submitter?'待确认：'+inv.submitter:'待确认 / 未指定',true);
+document.getElementById('detSubmitter').innerHTML=invoiceOwnerOptions(inv.submitter_id||0,!inv.submitter_id&&inv.submitter?'待确认：'+inv.submitter:'待确认 / 未指定',true);
 const ownerSelect=document.getElementById('detSubmitter');
 ownerSelect.value=String(inv.submitter_id||0);
-DetailModal._initialOwner=ownerSelect.value;
 document.getElementById('detCategory').value=inv.category||'';
 document.getElementById('detVendor').value=inv.vendor;
 document.getElementById('detAmount').value='\xA5'+Money.format(inv.amount);
@@ -586,14 +585,38 @@ document.getElementById('detSource').value=inv.source||'未知';
 document.getElementById('detPath').value=inv.rel_path||'';
 DetailModal._revision=inv.revision;
 window.InvoiceCorrections?.detail(inv);
+DetailModal._initialFields=DetailModal.fields();
 openInvoiceDialog('detailModal');
 document.querySelectorAll('#detailModal .modal-content,#detailModal .detail-grid').forEach(el=>{el.scrollTop=0});},
 close:function(){if(DetailModal._saving)return;closeInvoiceDialog('detailModal');DetailModal._id=''},
+fields:function(){
+  const owner=document.getElementById('detSubmitter');
+  return {
+    month:document.getElementById('detMonth').value.trim(),
+    date:document.getElementById('detDate').value,
+    status:document.getElementById('detStatus').value,
+    submitter_id:owner.disabled||!owner.value ? undefined : Number(owner.value),
+    notes:document.getElementById('detNotes').value.trim(),
+    category_override:document.getElementById('detCategory').value.trim(),
+    reimbursed_date:document.getElementById('detReimbursedDate').value,
+    invoice_number:document.getElementById('detInvNum').value.trim(),
+    tags:document.getElementById('detTags').value.split(',').map(s=>s.trim()).filter(Boolean)
+  };
+},
 save:async function(){
-var u={month:document.getElementById('detMonth').value.trim(),date:document.getElementById('detDate').value,status:document.getElementById('detStatus').value,submitter_id:Number(document.getElementById('detSubmitter').value),notes:document.getElementById('detNotes').value.trim(),category_override:document.getElementById('detCategory').value.trim(),reimbursed_date:document.getElementById('detReimbursedDate').value,invoice_number:document.getElementById('detInvNum').value.trim(),tags:document.getElementById('detTags').value.split(',').map(function(s){return s.trim()}).filter(Boolean)};
-const ownerSelect=document.getElementById('detSubmitter');
-if(ownerSelect.disabled||!ownerSelect.value||ownerSelect.value===DetailModal._initialOwner)delete u.submitter_id;
-await DetailModal.update(u,'保存成功');
+  // Only a deliberate month/status edit may refile a legacy invoice.
+  const changes={};
+  for(const [key,value] of Object.entries(DetailModal.fields())){
+    if(value!==undefined && JSON.stringify(value)!==JSON.stringify(DetailModal._initialFields[key])){
+      changes[key]=value;
+    }
+  }
+  if(!Object.keys(changes).length){
+    DetailModal._saving=false;
+    DetailModal.close();
+    return;
+  }
+  await DetailModal.update(changes,'保存成功');
 },
 clearMeta:async function(){
   if(!confirm('确定要清除提交人、备注、类别、报销日期、标签和发票号码？金额和变更记录会保留。'))return;

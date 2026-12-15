@@ -47,10 +47,10 @@ from urllib.parse import quote
 from common import ROLE_NAMES, current_user, get_db
 from modules.security import can_correct_invoices, has_permission
 from modules import invoice_jobs, invoice_trash
-from modules.invoice_storage import InvoiceFileLock, write_invoice_archive
+from modules.invoice_storage import MONTH_PATTERN, InvoiceFileLock, iter_invoice_pdfs, write_invoice_archive
 from modules.csv_security import safe_csv_cell
 from modules.money import MAX_CENTS, to_cents, format_cents, decimal_amount, money_fields, money_json
-from modules.invoice_validation import validate_fields
+from modules.invoice_validation import STATUSES, validate_fields
 
 BASE_DIR = os.environ.get(
     'INVOICES_DIR',
@@ -68,9 +68,8 @@ UPLOAD_DIR = os.path.join(BASE_DIR, '.uploads')
 
 bp = Blueprint('invoices', __name__)
 
-STATUS_NAMES = ['未报销', '正在报销', '已报销']
+STATUS_NAMES = list(STATUSES)
 PERSONAL_STATUS_NAMES = ['未个人报销', '已个人报销']
-MONTH_PATTERN = re.compile(r'^(\d{4}\.\d{1,2})$')
 SKIP_DIRS = {'__pycache__', '.uploads'}
 
 
@@ -936,11 +935,7 @@ _DEDUPE_CACHE = {'signature': None, 'index': {}, 'hashes': {}}
 
 
 def _invoice_tree_signature():
-    """廉价指纹：元数据文件的 mtime/size 加 PDF 相对路径集合。
-
-    任何上传、移动或整理都会改写元数据，因此签名随之变化；只有原地覆盖文件
-    这种不经过应用的改动不会被发现（正常流程不会发生）。
-    """
+    """Include file identity, size and mtime so an in-place replacement invalidates the index."""
     try:
         stat = os.stat(META_FILE)
         meta_part = (int(stat.st_mtime_ns), int(stat.st_size))
@@ -955,7 +950,8 @@ def _invoice_tree_signature():
             dirs[:] = [d for d in dirs if not is_skipped(d)]
             for name in files:
                 if name.lower().endswith('.pdf'):
-                    paths.append(os.path.relpath(os.path.join(root, name), BASE_DIR))
+                    path = os.path.join(root, name)
+                    paths.append((os.path.relpath(path, BASE_DIR), _file_stamp(path)))
     return (meta_part, tuple(sorted(paths)))
 
 
@@ -1029,6 +1025,23 @@ def duplicate_guard(data, rel_path, index=None, hashes=None):
 
 # ===================== 发票扫描 =====================
 
+def _invoice_location(key, entry):
+    """Infer missing archive fields from this PDF's path, never a namesake."""
+    parts = key.split('/')
+    folder = parts[0]
+    month = entry.get('month')
+    if not month:
+        hint = re.match(r'^(\d{4}\.\d{1,2})', folder)
+        month = _normalize_month(hint.group(1)) if hint and not MONTH_PATTERN.fullmatch(folder) else folder
+    status = entry.get('status')
+    if status not in STATUS_NAMES:
+        if len(parts) > 2 and parts[1] in STATUS_NAMES:
+            status = parts[1]
+        else:
+            status = '已报销' if '已报' in folder else '未报销'
+    return month, status
+
+
 # ---- 全量扫描：遍历文件夹并合并元数据 → 发票列表（元数据键做了反斜杠→正斜杠归一化）----
 def scan_invoices(use_cache=True, persist_cache=True):
     meta = {k.replace('\\', '/'): v for k, v in load_meta().items()}
@@ -1037,37 +1050,8 @@ def scan_invoices(use_cache=True, persist_cache=True):
     cache_dirty = False
     invoices = []
 
-    for entry in os.listdir(BASE_DIR):
-        entry_path = os.path.join(BASE_DIR, entry)
-        if not os.path.isdir(entry_path) or is_skipped(entry): continue
-
-        if MONTH_PATTERN.match(entry):
-            month = entry
-            for status in STATUS_NAMES:
-                status_dir = os.path.join(entry_path, status)
-                if not os.path.isdir(status_dir): continue
-                for f in os.listdir(status_dir):
-                    if not f.lower().endswith('.pdf'): continue
-                    cache_dirty |= bool(_add_invoice(invoices, meta, month, status, os.path.join(status_dir, f), use_cache, cache))
-            for f in os.listdir(entry_path):
-                fp = os.path.join(entry_path, f)
-                if os.path.isfile(fp) and f.lower().endswith('.pdf'):
-                    cache_dirty |= bool(_add_invoice(invoices, meta, month, '未报销', fp, use_cache, cache))
-        else:
-            for root, dirs, files in os.walk(entry_path):
-                dirs[:] = [d for d in dirs if not is_skipped(d)]
-                for f in files:
-                    if not f.lower().endswith('.pdf'): continue
-                    folder_hint = '已报' in entry
-                    found_status = None
-                    for mid, mdata in meta.items():
-                        if mdata.get('filename') == f:
-                            found_status = mdata.get('status'); break
-                    if not found_status or found_status not in STATUS_NAMES:
-                        found_status = '已报销' if folder_hint else '未报销'
-                    m = re.match(r'^(\d{4}\.\d{1,2})', entry)
-                    month = _normalize_month(m.group(1)) if m else entry
-                    cache_dirty |= bool(_add_invoice(invoices, meta, month, found_status, os.path.join(root, f), use_cache, cache))
+    for path in iter_invoice_pdfs(BASE_DIR):
+        cache_dirty |= bool(_add_invoice(invoices, meta, path, use_cache, cache))
 
     if use_cache and cache_dirty and persist_cache:
         save_cache(cache)
@@ -1104,11 +1088,15 @@ def _fail_invoice_snapshot():
         logging.error('无法保存发票快照失败状态，请检查发票目录权限和磁盘空间')
 
 
-def _snapshot_identity(entry):
+def _snapshot_identity(invoice_id, entry):
     key = entry.get('personal_invoice_key')
     if key:
         return hashlib.sha256(key.encode()).hexdigest()
-    return None
+    # An unassigned historical PDF has no reimbursement key. A missing key
+    # cannot prove that two documents at the same path are the same invoice.
+    path = _active_pdf_path(invoice_id)
+    stamp = _file_stamp(path) if path else None
+    return 'file:' + hashlib.sha256(str(stamp).encode()).hexdigest() if stamp else None
 
 
 def _publish_invoice_snapshot(records=None):
@@ -1123,7 +1111,7 @@ def _publish_invoice_snapshot(records=None):
         identities = {}
         for item in records:
             item['amount'] = str(item['amount'])
-            identity = _snapshot_identity(meta.get(item['id'], {}))
+            identity = _snapshot_identity(item['id'], meta.get(item['id'], {}))
             if identity:
                 identities[item['id']] = identity
         generation = uuid.uuid4().hex
@@ -1145,7 +1133,7 @@ def _read_invoice_snapshot(user, *, include_personal_key=False, internal_review=
     publication = load_json(SNAPSHOT_STATE_FILE)
     state = publication.get('state', 'updating')
     stale = state != 'current' or snapshot.get('generation') != publication.get('generation')
-    g.invoice_snapshot_state = state
+    g.invoice_snapshot_state = 'updating' if stale and state == 'current' else state
     g.invoice_snapshot_generation = snapshot.get('generation')
     g.invoice_snapshot_updated_at = snapshot.get('updated_at', '')
     if 'records' not in snapshot:
@@ -1153,6 +1141,7 @@ def _read_invoice_snapshot(user, *, include_personal_key=False, internal_review=
     finance = _is_finance(user)
     if finance and request.endpoint == 'invoices.api_invoices' and not _personal_view():
         g.invoice_page_meta = meta
+        g.invoice_page_identities = snapshot.get('identities', {})
     names = {row['id']: row['name'] for row in get_db().execute('SELECT id,name FROM members')}
     result = []
     identities = snapshot.get('identities', {})
@@ -1161,16 +1150,19 @@ def _read_invoice_snapshot(user, *, include_personal_key=False, internal_review=
         owner = meta.get(item['id'], {})
         # A removed PDF's path can be reused before a new snapshot is published.
         # Never combine the old invoice's fields with the replacement's owner.
-        # Legacy invoices may receive their first key when a user opens a claim.
-        if stale and identities.get(item['id']) != _snapshot_identity(owner):
-            continue
-        if not owner and state != 'current' and not os.path.isfile(_active_pdf_path(item['id']) or ''):
-            continue
         if not internal_review and not finance and not _belongs_to_user(owner, user):
             continue
+        if stale:
+            identity = identities.get(item['id'])
+            if not identity or identity != _snapshot_identity(item['id'], owner):
+                continue
+            # A failed publication must never pair previous form fields with
+            # the current revision. Rebuild from JSON and filename only.
+            info = parse_invoice_filename(item['filename'])
+            item.update(_invoice_details(item['id'], owner, info))
         item['submitter_id'] = owner.get('submitter_id')
         item['ownership_unresolved'] = not bool(item['submitter_id'])
-        item['submitter_original'] = owner.get('submitter', item.get('submitter', ''))
+        item['submitter_original'] = owner.get('submitter', '')
         item['submitter'] = names.get(item['submitter_id'], item['submitter_original'])
         item['amount'] = decimal_amount(item['amount'])
         if owner.get('amount_corrected'):
@@ -1257,8 +1249,23 @@ def _scoped_invoice_records(user):
     return mine
 
 
+def _invoice_details(key, entry, info):
+    """Fields editable independently of PDF extraction and the amount cache."""
+    month, status = _invoice_location(key, entry)
+    return {
+        'month': month, 'status': status,
+        'date': entry.get('confirmed_date', entry.get('date', info['date'])),
+        'category': entry.get('category_override') or info['category'],
+        'vendor': entry.get('confirmed_vendor', info['vendor']),
+        'notes': entry.get('notes', ''),
+        'reimbursed_date': entry.get('reimbursed_date', ''),
+        'tags': entry.get('tags', []),
+        'invoice_number': entry.get('invoice_number', ''),
+    }
+
+
 # ---- 单文件 → 发票字典（合并元数据字段，ID 使用正斜杠相对路径）----
-def _add_invoice(invoices, meta, month, status, filepath, use_cache=True, cache=None):
+def _add_invoice(invoices, meta, filepath, use_cache=True, cache=None):
     """追加一张发票并返回是否向金额缓存写入新条目。"""
     filename = os.path.basename(filepath)
     rel_path = os.path.relpath(filepath, BASE_DIR).replace('\\', '/')
@@ -1266,23 +1273,14 @@ def _add_invoice(invoices, meta, month, status, filepath, use_cache=True, cache=
     info = parse_invoice_filename(filename)
     if info is None: return
     inv_meta = meta.get(inv_id, {})
-    final_status = inv_meta.get('status', status)
-    if final_status not in STATUS_NAMES: final_status = status
-
     inv = {
-        'id': inv_id, 'month': inv_meta.get('month', month),
+        **_invoice_details(inv_id, inv_meta, info),
+        'id': inv_id,
         'folder': os.path.dirname(rel_path), 'rel_path': rel_path, 'filename': filename,
-        'category': inv_meta.get('category_override') or info['category'],
-        'amount': info['amount'], 'vendor': inv_meta.get('confirmed_vendor', info['vendor']),
-        'date': inv_meta.get('confirmed_date', inv_meta.get('date', info['date'])),
-        'seq': info['seq'], 'status': final_status,
+        'amount': info['amount'], 'seq': info['seq'],
         'submitter': inv_meta.get('submitter', ''), 'submitter_id': inv_meta.get('submitter_id'),
         'ownership_unresolved': not bool(inv_meta.get('submitter_id')),
-        'notes': inv_meta.get('notes', ''),
         'from_filename': info['from_filename'], 'source': '',
-        'reimbursed_date': inv_meta.get('reimbursed_date', ''),
-        'tags': inv_meta.get('tags', []),
-        'invoice_number': inv_meta.get('invoice_number', ''),
     }
     confirmed = inv_meta.get('confirmed_amount_cents')
     if confirmed is not None:
@@ -1477,7 +1475,7 @@ def api_invoices():
         meta = g.invoice_page_meta
         for row in rows:
             entry = meta.get(row['id'], {})
-            row['revision'] = _invoice_revision(row['id'], entry)
+            row['revision'] = _invoice_revision(row['id'], entry, g.invoice_page_identities.get(row['id']))
             if inv_id:
                 row['history'] = entry.get('correction_history', [])
                 try:
@@ -1514,10 +1512,13 @@ def api_owners():
         'SELECT id,name,username,is_active,deleted_at FROM members ORDER BY name,id')])
 
 
-def _invoice_revision(invoice_id, entry):
+def _invoice_revision(invoice_id, entry, identity=None):
     # Hash canonical metadata, not a second-resolution timestamp. The private
     # reimbursement key is included in the hash but never sent to the browser.
-    value = json.dumps([invoice_id, entry], sort_keys=True, ensure_ascii=False)
+    fields = [invoice_id, entry]
+    if not entry.get('personal_invoice_key'):
+        fields.append(identity or _snapshot_identity(invoice_id, entry))
+    value = json.dumps(fields, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -1564,10 +1565,7 @@ def _correction_target(data, meta):
     if error := _check_unallocated([entry]):
         return None, error
     rows = []
-    parts = key.split('/')
-    fallback = '已报销' if '已报' in parts[0] else '未报销'
-    status = parts[1] if len(parts) > 2 and parts[1] in STATUS_NAMES else fallback
-    _add_invoice(rows, meta, parts[0], status, path, cache=load_cache())
+    _add_invoice(rows, meta, path, cache=load_cache())
     if not rows or rows[0]['id'] != key:
         return None, _stale_invoice()
     owner = get_db().execute('SELECT name FROM members WHERE id=?', (entry.get('submitter_id'),)).fetchone()
@@ -1691,18 +1689,15 @@ def _restore_conflict(record, meta, pdf):
     if invoice_trash.digest(pdf) != record.get('sha256'):
         return '原件校验失败，请核对备份'
     numbers = {str(record['summary'].get('invoice_number') or '').strip(), extract_invoice_number(pdf)} - {None, ''}
-    index, hashes = invoice_dedupe_indexes()
+    index, _ = invoice_dedupe_indexes()
     if numbers.intersection(index) or any(
             str(entry.get('invoice_number') or '').strip() in numbers for entry in meta.values()):
         return '已有相同发票号码，请先核对，未恢复'
-    digest = _file_hash(pdf)
-    if digest and digest in hashes.values():
-        return '已有相同文件，请先核对，未恢复'
-    # The regular hash cache omits legacy files without metadata.
-    for path in _invoice_tree_signature()[1]:
-        active = os.path.join(BASE_DIR, path)
-        if (not digest or os.path.normcase(os.path.abspath(active)) not in hashes) and \
-                invoice_trash.digest(active) == record['sha256']:
+    # A copied PDF can retain its size and timestamps. Verify actual bytes
+    # before restoring, even for files already present in the upload cache.
+    size = os.path.getsize(pdf)
+    for active in iter_invoice_pdfs(BASE_DIR):
+        if os.path.getsize(active) == size and invoice_trash.digest(active) == record['sha256']:
             return '已有相同文件，请先核对，未恢复'
     return None
 
@@ -1767,11 +1762,7 @@ def api_invoice_update():
     existing = meta.get(inv_id, {})
     if 'revision' in data and data['revision'] != _invoice_revision(inv_id, existing):
         return _stale_invoice()
-    parts = inv_id.split('/')
-    old_month = existing.get('month') or parts[0]
-    old_status = existing.get('status')
-    if old_status not in STATUS_NAMES:
-        old_status = parts[1] if len(parts) > 2 and parts[1] in STATUS_NAMES else '未报销'
+    old_month, old_status = _invoice_location(inv_id, existing)
     new_status = data.get('status', old_status)
     if new_status not in STATUS_NAMES:
         return jsonify(success=False, error='无效报销状态'), 400
@@ -1801,7 +1792,8 @@ def api_invoice_update():
     updated['status'] = new_status
     updated['updated'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
-    paths, error = _save_invoice_edits(meta, [(inv_id, updated, 'month' in data or 'status' in data)])
+    move = (new_month, new_status) != (old_month, old_status)
+    paths, error = _save_invoice_edits(meta, [(inv_id, updated, move)])
     if error:
         return error
     new_rel = paths.get(inv_id, inv_id)
@@ -1845,8 +1837,7 @@ def api_invoice_batch():
         if versions is not None and versions.get(key) != _invoice_revision(key, meta.get(key, {})):
             return _stale_invoice()
     if 'submitter_id' in updates:
-        changed = [meta.get(key, {}) for key in ids if meta.get(key, {}).get('submitter_id') != owner_id]
-        if error := _check_unallocated(changed):
+        if error := _check_unallocated(meta.get(key, {}) for key in ids):
             return error
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     edits = []
@@ -1854,9 +1845,10 @@ def api_invoice_batch():
         entry = dict(meta.get(key, {}))
         if 'submitter_id' in updates:
             _set_submitter(entry, name, owner_id)
-        move = 'status' in updates and updates['status'] != entry.get('status')
+        month, status = _invoice_location(key, entry)
+        move = 'status' in updates and updates['status'] != status
         if move:
-            entry.setdefault('month', key.split('/')[0])
+            entry['month'] = month
         entry.update(updates, updated=now)
         edits.append((key, entry, move))
     paths, error = _save_invoice_edits(meta, edits)
