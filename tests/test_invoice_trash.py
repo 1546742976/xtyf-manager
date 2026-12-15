@@ -1,0 +1,212 @@
+"""The recycle bin is recoverable, private and excluded from normal operations."""
+from concurrent.futures import ThreadPoolExecutor
+import io
+import os
+from pathlib import Path
+import sqlite3
+from threading import Barrier
+from unittest.mock import patch
+from uuid import uuid4
+import zipfile
+
+from modules import invoice_storage
+from test_invoice_corrections import InvoiceCorrectionCase
+from modules import invoices
+
+
+class TestInvoiceTrash(InvoiceCorrectionCase):
+    def remove(self, key, reason='重复开具，核对原件后移除'):
+        result = self.chen.post('/invoices/api/invoice/trash', json={**self.ref(key), 'reason': reason})
+        self.assertEqual(result.status_code, 200, result.get_json())
+        return result.get_json()['trash_id']
+
+    def restore(self, token):
+        return self.chen.post('/invoices/api/invoice/restore', json={'trash_id': token})
+
+    def test_private_roundtrip_preserves_identity_amount_and_pdf(self):
+        key = self.issue(status='正在报销')
+        original = Path(invoices.BASE_DIR, key).read_bytes()
+        before = invoices.load_meta()[key]
+        self.assertEqual(self.chen.post('/invoices/api/invoice/correct-amount',
+                         json={**self.ref(key), 'amount': '78.26'}).status_code, 200)
+        reference = self.ref(key)
+        self.admin.post('/invoices/api/export', json={})
+        for client in (self.admin, self.owner):
+            self.assertEqual(client.post('/invoices/api/invoice/trash',
+                                        json={**reference, 'reason': '作废'}).status_code, 403)
+            self.assertEqual(client.get('/invoices/api/trash').status_code, 403)
+        token = self.remove(key)
+        self.assertEqual(self.chen.post('/invoices/api/invoice/trash',
+                         json={**reference, 'reason': '作废'}).status_code, 404)
+        self.assertNotIn(key, invoices.load_meta())
+        self.assertNotIn(key, invoices.load_cache())
+        self.assertIsNone(self.row(key))
+        self.assertEqual(self.owner.get('/invoices/api/stats').get_json()['total_count'], 0)
+        self.assertEqual(self.owner.get('/funds/api/application-invoices').get_json()['data'], [])
+        self.assertEqual(self.chen.get('/invoices/file/' + key).status_code, 404)
+        trash = self.chen.get('/invoices/api/trash').get_json()['data']
+        row = next(item for item in trash if item['trash_id'] == token)
+        self.assertEqual((row['amount'], row['status'], row['submitter_id'], row['actor_id']),
+                         ('78.26', '正在报销', self.owner_id, self.chen_id))
+        self.assertIn('核对原件', row['reason'])
+        self.assertNotIn('personal_invoice_key', row)
+        private = f'.trash/{token}.pdf'
+        for client in (self.chen, self.admin, self.owner):
+            self.assertEqual(client.get('/invoices/file/' + private).status_code, 404)
+            opened = client.get('/invoices/api/open_file', query_string={'rel_path': private})
+            self.assertFalse(opened.get_json()['success'])
+            self.assertEqual(client.get('/invoices/api/check-duplicate',
+                             query_string={'rel_path': private}).status_code, 403)
+        self.assertEqual(self.admin.post('/invoices/api/invoice/update',
+                         json={'id': private, 'status': '已报销'}).status_code, 400)
+        self.assertEqual(self.admin.post('/invoices/api/invoice/batch',
+                         json={'ids': [private], 'updates': {'submitter_id': 1}}).status_code, 400)
+        self.assertEqual(self.admin.post('/invoices/api/invoice/restore', json={'trash_id': token}).status_code, 403)
+        self.assertNotIn(key, self.admin.get('/invoices/api/export/download').get_data(as_text=True))
+        with self.admin.get('/invoices/api/export_zip') as response:
+            self.assertEqual(response.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+                self.assertFalse(any('.trash' in name for name in archive.namelist()))
+                for name in archive.namelist():
+                    self.assertNotIn(key.encode(), archive.read(name))
+                    self.assertNotIn(original, archive.read(name))
+        self.assertFalse(invoices.check_duplicates(private))
+        self.chen.post('/invoices/api/refresh')
+        self.assertIsNone(self.row(key))
+        self.assertEqual(self.restore(token).status_code, 200)
+        self.assertEqual(self.restore(token).status_code, 404)
+        self.assertEqual(before['personal_invoice_key'], invoices.load_meta()[key]['personal_invoice_key'])
+        self.assertEqual(self.row(key, self.owner)['amount'], '78.26')
+        self.assertEqual(Path(invoices.BASE_DIR, key).read_bytes(), original)
+        self.assertEqual([item['action'] for item in self.row(key)['history']], ['amount', 'trash', 'restore'])
+        self.assertEqual(self.chen.post('/invoices/api/invoice/trash',
+                         json={**reference, 'reason': '旧请求'}).status_code, 409)
+
+    def test_invalid_reason_and_allocations_reject_even_after_payment(self):
+        key = self.issue()
+        reference = self.ref(key)
+        for reason in ('  ', None, [], 'x' * 501):
+            self.assertEqual(self.chen.post('/invoices/api/invoice/trash',
+                             json={**reference, 'reason': reason}).status_code, 400)
+        for token in ('', '../', 'A' * 32, 7):
+            self.assertEqual(self.restore(token).status_code, 400)
+        with patch('modules.funds.allocated_personal_invoice_keys', side_effect=sqlite3.OperationalError()):
+            self.assertEqual(self.chen.post('/invoices/api/invoice/trash',
+                             json={**reference, 'reason': '错票'}).status_code, 503)
+        path = self.allocate(key)
+        self.assertEqual(self.chen.post('/invoices/api/invoice/trash',
+                         json={**reference, 'reason': '错票'}).status_code, 409)
+        with patch.dict(os.environ, {'FUNDS_PERSONAL_REVIEWER_ID': '1'}):
+            self.assertEqual(self.admin.post(path + '/review', json={'version': 1}).status_code, 200)
+            choices = self.admin.get(path + '/personal-invoices').get_json()
+            paid = self.admin.post(path + '/personal-reimbursement',
+                                   json={'version': 2, 'generation': choices['generation'], 'invoice_ids': [key]})
+            self.assertEqual(paid.status_code, 200, paid.get_json())
+        for action, fields in (('trash', {'reason': '错票'}), ('correct-amount', {'amount': '35.26'}),
+                               ('update', {'submitter_id': self.chen_id})):
+            result = self.chen.post('/invoices/api/invoice/' + action, json={**reference, **fields})
+            self.assertEqual(result.status_code, 409)
+        self.assertEqual(self.row(key, self.owner)['amount'], '46.50')
+
+    def test_collision_number_and_content_conflicts_do_not_overwrite_files(self):
+        key = self.issue()
+        path = Path(invoices.BASE_DIR, key)
+        original = path.read_bytes()
+        number = invoices.load_meta()[key]['invoice_number']
+        token = self.remove(key)
+        path.write_bytes(b'%PDF-1.4\nother\n%%EOF')
+        self.assertEqual(self.restore(token).status_code, 409)
+        self.assertNotEqual(path.read_bytes(), original)
+        path.unlink()
+        same_number = self.issue('28', number=number)
+        self.assertEqual(self.restore(token).status_code, 409)
+        self.remove(same_number)
+        same_content = self.issue('29', pdf=original)
+        self.assertEqual(self.restore(token).status_code, 409)
+        self.remove(same_content)
+        self.assertEqual(self.restore(token).status_code, 200)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_legacy_month_root_restores_without_turning_extraction_into_confirmation(self):
+        key = f'2026.12/配件-33.60元-{uuid4().hex}.pdf'
+        path = Path(invoices.BASE_DIR, key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'%PDF-1.4\n% ' + uuid4().hex.encode() + b'\n%%EOF')
+        self.chen.post('/invoices/api/refresh')
+        token = self.remove(key)
+        rows = self.chen.get('/invoices/api/trash').get_json()['data']
+        self.assertEqual(next(r['status'] for r in rows if r['trash_id'] == token), '未报销')
+        self.assertEqual(self.restore(token).status_code, 200)
+        row = self.row(key)
+        self.assertEqual((row['amount'], row['source']), ('33.60', '文件名'))
+
+    def test_restore_rejects_changed_pdf(self):
+        key = self.issue()
+        token = self.remove(key)
+        private = Path(invoices.BASE_DIR, '.trash', token + '.pdf')
+        private.write_bytes(b'%PDF-1.4\naltered\n%%EOF')
+        self.assertEqual(self.restore(token).status_code, 409)
+        self.assertTrue(private.is_file())
+        self.assertFalse(Path(invoices.BASE_DIR, key).exists())
+        self.assertNotIn(key, invoices.load_meta())
+
+    def test_two_finance_sessions_cannot_overwrite_the_same_revision(self):
+        key = self.issue()
+        ref = self.ref(key)
+        start = Barrier(2, timeout=10)
+
+        def change(client, action, args):
+            start.wait()
+            return client.post('/invoices/api/invoice/' + action, json={**ref, **args}).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            amount = pool.submit(change, self.chen, 'correct-amount', {'amount': '88.00'})
+            owner = pool.submit(change, self.admin, 'update', {'submitter_id': self.chen_id})
+            self.assertEqual(sorted([amount.result(), owner.result()]), [200, 409])
+        row = self.row(key)
+        self.assertEqual(len(row['history']), 1)
+        self.assertIn((row['amount'], row['submitter_id']), [('88.00', self.owner_id), ('46.50', self.chen_id)])
+
+    def test_failed_filesystem_write_restores_previous_state(self):
+        key = self.issue()
+        path = Path(invoices.BASE_DIR, key)
+        original = path.read_bytes()
+        meta = invoices.load_meta()
+        for target in ('os.rename', 'modules.invoices.save_meta'):
+            with patch(target, side_effect=OSError('synthetic disk failure')):
+                self.assertEqual(self.chen.post('/invoices/api/invoice/trash',
+                                 json={**self.ref(key), 'reason': '错票'}).status_code, 503)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(invoices.load_meta(), meta)
+        token = self.remove(key)
+        with patch.object(invoices, 'save_meta', side_effect=OSError('synthetic metadata failure')):
+            self.assertEqual(self.restore(token).status_code, 503)
+        self.assertFalse(path.exists())
+        self.assertNotIn(key, invoices.load_meta())
+        self.assertEqual(self.restore(token).status_code, 200)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_failed_snapshot_never_resurrects_deleted_invoice(self):
+        key = self.issue()
+        replace = os.replace
+
+        def reject_snapshot(source, destination):
+            if os.fspath(destination) == invoices.SNAPSHOT_FILE:
+                raise OSError('synthetic snapshot failure')
+            replace(source, destination)
+
+        with patch('os.replace', side_effect=reject_snapshot):
+            token = self.remove(key)
+        self.assertIsNone(self.row(key, self.admin))
+        self.assertIsNone(self.row(key, self.owner))
+        self.assertEqual(self.restore(token).status_code, 200)
+        self.assertTrue(self.row(key))
+
+    def test_command_line_export_shares_private_directory_filter(self):
+        key = self.issue(number=uuid4().hex)
+        self.remove(key)
+        out = io.BytesIO()
+        invoice_storage.write_invoice_archive(invoices.BASE_DIR, out)
+        with zipfile.ZipFile(out) as archive:
+            self.assertNotIn(key, archive.namelist())
+            self.assertFalse(any(name.startswith('.trash/') for name in archive.namelist()))

@@ -1,8 +1,40 @@
 """Serialize invoice file/JSON operations across threads and local processes."""
 import errno
+import json
 import os
 import threading
 import time
+import zipfile
+
+
+def write_invoice_archive(root, out_path):
+    """Normal exports include active PDFs and their metadata, never private state.
+
+    Caller holds the shared invoice lock. Full recovery backups use a separate
+    path and must also include drafts, the recycle bin and correction history.
+    """
+    target = os.path.realpath(out_path) if isinstance(out_path, (str, os.PathLike)) else None
+    active = set()
+    with zipfile.ZipFile(out_path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for directory, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith('.') and d not in {'__pycache__', '_待清理'}
+                       and not os.path.islink(os.path.join(directory, d))]
+            for name in files:
+                path = os.path.join(directory, name)
+                if not name.lower().endswith('.pdf') or os.path.islink(path) or os.path.realpath(path) == target:
+                    continue
+                relative = os.path.relpath(path, root).replace('\\', '/')
+                archive.write(path, relative)
+                active.add(relative)
+        meta_path = os.path.join(root, '.invoice_meta.json')
+        if not os.path.isfile(meta_path):
+            return len(active)
+        with open(meta_path, encoding='utf-8') as stream:
+            metadata = json.load(stream)
+        metadata = {key: {k: v for k, v in entry.items() if k not in ('personal_invoice_key', 'correction_history')}
+                    for key, entry in metadata.items() if key.replace('\\', '/') in active}
+        archive.writestr('.invoice_meta.json', json.dumps(metadata, ensure_ascii=False, indent=2))
+        return len(active) + 1
 
 
 class InvoiceFileLock:

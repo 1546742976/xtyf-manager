@@ -36,7 +36,6 @@ import uuid
 import time
 import threading
 import tempfile
-import zipfile
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -47,8 +46,8 @@ from urllib.parse import quote
 
 from common import ROLE_NAMES, current_user, get_db
 from modules.security import can_correct_invoices, has_permission
-from modules import invoice_jobs
-from modules.invoice_storage import InvoiceFileLock
+from modules import invoice_jobs, invoice_trash
+from modules.invoice_storage import InvoiceFileLock, write_invoice_archive
 from modules.csv_security import safe_csv_cell
 from modules.money import MAX_CENTS, to_cents, format_cents, decimal_amount, money_fields, money_json
 from modules.invoice_validation import validate_fields
@@ -456,7 +455,7 @@ def _active_pdf_path(rel):
         return None
     rel = rel.replace('\\', '/')
     parts = rel.split('/')
-    if len(parts) < 2 or any(not part or ':' in part or is_skipped(part) for part in parts[:-1]):
+    if len(parts) < 2 or ':' in rel or any(not part or is_skipped(part) for part in parts[:-1]):
         return None
     path = _safe_join(rel)
     if not path or os.path.relpath(path, os.path.realpath(BASE_DIR)).replace('\\', '/') != rel:
@@ -703,6 +702,10 @@ def build_folder_structure():
                 ensure_dir(os.path.join(ep, status))
 
 
+class InvoiceRollbackError(RuntimeError):
+    """The on-disk invoice and its metadata need manual reconciliation."""
+
+
 def _commit_invoice_moves(meta, moves):
     """Write metadata once per edit. Compensate earlier renames on any failure."""
     completed = []
@@ -726,7 +729,7 @@ def _commit_invoice_moves(meta, moves):
                 logging.exception('发票移动回滚失败，请核对 %s', source)
                 failed = True
         if failed:
-            raise RuntimeError('文件回滚失败，请联系管理员核对后再操作')
+            raise InvoiceRollbackError('文件回滚失败，请联系管理员核对后再操作')
         raise
 
 
@@ -761,7 +764,7 @@ def _save_invoice_edits(meta, edits):
         _commit_invoice_moves(meta, moves)
     except (OSError, RuntimeError) as exc:
         logging.warning('发票保存失败: %s', exc)
-        message = '文件回滚失败，请联系管理员核对' if str(exc).startswith('文件回滚失败') else '发票保存失败，请稍后重试'
+        message = str(exc) if isinstance(exc, InvoiceRollbackError) else '发票保存失败，请稍后重试'
         return None, (jsonify(success=False, error=message), 503)
     for old, new in paths.items():
         _migrate_cache_key(old, new)
@@ -1538,8 +1541,12 @@ def _correction_target(data, meta):
         return None, error
     rows = []
     parts = key.split('/')
-    _add_invoice(rows, meta, entry.get('month', parts[0]), entry.get('status', parts[1]),
-                 path, cache=load_cache())
+    fallback = '已报销' if '已报' in parts[0] else '未报销'
+    status = parts[1] if len(parts) > 2 and parts[1] in STATUS_NAMES else fallback
+    _add_invoice(rows, meta, parts[0], status, path, cache=load_cache())
+    owner = get_db().execute('SELECT name FROM members WHERE id=?', (entry.get('submitter_id'),)).fetchone()
+    if owner:
+        rows[0]['submitter'] = owner['name']
     return rows[0], None
 
 
@@ -1569,6 +1576,141 @@ def api_correct_amount():
     except (OSError, RuntimeError) as exc:
         logging.warning('发票金额修正未完成: %s', exc)
         return jsonify(success=False, error='金额修正失败，请检查文件后重试'), 503
+
+
+def _forget_cached_amount(key):
+    try:
+        cache = load_cache()
+        if cache.pop(key, None) is not None:
+            save_cache(cache)
+    except (OSError, RuntimeError, ValueError) as exc:
+        logging.warning('已移入回收站，清理金额缓存失败: %s', exc)
+
+
+def _trash_failure(exc):
+    logging.warning('发票回收站操作失败: %s', exc)
+    message = str(exc) if isinstance(exc, InvoiceRollbackError) else '回收站操作失败，请稍后重试或联系管理员核对文件'
+    return jsonify(success=False, error=message), 503
+
+
+@bp.post('/api/invoice/trash')
+@corrector_required
+def api_invoice_trash():
+    data = request.get_json(silent=True) or {}
+    reason = data.get('reason')
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        return jsonify(success=False, error='请填写删除原因，最多 500 字'), 400
+    try:
+        meta = load_meta()
+        invoice, error = _correction_target(data, meta)
+        if error:
+            return error
+        key = invoice['id']
+        entry = meta.pop(key, {})
+        token = uuid.uuid4().hex
+        _record_change(entry, 'trash', reason=reason.strip(), trash_id=token)
+        summary = invoice_trash.summary(invoice, entry['correction_history'][-1])
+        ensure_dir(invoice_trash.path(BASE_DIR))
+        original = _active_pdf_path(key)
+        pdf = invoice_trash.path(BASE_DIR, token + '.pdf')
+        info = invoice_trash.path(BASE_DIR, token + '.json')
+        # Persist recovery information first. Keep the manifest if compensation fails.
+        save_json(info, dict(original=key, entry=entry, summary=summary, sha256=invoice_trash.digest(original)))
+        try:
+            _commit_invoice_moves(meta, [(original, pdf)])
+        finally:
+            if not os.path.lexists(pdf):
+                invoice_trash.discard_manifest(info)
+        _forget_cached_amount(key)
+        g.audit_details.update(trash_id=token, submitter_id=invoice['submitter_id'])
+        return jsonify(success=True, trash_id=token)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _trash_failure(exc)
+
+
+def _trash_record(token):
+    record = load_json(invoice_trash.path(BASE_DIR, token + '.json'))
+    if (not isinstance(record, dict) or not isinstance(record.get('entry'), dict)
+            or not isinstance(record.get('summary'), dict) or record['summary'].get('trash_id') != token
+            or not _active_pdf_path(record.get('original'))):
+        raise RuntimeError('回收站记录不完整，请核对备份')
+    return record
+
+
+@bp.get('/api/trash')
+@corrector_required
+def api_invoice_trash_list():
+    try:
+        page = int(request.args.get('page', 1))
+        if page < 1:
+            raise ValueError()
+    except ValueError:
+        return jsonify(success=False, error='页码无效'), 400
+    try:
+        tokens = invoice_trash.list_tokens(BASE_DIR)
+        per_page = 25
+        start = (page - 1) * per_page
+        rows = [_trash_record(token)['summary'] for token in tokens[start:start + per_page]]
+        return jsonify(success=True, data=rows, total=len(tokens), page=page, per_page=per_page)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _trash_failure(exc)
+
+
+def _restore_conflict(record, meta, pdf):
+    key = record['original']
+    if key in meta or os.path.lexists(_active_pdf_path(key)):
+        return '原文件位置已被占用，请先核对现有发票'
+    if invoice_trash.digest(pdf) != record.get('sha256'):
+        return '原件校验失败，请核对备份'
+    number = str(record['summary'].get('invoice_number') or '').strip()
+    if number and any(str(entry.get('invoice_number') or '').strip() == number for entry in meta.values()):
+        return '已有相同发票号码，请先核对，未恢复'
+    index, hashes = invoice_dedupe_indexes()
+    if check_duplicates(os.path.relpath(pdf, BASE_DIR), index=index, hashes=hashes):
+        return '已有相同发票号码或相同文件，请先核对，未恢复'
+    # The regular hash cache omits legacy files without metadata.
+    for path in _invoice_tree_signature()[1]:
+        active = os.path.join(BASE_DIR, path)
+        if os.path.normcase(os.path.abspath(active)) not in hashes and invoice_trash.digest(active) == record['sha256']:
+            return '已有相同文件，请先核对，未恢复'
+    return None
+
+
+@bp.post('/api/invoice/restore')
+@corrector_required
+def api_invoice_restore():
+    token = (request.get_json(silent=True) or {}).get('trash_id')
+    if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{32}', token):
+        return jsonify(success=False, error='回收站编号无效'), 400
+    try:
+        pdf = invoice_trash.path(BASE_DIR, token + '.pdf')
+        if not os.path.isfile(pdf):
+            return jsonify(success=False, error='回收站中没有该发票，请刷新核对'), 404
+        record = _trash_record(token)
+        entry = record['entry']
+        if error := _check_unallocated([entry]):
+            return error
+        meta = load_meta()
+        if conflict := _restore_conflict(record, meta, pdf):
+            return jsonify(success=False, code='RESTORE_CONFLICT', error=conflict), 409
+        key = record['original']
+        _record_change(entry, 'restore', trash_id=token)
+        entry.update(rel_path=key, filename=os.path.basename(key), updated=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        meta[key] = entry
+        _commit_invoice_moves(meta, [(pdf, _active_pdf_path(key))])
+        # Legacy PDF extraction is a cache hint, never a manual confirmation.
+        if record['summary'].get('source') in ('PDF', 'PDF(缓存)'):
+            try:
+                cache = load_cache()
+                cache[key] = {'amount_cents': int(record['summary']['amount_cents'])}
+                save_cache(cache)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logging.warning('发票已恢复，金额缓存写入失败，将重新解析 PDF: %s', exc)
+        invoice_trash.discard_manifest(invoice_trash.path(BASE_DIR, token + '.json'))
+        g.audit_details.update(trash_id=token, id=key, submitter_id=entry.get('submitter_id'))
+        return jsonify(success=True, id=key)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _trash_failure(exc)
 
 
 @bp.route('/api/invoice/update', methods=['POST'])
@@ -1710,7 +1852,7 @@ def api_check_duplicate():
         if path is None:
             return jsonify({'success': False, 'error': '无权限访问该临时文件'}), 403
     elif rel_path:
-        if not _is_safe_rel(rel_path) or not _user_can_view(rel_path):
+        if not _active_pdf_path(rel_path) or not _user_can_view(rel_path):
             return jsonify({'success': False, 'error': '无权限'}), 403
         path = _safe_join(rel_path)
     elif invoice_number and not _is_finance():
@@ -1957,6 +2099,7 @@ def _do_delete_dups(jid):
 
         # 保留第一个，删除其余
         for dup_path in paths[1:]:
+            dup_path = dup_path.replace('\\', '/')
             if meta.get(dup_path, {}).get('personal_invoice_key') in protected:
                 continue
             fp = os.path.join(BASE_DIR, dup_path)
@@ -2447,7 +2590,7 @@ def api_refresh():
 # ---- 打开文件：返回浏览器预览 URL（成员需为提交人本人）----
 def api_open_file():
     rel_path = request.args.get('rel_path', '')
-    fp = _safe_join(rel_path) if rel_path.lower().endswith('.pdf') and _is_safe_rel(rel_path) else None
+    fp = _active_pdf_path(rel_path)
     if fp and os.path.isfile(fp):
         if not _user_can_view(rel_path):
             return jsonify({'success': False, 'error': '无权限'}), 403
@@ -2519,26 +2662,7 @@ def api_export_download():
 # ---- 打包发票 zip：排除 .uploads / __pycache__ / 往届发票.zip ----
 def build_invoices_zip(out_path):
     with _invoice_lock:
-        return _build_invoices_zip(out_path)
-
-
-def _build_invoices_zip(out_path):
-    skipped_dirs = {'.uploads', '__pycache__', '_待清理'}
-    skipped_files = {'往届发票.zip', '.invoice.lock'}
-    target_path = os.path.realpath(out_path) if isinstance(out_path, (str, os.PathLike)) else None
-    count = 0
-    with zipfile.ZipFile(out_path, 'w', zipfile.ZIP_DEFLATED) as z:
-        for root, dirs, files in os.walk(BASE_DIR):
-            dirs[:] = [d for d in dirs if d not in skipped_dirs]
-            for name in files:
-                if name in skipped_files:
-                    continue
-                path = os.path.join(root, name)
-                if target_path and os.path.realpath(path) == target_path:
-                    continue
-                z.write(path, os.path.relpath(path, BASE_DIR))
-                count += 1
-    return count
+        return write_invoice_archive(BASE_DIR, out_path)
 
 
 @bp.route('/api/export_zip')
@@ -2566,6 +2690,7 @@ _SNAPSHOT_READ_ENDPOINTS = {'invoices.api_invoices', 'invoices.api_stats',
                             'invoices.api_submitters', 'invoices.api_export_download'}
 _SNAPSHOT_WRITE_ENDPOINTS = {'invoices.api_invoice_update', 'invoices.api_invoice_batch',
                             'invoices.api_correct_amount',
+                            'invoices.api_invoice_trash', 'invoices.api_invoice_restore',
                             'invoices.api_upload_confirm', 'invoices.api_upload_confirm_batch',
                             'invoices.api_organize', 'invoices.api_refresh'}
 
@@ -2676,9 +2801,7 @@ def _release_invoice_lock(exc):
 @bp.route('/file/<path:rel>')
 # ---- 文件下发：/invoices/file/<path>（成员仅能取自己的发票）----
 def invoice_file(rel):
-    if not _is_safe_rel(rel) or not rel.lower().endswith('.pdf'):
-        return '文件不存在', 404
-    fp = _safe_join(rel)
+    fp = _active_pdf_path(rel)
     if not fp or not os.path.isfile(fp):
         return '文件不存在', 404
     if not _user_can_view(rel):
