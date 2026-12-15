@@ -127,6 +127,18 @@ class TestInvoiceTrash(InvoiceCorrectionCase):
         self.assertEqual(self.restore(token).status_code, 200)
         self.assertEqual(path.read_bytes(), original)
 
+    def test_recovery_compares_manual_and_extracted_numbers_in_both_directions(self):
+        old_number, active_number = uuid4().hex, uuid4().hex
+        key = self.issue('21.65', number=old_number)
+        token = self.remove(key)
+        active = self.issue('42.37', number=active_number)
+        with patch.object(invoices, 'invoice_dedupe_indexes', return_value=({old_number: [active]}, {})):
+            self.assertEqual(self.restore(token).status_code, 409)
+        with patch.object(invoices, 'invoice_dedupe_indexes', return_value=({}, {})), \
+                patch.object(invoices, 'extract_invoice_number', return_value=active_number):
+            self.assertEqual(self.restore(token).status_code, 409)
+        self.assertEqual(self.restore(token).status_code, 200)
+
     def test_legacy_month_root_restores_without_turning_extraction_into_confirmation(self):
         key = f'2026.12/配件-33.60元-{uuid4().hex}.pdf'
         path = Path(invoices.BASE_DIR, key)
@@ -201,6 +213,27 @@ class TestInvoiceTrash(InvoiceCorrectionCase):
         self.assertIsNone(self.row(key, self.owner))
         self.assertEqual(self.restore(token).status_code, 200)
         self.assertTrue(self.row(key))
+
+    def test_reused_path_cannot_show_trashed_invoice_details_after_snapshot_failure(self):
+        key = self.issue(amount='99.87', number=uuid4().hex)
+        new_owner, member_id = self.member('更换归属测试')
+        replace = os.replace
+
+        def reject_snapshot(source, destination):
+            if os.fspath(destination) == invoices.SNAPSHOT_FILE:
+                raise OSError('synthetic snapshot failure')
+            return replace(source, destination)
+
+        with patch('os.replace', side_effect=reject_snapshot):
+            self.remove(key)
+            replacement = self.issue(amount='99.87', number=uuid4().hex)
+            self.assertEqual(replacement, key)
+            update = self.chen.post('/invoices/api/invoice/update', json={'id': key, 'submitter_id': member_id})
+            self.assertEqual(update.status_code, 200)
+        self.assertIsNone(self.row(key, new_owner))
+        self.assertIsNone(self.row(key, self.chen))
+        self.assertEqual(self.chen.post('/invoices/api/refresh').status_code, 200)
+        self.assertEqual(self.row(key, new_owner)['invoice_number'], invoices.load_meta()[key]['invoice_number'])
 
     def test_command_line_export_shares_private_directory_filter(self):
         key = self.issue(number=uuid4().hex)

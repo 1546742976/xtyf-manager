@@ -32,6 +32,9 @@
 <button class="finance-only" onclick="exportCSV()">导出发票 CSV</button>
 <button class="finance-only" onclick="exportZip()">导出压缩包</button>
 <button class="finance-only" onclick="scanDuplicates()">查重</button>
+{% if can_correct_invoices %}
+<button type="button" class="finance-only" id="invoiceTrashOpen" aria-haspopup="dialog">回收站</button>
+{% endif %}
 <button class="finance-only btn-warn" onclick="organizeFiles()" id="organizeBtn">整理文件</button>
 <button class="finance-only btn-accent" onclick="refreshPDF()" id="refreshBtn">刷新PDF金额</button>
 </div>
@@ -92,7 +95,9 @@
 <div class="batch-bar finance-only" id="batchBar">
 <span id="batchCount">已选 0 张</span>
 <select id="batchStatus" aria-label="批量修改状态"><option value="">-- 批量改状态 --</option><option value="未报销">未报销</option><option value="正在报销">正在报销</option><option value="已报销">已报销</option></select>
+<input id="batchOwnerSearch" type="search" aria-label="搜索批量提交人" placeholder="姓名、用户名或成员 ID" autocomplete="off">
 <select id="batchSubmitter" aria-label="批量设置提交人"><option value="">-- 批量设提交人 --</option></select>
+<small id="batchOwnerHint" role="status" hidden></small>
 <button onclick="doBatchUpdate()">执行</button>
 <button class="cancel" onclick="clearSelection()">取消选择</button>
 </div>
@@ -164,19 +169,31 @@
 <div class="field"><label for="detDate">开票日期</label><input type="date" id="detDate" {{ 'readonly' if not is_finance else '' }}></div>
 <div class="field"><label for="detStatus">状态</label><select id="detStatus"><option value="未报销">未报销</option><option value="正在报销">正在报销</option><option value="已报销">已报销</option></select></div>
 <div class="field finance-only"><label for="detReimbursedDate">报销日期</label><input type="date" id="detReimbursedDate"></div>
+{% if is_finance %}
+<div class="field finance-only"><label for="detOwnerSearch">搜索提交人</label><input type="search" id="detOwnerSearch" autocomplete="off" placeholder="姓名、用户名或成员 ID"><small id="detOwnerHint" role="status" hidden></small></div>
+{% endif %}
 <div class="field"><label for="detSubmitter">提交人</label><select id="detSubmitter" aria-label="提交人"><option value="0">待确认 / 未指定</option></select></div>
+<p id="detAllocation" class="field full invoice-note finance-only" hidden></p>
+<div class="field"><label for="detAmount">发票金额</label><div class="invoice-amount-editor">
+<input id="detAmount" readonly>
+{% if can_correct_invoices %}<button type="button" id="detCorrectAmount" class="finance-only invoice-secondary" aria-haspopup="dialog">修正金额</button>{% endif %}
+</div></div>
+<div class="field"><label for="detSource">金额来源</label><input id="detSource" readonly></div>
 <div class="field"><label for="detCategory">类别</label><input id="detCategory" placeholder="类别"></div>
 <div class="field"><label for="detVendor">供应商</label><input id="detVendor" readonly></div>
-<div class="field"><label for="detAmount">金额</label><input id="detAmount" readonly></div>
 <div class="field full"><label for="detNotes">备注</label><textarea id="detNotes" placeholder="添加备注..." rows="2"></textarea></div>
 <div class="field"><label for="detInvNum">发票号码</label><input id="detInvNum" placeholder="发票号码"></div>
 <div class="field"><label for="detTags">标签</label><input id="detTags" placeholder="逗号分隔"></div>
 <div class="field"><label for="detFilename">文件名</label><input id="detFilename" readonly></div>
-<div class="field"><label for="detSource">金额来源</label><input id="detSource" readonly></div>
-<div class="field full"><label for="detPath">文件路径</label><input id="detPath" readonly style="font-size:11px;color:#888"></div>
+<div class="field"><label for="detPath">文件路径</label><input id="detPath" readonly></div>
+<details id="detHistory" class="field full finance-only invoice-history" hidden>
+<summary>变更记录</summary><ol></ol>
+</details>
 </div>
+<p id="detError" class="invoice-alert" role="alert" hidden></p>
 <div class="detail-actions">
-<button class="btn-danger finance-only" onclick="DetailModal.clearMeta()">清除元数据</button>
+{% if can_correct_invoices %}<button type="button" id="detTrash" class="invoice-remove finance-only" aria-haspopup="dialog">删除发票</button>{% endif %}
+<button id="detClearMeta" class="btn-danger finance-only" onclick="DetailModal.clearMeta()">清除元数据</button>
 <button class="btn-cancel" onclick="DetailModal.close()">取消</button>
 <button class="btn-save finance-only" onclick="DetailModal.save()">保存</button>
 </div>
@@ -214,6 +231,49 @@
 </div>
 </div></dialog>
 
+{% if can_correct_invoices %}
+<dialog class="modal" id="invoiceCorrectionModal" aria-labelledby="invoiceCorrectionTitle">
+  <form class="modal-content" id="invoiceCorrectionForm">
+    <div class="modal-header">
+      <h2 id="invoiceCorrectionTitle">修正金额</h2>
+      <button type="button" class="modal-close" aria-label="关闭" data-close-correction>&times;</button>
+    </div>
+    <div id="correctionSummary" class="invoice-summary"></div>
+    <div class="detail-grid">
+      <div class="field full" id="correctionAmountField">
+        <label for="correctedAmount">实际发票金额（元）</label>
+        <input type="text" inputmode="decimal" autocomplete="off" maxlength="128" id="correctedAmount" aria-describedby="correctionHint">
+      </div>
+      <div class="field full" id="correctionReasonField" hidden>
+        <label for="trashReason">删除原因（必填）</label>
+        <textarea id="trashReason" rows="3" maxlength="500" placeholder="请说明发票哪里有误" aria-describedby="correctionHint"></textarea>
+      </div>
+    </div>
+    <p id="correctionHint" class="invoice-note" role="status"></p>
+    <p id="correctionError" class="invoice-alert" role="alert" hidden></p>
+    <div class="detail-actions">
+      <button class="btn-cancel" type="button" data-close-correction>取消</button>
+      <button class="btn-save" id="correctionConfirm" type="submit">确认修正</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="modal" id="invoiceTrashModal" aria-labelledby="invoiceTrashTitle">
+  <div class="modal-content">
+    <div class="modal-header">
+      <h2 id="invoiceTrashTitle">发票回收站</h2>
+      <button type="button" class="modal-close" aria-label="关闭" id="invoiceTrashClose">&times;</button>
+    </div>
+    <p class="invoice-note">已删除的发票不计入统计和导出。恢复后保留原金额、提交人和报销状态。</p>
+    <p id="invoiceTrashStatus" role="status"></p>
+    <div id="invoiceTrashList"></div>
+    <div id="invoiceTrashPages" class="detail-actions" hidden>
+      <button type="button" class="btn-cancel" id="invoiceTrashPrev">上一页</button>
+      <span id="invoiceTrashPage"></span>
+      <button type="button" class="btn-cancel" id="invoiceTrashNext">下一页</button>
+    </div>
+  </div>
+</dialog>
+{% endif %}
 <div class="toast" id="toast"></div>
 {% if is_finance %}
 <dialog class="modal" id="invoiceJobModal" aria-modal="true" aria-labelledby="invoiceJobModalTitle"><div class="modal-content">
@@ -234,6 +294,7 @@
 <script src="{{ url_for('static', filename='workspace.js') }}"></script>
 <script src="{{ url_for('static', filename='money.js') }}"></script>
 <script src="{{ url_for('static', filename='invoice-polling.js') }}"></script>
+<script src="{{ url_for('static', filename='invoice-corrections.js') }}"></script>
 <script src="{{ url_for('static', filename='invoices.js') }}"></script>
 </body>
 </html>

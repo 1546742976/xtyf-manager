@@ -1101,6 +1101,13 @@ def _fail_invoice_snapshot():
         logging.error('无法保存发票快照失败状态，请检查发票目录权限和磁盘空间')
 
 
+def _snapshot_identity(entry):
+    key = entry.get('personal_invoice_key')
+    if key:
+        return hashlib.sha256(key.encode()).hexdigest()
+    return None
+
+
 def _publish_invoice_snapshot(records=None):
     """Publish a complete scan atomically; failed scans retain the last snapshot.
 
@@ -1109,10 +1116,15 @@ def _publish_invoice_snapshot(records=None):
     """
     try:
         records = scan_invoices(persist_cache=False) if records is None else records
+        meta = load_meta()
+        identities = {}
         for item in records:
             item['amount'] = str(item['amount'])
+            identity = _snapshot_identity(meta.get(item['id'], {}))
+            if identity:
+                identities[item['id']] = identity
         generation = uuid.uuid4().hex
-        save_json(SNAPSHOT_FILE, {'records': records, 'generation': generation,
+        save_json(SNAPSHOT_FILE, {'records': records, 'identities': identities, 'generation': generation,
                                  'updated_at': datetime.now().astimezone().isoformat(timespec='seconds')})
         save_json(SNAPSHOT_STATE_FILE, {'state': 'current', 'generation': generation})
         return True
@@ -1125,21 +1137,30 @@ def _publish_invoice_snapshot(records=None):
 def _read_invoice_snapshot(user, *, include_personal_key=False, internal_review=False):
     """Never scans PDFs or writes cache files on the read path."""
     snapshot = load_json(SNAPSHOT_FILE)
-    state = load_json(SNAPSHOT_STATE_FILE).get('state', 'updating')
+    meta = {key.replace('\\', '/'): value for key, value in load_meta().items()}
+    # Check publication last, so a path replaced between these reads is detected.
+    publication = load_json(SNAPSHOT_STATE_FILE)
+    state = publication.get('state', 'updating')
+    stale = state != 'current' or snapshot.get('generation') != publication.get('generation')
     g.invoice_snapshot_state = state
     g.invoice_snapshot_generation = snapshot.get('generation')
     g.invoice_snapshot_updated_at = snapshot.get('updated_at', '')
     if 'records' not in snapshot:
         return None
-    meta = {key.replace('\\', '/'): value for key, value in load_meta().items()}
     finance = _is_finance(user)
     if finance and request.endpoint == 'invoices.api_invoices' and not _personal_view():
         g.invoice_page_meta = meta
     names = {row['id']: row['name'] for row in get_db().execute('SELECT id,name FROM members')}
     result = []
+    identities = snapshot.get('identities', {})
     for original in snapshot['records']:
         item = dict(original)
         owner = meta.get(item['id'], {})
+        # A removed PDF's path can be reused before a new snapshot is published.
+        # Never combine the old invoice's fields with the replacement's owner.
+        # Legacy invoices may receive their first key when a user opens a claim.
+        if stale and identities.get(item['id']) != _snapshot_identity(owner):
+            continue
         if not owner and state != 'current' and not os.path.isfile(_active_pdf_path(item['id']) or ''):
             continue
         if not internal_review and not finance and not _belongs_to_user(owner, user):
@@ -1662,16 +1683,19 @@ def _restore_conflict(record, meta, pdf):
         return '原文件位置已被占用，请先核对现有发票'
     if invoice_trash.digest(pdf) != record.get('sha256'):
         return '原件校验失败，请核对备份'
-    number = str(record['summary'].get('invoice_number') or '').strip()
-    if number and any(str(entry.get('invoice_number') or '').strip() == number for entry in meta.values()):
-        return '已有相同发票号码，请先核对，未恢复'
+    numbers = {str(record['summary'].get('invoice_number') or '').strip(), extract_invoice_number(pdf)} - {None, ''}
     index, hashes = invoice_dedupe_indexes()
-    if check_duplicates(os.path.relpath(pdf, BASE_DIR), index=index, hashes=hashes):
-        return '已有相同发票号码或相同文件，请先核对，未恢复'
+    if numbers.intersection(index) or any(
+            str(entry.get('invoice_number') or '').strip() in numbers for entry in meta.values()):
+        return '已有相同发票号码，请先核对，未恢复'
+    digest = _file_hash(pdf)
+    if digest and digest in hashes.values():
+        return '已有相同文件，请先核对，未恢复'
     # The regular hash cache omits legacy files without metadata.
     for path in _invoice_tree_signature()[1]:
         active = os.path.join(BASE_DIR, path)
-        if os.path.normcase(os.path.abspath(active)) not in hashes and invoice_trash.digest(active) == record['sha256']:
+        if (not digest or os.path.normcase(os.path.abspath(active)) not in hashes) and \
+                invoice_trash.digest(active) == record['sha256']:
             return '已有相同文件，请先核对，未恢复'
     return None
 

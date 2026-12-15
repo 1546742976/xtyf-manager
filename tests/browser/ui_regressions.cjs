@@ -20,7 +20,8 @@ fs.mkdirSync(output, {recursive:true});
     });
     for (const engine of ['chromium','webkit']) {
       browser=await playwright[engine].launch({headless:true});
-      const page=await browser.newPage({viewport:{width:1280,height:900}});
+      // The snapshot failure below is injected via page.route, not a real server failure.
+      const page=await browser.newPage({viewport:{width:1280,height:900}, serviceWorkers:'block'});
       const external=[], errors=[];
       page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>{const url=route.request().url();if(/^https?:/.test(url)&&!url.startsWith(base+'/')){external.push(url);return route.abort();}return route.continue();});
@@ -91,7 +92,7 @@ fs.mkdirSync(output, {recursive:true});
       await page.evaluate(()=>{BUModal._data=[];BUModal.close();});
       await page.route('**/invoices/api/invoices?*',async route=>{
         const response=await route.fetch();
-        await route.fulfill({response,headers:{...response.headers(),'X-Invoice-Snapshot-State':'failed','X-Invoice-Snapshot-Updated-At':'2026-10-22T12:00:00+08:00'}});
+        await route.fulfill({response,headers:{...response.headers(),'x-invoice-snapshot-state':'failed','x-invoice-snapshot-updated-at':'2026-10-22T12:00:00+08:00'}});
       });
       await page.evaluate(()=>loadInvoices(1));
       assert.match(await page.locator('#invoice-snapshot-status').innerText(),/更新失败.*上次完成.*2026-10-22/);

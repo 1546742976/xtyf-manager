@@ -331,3 +331,77 @@ body{min-width:0}
 .ux-invoices .amount-required{background:var(--danger-soft,#fff0f0)}
 .ux-invoices .amount-help{display:block;color:var(--danger,#b42318);font-size:12px}
 @media(max-width:767px){.ux-invoices .sort-head,.ux-invoices .pagination button,.ux-invoices .sort-direction,.ux-invoices .modal-close{min-width:44px;min-height:44px}.ux-invoices dialog.modal .modal-content{padding:16px}}
+
+/* 发票纠错和回收站沿用当前工作区的主题色。 */
+.ux-invoices dialog:is(#detailModal,#invoiceCorrectionModal,#invoiceTrashModal) {
+  border-radius: 24px; background: transparent; overflow: hidden;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 18%);
+}
+.ux-invoices #detailModal .modal-content {
+  --detail-inset: clamp(14px, 4vw, 22px);
+  display: flex; flex-direction: column; padding: 0; overflow: hidden;
+}
+.ux-invoices #detailModal :is(.modal-header,.detail-actions) {
+  flex: none; position: static; margin: 0; padding: 12px var(--detail-inset);
+}
+.ux-invoices #detailModal .detail-grid {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start;
+  padding: 16px var(--detail-inset); scroll-padding-block: 14px;
+}
+.ux-invoices #detError { margin: 0 var(--detail-inset) 10px; overflow-y: auto; max-height: 16dvh; }
+.ux-invoices #detailModal #detTrash { margin-right: auto; }
+.ux-invoices #detailModal .invoice-history { padding-top: 4px; }
+@media(max-height:430px) {
+  .ux-invoices #detailModal .modal-content { display: block; overflow-y: auto; }
+  .ux-invoices #detailModal .detail-grid { overflow: visible; }
+}
+.ux-invoices .detail-grid .field { min-width: 0; }
+.ux-invoices .detail-actions, .ux-invoices #batchBar { flex-wrap: wrap; align-items: center; }
+.ux-invoices #batchBar :is(select, input) { min-width: 0; max-width: 100%; width: min(100%, 17em); }
+.ux-invoices :is(#batchOwnerHint, #detOwnerHint, .invoice-note, #invoiceTrashStatus, .invoice-history small, .invoice-trash-item small, .invoice-summary small) {
+  color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.ux-invoices .invoice-amount-editor { display: flex; gap: 8px; align-items: center; }
+.ux-invoices #detAmount { min-width: 0; flex: 1; font-variant-numeric: tabular-nums; }
+.ux-invoices .invoice-secondary, .ux-invoices .invoice-remove, .ux-invoices .invoice-restore-actions button {
+  flex: none; padding: 8px 12px; font-size: 13px; min-height: 36px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 9px;
+}
+.ux-invoices .invoice-secondary:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--primary); }
+.ux-invoices .invoice-corrected { display: block; color: var(--muted); font-size: 11px; }
+.ux-invoices .invoice-alert, .ux-invoices #detAllocation {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 13px;
+  line-height: 1.6; overflow-wrap: anywhere; background: var(--orange-soft); color: var(--orange-text);
+}
+.ux-invoices .invoice-remove, .ux-invoices #detClearMeta { color: var(--danger,#b42318); border-color: var(--border); }
+.ux-invoices .invoice-remove:hover:not(:disabled) { background: var(--danger-soft,#fff0f0); }
+.ux-invoices #detClearMeta { color: var(--muted); background: var(--card); }
+.ux-invoices #detClearMeta:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
+.ux-invoices #invoiceCorrectionModal { max-width: min(94vw,470px); }
+.ux-invoices .invoice-history { padding-top: 14px; font-size: 13px; overflow-wrap: anywhere; }
+.ux-invoices .invoice-history summary { cursor: pointer; font-weight: 600; }
+.ux-invoices .invoice-history ol { padding: 0; list-style: none; margin: 0; }
+.ux-invoices .invoice-history li { margin-top: 10px; white-space: pre-wrap; }
+.ux-invoices .invoice-history small { display: block; }
+.ux-invoices .invoice-summary, .ux-invoices .invoice-trash-item {
+  margin-block: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 14px;
+  line-height: 1.55; overflow-wrap: anywhere; font-size: 14px;
+}
+.ux-invoices .invoice-summary > div, .ux-invoices .invoice-trash-item > div:first-child { display:grid; gap: 2px; }
+.ux-invoices :is(.invoice-summary, .invoice-trash-item) strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.ux-invoices .invoice-trash-item p { white-space: pre-wrap; margin-block: 8px; }
+.ux-invoices #correctionHint, .ux-invoices #invoiceTrashStatus { margin-top: 12px; }
+.ux-invoices #trashReason { min-height: 88px; }
+.ux-invoices .invoice-restore-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.ux-invoices :is(#detailModal, #invoiceTrashModal, #invoiceCorrectionModal, #batchBar) [hidden] { display: none !important; }
+.ux-invoices :is(#detailModal, #invoiceCorrectionModal, #invoiceTrashModal) button:disabled { opacity: .55; cursor: not-allowed; }
+@media(max-width:767px) {
+  .ux-invoices :is(#detailModal, #invoiceTrashModal, #invoiceCorrectionModal) button { min-height: 44px; }
+  .ux-invoices #batchBar :is(select, input) { width: 100%; }
+  .ux-invoices #detailModal .detail-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ux-invoices #detailModal #detTrash { margin: 0; }
+  .ux-invoices #detailModal:not(:has(#detTrash)) #detClearMeta { grid-column: 1/-1; }
+  .ux-invoices.member #detailModal .btn-cancel { grid-column: 1/-1; }
+  .ux-invoices #detClearMeta { margin: 0; }
+  .ux-invoices #invoiceTrashPages { justify-content: space-between; }
+}
