@@ -57,6 +57,9 @@ BASE_DIR = os.environ.get(
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'invoices'),
 )
 os.makedirs(BASE_DIR, exist_ok=True)
+# _safe_join resolves Windows 8.3 names and directory aliases. Derive all
+# relative invoice IDs from the same root so edits keep the original key.
+BASE_DIR = os.path.realpath(BASE_DIR)
 CACHE_FILE = os.path.join(BASE_DIR, '.invoice_cache.json')
 META_FILE = os.path.join(BASE_DIR, '.invoice_meta.json')
 SNAPSHOT_FILE = os.path.join(BASE_DIR, '.invoice_snapshot.json')
@@ -1565,6 +1568,8 @@ def _correction_target(data, meta):
     fallback = '已报销' if '已报' in parts[0] else '未报销'
     status = parts[1] if len(parts) > 2 and parts[1] in STATUS_NAMES else fallback
     _add_invoice(rows, meta, parts[0], status, path, cache=load_cache())
+    if not rows or rows[0]['id'] != key:
+        return None, _stale_invoice()
     owner = get_db().execute('SELECT name FROM members WHERE id=?', (entry.get('submitter_id'),)).fetchone()
     if owner:
         rows[0]['submitter'] = owner['name']
@@ -1633,6 +1638,8 @@ def api_invoice_trash():
         summary = invoice_trash.summary(invoice, entry['correction_history'][-1])
         ensure_dir(invoice_trash.path(BASE_DIR))
         original = _active_pdf_path(key)
+        if not original:
+            return _stale_invoice()
         pdf = invoice_trash.path(BASE_DIR, token + '.pdf')
         info = invoice_trash.path(BASE_DIR, token + '.json')
         # Persist recovery information first. Keep the manifest if compensation fails.

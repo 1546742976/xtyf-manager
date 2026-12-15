@@ -10,10 +10,12 @@ from common import DB_PATH
 
 class IsolationContract(unittest.TestCase):
     def setUp(self):
-        self.temp_root = os.path.abspath(tempfile.gettempdir())
+        # The Windows runner can expose TEMP through a short (8.3) alias.
+        # Compare both real paths, including the target of any directory link.
+        self.temp_root = os.path.realpath(tempfile.gettempdir())
 
     def assert_inside_temp(self, label, path):
-        resolved = os.path.abspath(str(path))
+        resolved = os.path.realpath(str(path))
         self.assertTrue(
             os.path.commonpath([resolved, self.temp_root]) == self.temp_root,
             f'{label} 指向临时目录之外：{resolved}',

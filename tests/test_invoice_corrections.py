@@ -109,6 +109,10 @@ class TestInvoiceCorrections(InvoiceCorrectionCase):
         before = int(self.owner.get('/invoices/api/stats').get_json()['total_amount_cents'])
         corrected = self.chen.post('/invoices/api/invoice/correct-amount', json={**ref, 'amount': '500.005'})
         self.assertEqual(corrected.status_code, 200, corrected.get_json())
+        # Even when INVOICES_DIR uses a Windows short name the original
+        # relative ID must be used in the receipt, detail and revision check.
+        self.assertEqual(corrected.get_json()['id'], invoice)
+        self.assertEqual(self.row(invoice, self.owner)['amount_cents'], '50001')
         self.assertEqual(corrected.get_json()['amount'], '500.01')
         self.assertEqual(self.chen.post('/invoices/api/invoice/correct-amount',
                          json={**ref, 'amount': '10'}).status_code, 409)
