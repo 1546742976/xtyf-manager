@@ -42,6 +42,10 @@ class TestConsistentSnapshot(unittest.TestCase):
             return create_snapshot(self.root, self.archive, offline_confirmed=True)
 
     def test_full_snapshot_roundtrip_preserves_db_hidden_files_and_secret(self):
+        trash = self.root / "data/invoices/.trash"
+        trash.mkdir()
+        (trash / "example.pdf").write_bytes(b"%PDF-synthetic-deleted")
+        (trash / "example.json").write_text('{"reason":"synthetic"}', encoding="utf-8")
         manifest = self.create()
         self.assertIn("data.db", manifest["files"])
         self.assertIn("data/funds/funds.db", manifest["files"])
@@ -61,6 +65,7 @@ class TestConsistentSnapshot(unittest.TestCase):
                                  ("fixture", 30))
         for relative in ("secret.key", "data/invoices/.invoice_meta.json",
                          "data/invoices/.uploads/pending.pdf",
+                         "data/invoices/.trash/example.pdf", "data/invoices/.trash/example.json",
                          "data/task_attachments/42/progress.png",
                          "data/funds/资金管理记录.txt"):
             self.assertEqual((restored / relative).read_bytes(),

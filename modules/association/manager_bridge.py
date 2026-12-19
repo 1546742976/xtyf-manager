@@ -247,7 +247,9 @@ def asset(file):
     version = file_version(directory, file)
     if version is None:
         abort(404)
-    return send_public_file(directory, file, version)
+    # Some Windows MIME registries have no entry for WebP.
+    mime = "image/webp" if file.lower().endswith(".webp") else None
+    return send_public_file(directory, file, version, mime=mime)
 
 
 def reward_photo_response(mime, data):

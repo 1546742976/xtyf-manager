@@ -380,7 +380,13 @@ async function cacheSnapshot(target) {
   await other.close();other=null;await browser.close();browser=null;
   await page.goto(base+'/account');
   const oldVersion=await page.evaluate(async()=>{const r=await fetch('/sw.js');return (await r.text()).match(/"version":\s*"([^"]+)"/)[1];});
-  await page.locator('#account-profile-form [name=username]').fill('unsaved-pwa-draft');
+  // Profile loading populates the username asynchronously. Start each draft
+  // only after the account page enables saving the loaded profile.
+  async function fillAccountDraft(target, value) {
+    await target.locator('#account-profile-form [type=submit]:enabled').waitFor();
+    await target.locator('#account-profile-form [name=username]').fill(value);
+  }
+  await fillAccountDraft(page,'unsaved-pwa-draft');
   const release=await api(page,'/__pwa_fixture__/release',{});assert.equal(release.ok,true);assert.notEqual(release.version,oldVersion);
   await page.evaluate(async()=>{await (await navigator.serviceWorker.getRegistration()).update();});
   await until(()=>page.evaluate(async()=>Boolean((await navigator.serviceWorker.getRegistration())?.waiting)),'waiting update');
@@ -395,9 +401,9 @@ async function cacheSnapshot(target) {
   phase='explicit update reloads only the requesting window';
   const watching = await context.newPage();
   await watching.goto(base+'/account');await controlled(watching);
-  await watching.locator('#account-profile-form [name=username]').fill('work-in-second-window');
+  await fillAccountDraft(watching,'work-in-second-window');
   await page.goto(base+'/account?from=pwa#profile');
-  await page.locator('#account-profile-form [name=username]').fill('work-in-first-window');
+  await fillAccountDraft(page,'work-in-first-window');
   assert.equal((await api(page,'/__pwa_fixture__/release',{})).ok,true);
   await page.evaluate(async()=>{await (await navigator.serviceWorker.getRegistration()).update();});
   const update = page.locator('.pwa-update-action');

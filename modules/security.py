@@ -131,6 +131,15 @@ def migrate_security(db):
                 SELECT 1,id FROM members WHERE username='chy' AND name='陈虹宇'
                 AND role IN ('admin','manager') AND is_active=1 AND deleted_at IS NULL""")
             db.execute("INSERT INTO security_migrations VALUES(3)")
+        if not db.execute("SELECT 1 FROM security_migrations WHERE version=4").fetchone():
+            # Copy the ID bound by v3 exactly once. Changing the reimbursement
+            # reviewer or creating another account with the same name grants nothing.
+            db.execute("CREATE TABLE IF NOT EXISTS invoice_corrector "
+                       "(id INTEGER PRIMARY KEY CHECK(id=1), member_id INTEGER NOT NULL REFERENCES members(id))")
+            db.execute("""INSERT INTO invoice_corrector
+                SELECT 1,m.id FROM funds_personal_reviewer r JOIN members m ON m.id=r.member_id
+                WHERE r.id=1 AND m.is_active=1 AND m.deleted_at IS NULL""")
+            db.execute("INSERT INTO security_migrations VALUES(4)")
         db.commit()
     except Exception:
         db.rollback()
@@ -157,6 +166,17 @@ def permission_is_current(db, member_id, permission, session_version=None):
 def has_permission(permission, user=None):
     user = user or current_user()
     return bool(user and permission_is_current(get_db(), user['id'], permission, user.get('session_version')))
+
+
+def can_correct_invoices(user):
+    """A named assignment in addition to invoice management, never a role grant."""
+    if not user or user['role'] == 'reserve' or not has_permission('invoices.manage', user):
+        return False
+    assigned = os.environ.get('INVOICE_CORRECTOR_MEMBER_ID')
+    if assigned is not None:
+        return assigned == str(user['id'])
+    return get_db().execute('SELECT 1 FROM invoice_corrector WHERE id=1 AND member_id=?',
+                            (user['id'],)).fetchone() is not None
 
 
 def admin_required(view):

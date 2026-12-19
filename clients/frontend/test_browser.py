@@ -8,6 +8,7 @@ import functools
 from http.server import SimpleHTTPRequestHandler,ThreadingHTTPServer
 import json
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -30,6 +31,8 @@ def run():
     client=app.test_client()
     initial=client.post('/login',json={'username':'admin','password':'ci-test-password-only'})
     assert initial.status_code==200 and initial.get_json()['ok'], 'isolated fixture login failed'
+    member_id=client.get('/api/client/bootstrap').get_json()['me']['id']
+    os.environ['INVOICE_CORRECTOR_MEMBER_ID']=str(member_id)
     # SecurityAwareTestClient completes the real first-login password rotation.
     client.post('/logout')
     content=b'BT /F1 18 Tf 50 750 Td (Packaged PDF preview) Tj ET'
@@ -207,6 +210,31 @@ def run():
             results.append('account layout switch survives native navigation and restores the sidebar')
             page.evaluate("XTYF.navigate('/invoices/')")
             frame.locator('#fileInput').wait_for(state='attached')
+            upload=client.post('/invoices/api/upload',data={'file':(io.BytesIO(pdf_bytes),'fixture.pdf')}).get_json()
+            receipt=client.post('/invoices/api/upload/confirm',json={
+                'tmp_path':upload['tmp_path'],'amount':'18.00','month':'2026.12','date':'2026-12-15',
+                'submitter_id':member_id,'invoice_number':'202612150013','status':'未报销',
+            }).get_json()
+            assert receipt['success'],receipt
+            frame.locator('body').evaluate('()=>loadInvoices(1)')
+            row=frame.locator('#invoiceTableBody tr').filter(has_text='18.00')
+            row.locator('button[data-invoice-detail]').click()
+            frame.locator('#detCorrectAmount').click()
+            frame.locator('#correctedAmount').fill('29.15')
+            frame.locator('#correctionConfirm').click()
+            updated=frame.locator('#invoiceTableBody tr').filter(has_text='29.15')
+            updated.locator('button[data-invoice-detail]').click()
+            frame.locator('#detTrash').click()
+            frame.locator('#trashReason').fill('客户端合成错票')
+            frame.locator('#correctionConfirm').click()
+            updated.wait_for(state='detached')
+            frame.locator('#invoiceTrashOpen').click()
+            frame.locator('#invoiceTrashList').get_by_role('button',name='恢复',exact=True).click()
+            frame.locator('#invoiceTrashList').get_by_role('button',name='确认恢复').click()
+            frame.locator('#invoiceTrashList').get_by_text('回收站为空').wait_for()
+            frame.locator('#invoiceTrashClose').click()
+            updated.wait_for()
+            results.append('designated invoice corrections, soft deletion and restore through native bridge')
             frame.locator('#fileInput').evaluate("el=>{el.onchange=null;el.click();}")
             wait_until(page,"document.querySelector('#page-host iframe').contentDocument.getElementById('fileInput').files.length===1")
             multipart=frame.locator('body').evaluate("async()=>{const fd=new FormData();fd.append('note','测试');fd.append('file',document.getElementById('fileInput').files[0]);return (await fetch('/__upload_test',{method:'POST',body:fd})).json();}")

@@ -86,13 +86,18 @@ function validateInvoiceAmounts(focus=false) {
   return !first;
 }
 
+let invoiceStatsSerial=0;
 async function loadStats(){
+const serial=++invoiceStatsSerial;
 let s;
 try {
   const r=await BusinessUI.fetch('/invoices/api/stats'+invoiceScopeQuery());
   if(!r.ok) throw new Error('HTTP '+r.status);
-  s=await r.json(); invoiceSnapshotStatus(r); App.stats=s;
+  s=await r.json();
+  if(serial!==invoiceStatsSerial)return;
+  invoiceSnapshotStatus(r); App.stats=s;
 } catch(e) {
+  if(serial!==invoiceStatsSerial)return;
   showToast('发票统计加载失败：'+e.message,'error');
   return;
 }
@@ -100,7 +105,14 @@ document.getElementById('statsGrid').innerHTML=invoiceStatisticsCards(s,true);
 ['filterMonth','filterCategory'].forEach(function(id){setOptions(id,Object.keys(s[id.replace('filter','').toLowerCase()+'_stats']||{}).sort().reverse())});
 try { await loadInvoiceOwners(); } catch (error) { showToast(error.message, 'error'); }
 }
-function setOptions(id,arr){var sel=document.getElementById(id);if(!sel)return;var cur=sel.value,first=sel.options[0];sel.innerHTML='';sel.appendChild(first);arr.forEach(function(v){var o=document.createElement('option');o.value=v;o.textContent=v;if(v===cur)o.selected=true;sel.appendChild(o)})}
+function setOptions(id,arr){
+  const select=document.getElementById(id);
+  if(!select)return;
+  const current=select.value;
+  // Deleting the last invoice in a category must not silently change the filter.
+  if(current&&!arr.includes(current))arr.push(current);
+  select.replaceChildren(select.options[0],...arr.map(value=>new Option(value,value,false,value===current)));
+}
 
 
 var INVOICE_SORT_DEFAULT_DESC={date:true,month:true,amount:true};
@@ -158,6 +170,8 @@ try {
 if(serial!==invoiceRequestSerial) return;
 invoiceSnapshotStatus(r);
 App.totalPages=Math.ceil(data.total/data.per_page)||1;
+if(page>App.totalPages)return loadInvoices(App.totalPages,highlightDups);
+App.pageRevisions = new Map(data.data.map(inv => [inv.id,inv.revision]));
 var tb=document.getElementById('invoiceTableBody'),em=document.getElementById('emptyMsg');
 
 var dupPaths=highlightDups?Object.values(App._dupCache||{}).flat():[];
@@ -168,7 +182,7 @@ var sc=App.selected[inv.id]?' row-selected':'';
 if(dupPaths.length&&dupPaths.indexOf(inv.rel_path)>=0)sc+=' row-dup';
 var ah=Money.compare(inv.amount,'0.00')>0?'\xA5'+Money.format(inv.amount):'<span class="amount-col missing">\xA50.00</span>';
 if(Money.compare(inv.amount,'500.00')>0)ah+='<small class="d-block">超出个人报销限额</small>';
-var st=inv.source==='人工确认'?'<span class="badge tag-filename">人工确认</span>':inv.source==='PDF'?'<span class="badge tag-pdf">PDF</span>':inv.source==='PDF(\u7f13\u5b58)'?'<span class="badge tag-pdf">PDF\u7f13\u5b58</span>':inv.source==='文件名'?'<span class="badge tag-filename">文件名</span>':'<span class="badge tag-unknown">待识别</span>';
+if(inv.source==='人工修正')ah+='<small class="invoice-corrected">人工修正</small>';
 var eid = escHtml(inv.id);
 var erp = escHtml(inv.rel_path||'');
 var subHtml=inv.submitter?'<span class="clickable" data-invoice-detail="'+eid+'">'+escHtml(inv.submitter)+'</span>':'<span style="color:#ccc;cursor:pointer" data-invoice-detail="'+eid+'">-</span>';
@@ -211,10 +225,20 @@ function applyFilters(){loadInvoices(1);loadStats()}
 function debounceSearch(){clearTimeout(App.searchTimer);App.searchTimer=setTimeout(function(){loadInvoices(1)},400)}
 function renderPagination(total,page){var pg=document.getElementById('pagination'),tp=App.totalPages;if(tp<=1){pg.innerHTML='';return}var h='<span class="info">共 '+total+' 条 / '+tp+' 页</span>';h+='<button '+(page<=1?'disabled':'')+' onclick="loadInvoices('+(page-1)+')">上一页</button>';for(var i=1;i<=tp;i++){if(i===1||i===tp||(i>=page-2&&i<=page+2))h+='<button class="'+(i===page?'active':'')+'" onclick="loadInvoices('+i+')">'+i+'</button>';else if(i===page-3||i===page+3)h+='<span>...</span>'}h+='<button '+(page>=tp?'disabled':'')+' onclick="loadInvoices('+tp+')">末页</button>';pg.innerHTML=h}
 
-function toggleOne(id,checked){if(checked)App.selected[id]=true;else delete App.selected[id];updateBatchBar()}
-function toggleSelectAll(){var c=document.getElementById('selectAll').checked,cbs=document.querySelectorAll('#invoiceTableBody input[type=checkbox]');cbs.forEach(function(cb){var tr=cb.closest('tr');if(!tr)return;var id=tr.getAttribute('data-id');if(!id)return;if(c)App.selected[id]=true;else delete App.selected[id];cb.checked=c});updateBatchBar()}
+function toggleOne(id,checked){
+  if(checked) App.selected[id]=App.pageRevisions?.get(id)||true;
+  else delete App.selected[id];
+  updateBatchBar();
+}
+function toggleSelectAll(){
+  const checked=document.getElementById('selectAll').checked;
+  for(const cb of document.querySelectorAll('#invoiceTableBody [data-invoice-select]')){
+    cb.checked=checked;
+    toggleOne(cb.dataset.invoiceSelect,checked);
+  }
+}
 function updateBatchBar(){var b=document.getElementById('batchBar'),n=Object.keys(App.selected).length;if(n>0){b.classList.add('show');document.getElementById('batchCount').textContent='已选 '+n+' 张'}else{b.classList.remove('show')}}
-function clearSelection(){App.selected={};updateBatchBar();loadInvoices(App.currentPage)}
+function clearSelection(){App.selected={};window.InvoiceCorrections?.resetBatch();updateBatchBar();loadInvoices(App.currentPage)}
 function escHtml(s){return BusinessUI.escape(s)}
 
 async function doBatchUpdate(){
@@ -223,17 +247,23 @@ var u={},st=document.getElementById('batchStatus'),su=document.getElementById('b
 if(st.value)u.status=st.value;
 if(su.value)u.submitter_id=Number(su.value);
 if(!Object.keys(u).length){showToast('请选择要修改的字段','error');return}
-var r=await BusinessUI.fetch('/invoices/api/invoice/batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids,updates:u})});
+const revisions = ids.every(id=>typeof App.selected[id]==='string') ? App.selected : undefined;
+var r=await BusinessUI.fetch('/invoices/api/invoice/batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids,updates:u,revisions})});
 var d=await r.json();
-if(d.success){showToast('已更新 '+d.count+' 张'+(d.moved?'，已移动 '+d.moved+' 个文件':''),'success');clearSelection();App.stats=null;loadStats();loadInvoices(App.currentPage)}else{showToast(d.error||'批量更新失败','error')}}
+if(d.success){
+  showToast('已更新 '+d.count+' 张'+(d.moved?'，已移动 '+d.moved+' 个文件':''),'success');
+  InvoiceCorrections.changed();
+}else{showToast(d.error||'批量更新失败','error')}
+}
 
 async function quickSetStatus(id,status){
 var control=[...document.querySelectorAll('[data-invoice-status]')].find(el=>el.dataset.invoiceStatus===String(id));
 try{
-var r=await BusinessUI.fetch('/invoices/api/invoice/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id,status:status})});
+var r=await BusinessUI.fetch('/invoices/api/invoice/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,status,revision:App.pageRevisions?.get(id)})});
 var d=await r.json();
 if(!d.success)throw new Error(d.error||'状态更新失败');
 if(control)control.dataset.savedStatus=status;
+if(App.selected[id])toggleOne(id,false);
 App.stats=null;loadStats();loadInvoices(App.currentPage);showToast(d.moved?'状态已更新，文件已移动':'状态已更新','success');
 }catch(error){if(control)control.value=control.dataset.savedStatus;throw error}}
 
@@ -539,7 +569,7 @@ if(started)DelDupModal.close();
 };
 document.getElementById('delDupModal').addEventListener('click',function(e){if(e.target===this)DelDupModal.close()});
 
-// ====== 详情弹窗 (保持不变) ======
+// ====== 详情弹窗 ======
 var DetailModal={
 _id:'',
 open:async function(id){var r=await BusinessUI.fetch('/invoices/api/invoices?'+new URLSearchParams({id,...(INVOICE_ALL_VIEW?{}:{scope:'mine'})})),d=await r.json();if(!r.ok)throw new Error(d.error||'发票详情加载失败');if(!Array.isArray(d.data))throw new Error('发票详情响应格式异常，请重试');var inv=d.data.length?d.data[0]:null;if(!inv){showToast('未找到发票','error');return}DetailModal._id=id;
@@ -548,8 +578,9 @@ document.getElementById('detDate').value=inv.date||'';
 document.getElementById('detStatus').value=inv.status||'未报销';
 document.getElementById('detReimbursedDate').value=inv.reimbursed_date||'';
 try{await loadInvoiceOwners()}catch(error){showToast(error.message,'error');return}
-document.getElementById('detSubmitter').innerHTML=invoiceOwnerOptions(inv.submitter_id||0,inv.submitter?'待确认：'+inv.submitter:'待确认 / 未指定',true);
-document.getElementById('detSubmitter').value=String(inv.submitter_id||0);
+document.getElementById('detSubmitter').innerHTML=invoiceOwnerOptions(inv.submitter_id||0,!inv.submitter_id&&inv.submitter?'待确认：'+inv.submitter:'待确认 / 未指定',true);
+const ownerSelect=document.getElementById('detSubmitter');
+ownerSelect.value=String(inv.submitter_id||0);
 document.getElementById('detCategory').value=inv.category||'';
 document.getElementById('detVendor').value=inv.vendor;
 document.getElementById('detAmount').value='\xA5'+Money.format(inv.amount);
@@ -559,14 +590,57 @@ document.getElementById('detTags').value=(inv.tags||[]).join(', ');
 document.getElementById('detFilename').value=inv.filename;
 document.getElementById('detSource').value=inv.source||'未知';
 document.getElementById('detPath').value=inv.rel_path||'';
-openInvoiceDialog('detailModal')},
+DetailModal._revision=inv.revision;
+window.InvoiceCorrections?.detail(inv);
+DetailModal._initialFields=DetailModal.fields();
+openInvoiceDialog('detailModal');
+document.querySelectorAll('#detailModal .modal-content,#detailModal .detail-grid').forEach(el=>{el.scrollTop=0});},
 close:function(){if(DetailModal._saving)return;closeInvoiceDialog('detailModal');DetailModal._id=''},
+fields:function(){
+  const owner=document.getElementById('detSubmitter');
+  return {
+    month:document.getElementById('detMonth').value.trim(),
+    date:document.getElementById('detDate').value,
+    status:document.getElementById('detStatus').value,
+    submitter_id:owner.disabled||!owner.value ? undefined : Number(owner.value),
+    notes:document.getElementById('detNotes').value.trim(),
+    category_override:document.getElementById('detCategory').value.trim(),
+    reimbursed_date:document.getElementById('detReimbursedDate').value,
+    invoice_number:document.getElementById('detInvNum').value.trim(),
+    tags:document.getElementById('detTags').value.split(',').map(s=>s.trim()).filter(Boolean)
+  };
+},
 save:async function(){
-var u={month:document.getElementById('detMonth').value.trim(),date:document.getElementById('detDate').value,status:document.getElementById('detStatus').value,submitter_id:Number(document.getElementById('detSubmitter').value),notes:document.getElementById('detNotes').value.trim(),category_override:document.getElementById('detCategory').value.trim(),reimbursed_date:document.getElementById('detReimbursedDate').value,invoice_number:document.getElementById('detInvNum').value.trim(),tags:document.getElementById('detTags').value.split(',').map(function(s){return s.trim()}).filter(Boolean)};
-var r=await BusinessUI.fetch('/invoices/api/invoice/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({id:DetailModal._id},u))});
-var d=await r.json();
-if(d.success){showToast('保存成功'+(d.moved?'，文件已移动':''),'success');DetailModal._saving=false;DetailModal.close();App.stats=null;loadStats();loadInvoices(App.currentPage)}else{showToast(d.error||'发票保存失败','error')}},
-clearMeta:async function(){if(!confirm('确定要清除该发票的元数据？'))return;var r=await BusinessUI.fetch('/invoices/api/invoice/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:DetailModal._id,submitter_id:0,notes:'',category_override:'',reimbursed_date:'',tags:[],invoice_number:''})});var d=await r.json();if(d.success){showToast('已清除','success');DetailModal._saving=false;DetailModal.close();App.stats=null;loadStats();loadInvoices(App.currentPage)}else{showToast(d.error||'清除失败','error')}}
+  // Only a deliberate month/status edit may refile a legacy invoice.
+  const changes={};
+  for(const [key,value] of Object.entries(DetailModal.fields())){
+    if(value!==undefined && JSON.stringify(value)!==JSON.stringify(DetailModal._initialFields[key])){
+      changes[key]=value;
+    }
+  }
+  if(!Object.keys(changes).length){
+    DetailModal._saving=false;
+    DetailModal.close();
+    return;
+  }
+  await DetailModal.update(changes,'保存成功');
+},
+clearMeta:async function(){
+  if(!confirm('确定要清除提交人、备注、类别、报销日期、标签和发票号码？金额和变更记录会保留。'))return;
+  await DetailModal.update({submitter_id:0,notes:'',category_override:'',reimbursed_date:'',tags:[],invoice_number:''},'已清除');
+},
+update:async function(fields,notice){
+  const response=await BusinessUI.fetch('/invoices/api/invoice/update',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:DetailModal._id,revision:DetailModal._revision,...fields})
+  });
+  const data=await response.json();
+  if(!data.success)throw Error(data.error||'发票保存失败');
+  DetailModal._saving=false;
+  DetailModal.close();
+  InvoiceCorrections.changed();
+  showToast(notice+(data.moved?'，文件已移动':''),'success');
+}
 };
 document.getElementById('detailModal').addEventListener('click',function(e){if(e.target===this)DetailModal.close()});
 
@@ -615,7 +689,16 @@ showToast('PDF金额刷新完成','success');
 }
 
 window.IS_FINANCE=window.IS_FINANCE||false;window.ME_NAME=window.ME_NAME||'';
-const invoiceError = text => showToast(text, 'error');
+const invoiceError = text => {
+  if(document.getElementById('detailModal').open){
+    const notice=document.getElementById('detError');
+    notice.textContent=text;
+    notice.hidden=false;
+    notice.scrollIntoView({block:'nearest'});
+  }
+  showToast(text,'error');
+};
+window.InvoiceCorrections?.init();
 doBatchUpdate = BusinessUI.guard(doBatchUpdate, 'invoice-batch', '#batchBar button', invoiceError);
 quickSetStatus = BusinessUI.guard(quickSetStatus, id=>'invoice-status:'+id, id=>[...document.querySelectorAll('[data-invoice-status]')].filter(el=>el.dataset.invoiceStatus===String(id)), invoiceError);
 handleFiles = BusinessUI.guard(handleFiles, 'invoice-upload', '#fileInput', invoiceError);
@@ -672,9 +755,9 @@ window.addEventListener('online',()=>InvoiceJobs.monitor?.sync());
 window.addEventListener('pagehide',()=>InvoiceJobs.monitor?.pause());
 window.addEventListener('pageshow',()=>InvoiceJobs.monitor?.sync());
 
-function invoiceOwnerOptions(selected, placeholder, allowUnassigned){
+function invoiceOwnerOptions(selected, placeholder, allowUnassigned, owners=App.owners||[]){
   var zero=allowUnassigned?'0':'';
-  return '<option value="'+zero+'">'+escHtml(placeholder)+'</option>'+(App.owners||[]).map(function(member){
+  return '<option value="'+zero+'">'+escHtml(placeholder)+'</option>'+owners.map(function(member){
     return '<option value="'+Number(member.id)+'"'+(String(member.id)===String(selected)?' selected':'')+'>'+escHtml(member.name)+' · '+escHtml(member.username||'')+' (#'+Number(member.id)+')'+(!member.is_active||member.deleted_at?'（停用）':'')+'</option>';
   }).join('');
 }
@@ -691,16 +774,23 @@ async function loadInvoiceOwners(){
     var select=document.getElementById(pair[0]),value=select.value;
     select.innerHTML=invoiceOwnerOptions(value,pair[1]);select.value=value;
   });
+  if(INVOICE_ALL_VIEW)window.InvoiceCorrections?.filterOwners('batch');
 }
 
 document.getElementById('buTbody').addEventListener('input',event=>{if(event.target.matches('[class^="bu-amount-"]'))validateInvoiceAmounts();});
-const invoiceDialogClosers={statsModal:()=>StatsModal.close(),detailModal:()=>DetailModal.close(),batchUploadModal:()=>BUModal.close(),delDupModal:()=>DelDupModal.close(),invoiceJobModal:()=>closeInvoiceDialog('invoiceJobModal')};
+const invoiceDialogClosers={
+  statsModal:()=>StatsModal.close(),detailModal:()=>DetailModal.close(),
+  batchUploadModal:()=>BUModal.close(),delDupModal:()=>DelDupModal.close(),
+  invoiceJobModal:()=>closeInvoiceDialog('invoiceJobModal'),
+  invoiceCorrectionModal:()=>InvoiceCorrections.closeCorrection(),
+  invoiceTrashModal:()=>InvoiceCorrections.closeTrash()
+};
 Object.entries(invoiceDialogClosers).forEach(([id,close])=>{
   const dialog=document.getElementById(id);if(!dialog)return;
   dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
   dialog.addEventListener('keydown',event=>{
     if(event.key!=='Tab')return;
-    const controls=[...dialog.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')].filter(el=>el.getClientRects().length);
+    const controls=[...dialog.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]')].filter(el=>el.getClientRects().length);
     const first=controls[0],last=controls.at(-1);
     if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
     else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
