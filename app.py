@@ -331,8 +331,11 @@ def _close_db(exc):
 
 # ---- 初始化数据库：建表（幂等，每次启动都会执行）+ 首次运行创建 admin 兜底账号 ----
 def init_db():
-    db = sqlite3.connect(DB_PATH)
+    db = sqlite3.connect(DB_PATH, timeout=15)
     try:
+        # Set the persistent journal mode before the invoice and supplier
+        # workers open competing connections to a newly created database.
+        db.execute("PRAGMA journal_mode=WAL").fetchone()
         db.executescript(SCHEMA)
         # 兼容已有 data.db，不丢账号、不清空密码。
         db.execute("BEGIN IMMEDIATE")
@@ -762,20 +765,29 @@ def api_member_role(guild_db, member_id):
 @app.route("/api/member/<int:member_id>/toggle", methods=["POST"])
 @manager_required
 def api_member_toggle(member_id):
-    user = current_user()
+    data = request.get_json(silent=True) or {}
+    if "is_active" in data and type(data["is_active"]) is not bool:
+        return jsonify(ok=False, error="启停状态必须是布尔值"), 400
     db = get_db()
-    if member_id == user["id"]:
-        return jsonify(ok=False, error="不能停用自己"), 400
-    row = db.execute("SELECT id, role, is_active, deleted_at FROM members WHERE id = ?", (member_id,)).fetchone()
-    if row is None:
-        return jsonify(ok=False, error="成员不存在"), 404
-    if user["role"] != "admin" and row["role"] != "member":
-        return jsonify(ok=False, error="无权限"), 403
-    if row["deleted_at"] is not None:
-        return jsonify(ok=False, error="请先恢复已删除成员"), 409
-    db.execute("UPDATE members SET is_active = ?, session_version = session_version + 1 WHERE id = ?",
-               (0 if row["is_active"] else 1, member_id))
-    db.commit()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        user = current_user()
+        if not user or user["must_change_password"]:
+            return jsonify(ok=False, error="登录状态已变化，请重新登录"), 401
+        if member_id == user["id"]:
+            return jsonify(ok=False, error="不能停用自己"), 400
+        row = db.execute("SELECT role, is_active, deleted_at FROM members WHERE id = ?", (member_id,)).fetchone()
+        if row is None:
+            return jsonify(ok=False, error="成员不存在"), 404
+        if user["role"] != "admin" and not (user["role"] == "manager" and row["role"] == "member"):
+            return jsonify(ok=False, error="无权限"), 403
+        if row["deleted_at"] is not None:
+            return jsonify(ok=False, error="请先恢复已删除成员"), 409
+        # Older clients send an empty body. New clients repeat the intended state on retry.
+        active = data.get("is_active", not row["is_active"])
+        if active != row["is_active"]:
+            db.execute("UPDATE members SET is_active = ?, session_version = session_version + 1 WHERE id = ?",
+                       (active, member_id))
     return jsonify(ok=True)
 
 
@@ -784,6 +796,8 @@ def api_member_toggle(member_id):
 @login_required
 def api_password():
     user = current_user()
+    if not user:
+        return jsonify(ok=False, error="登录状态已变化，请重新登录"), 401
     data = request.get_json(silent=True) or {}
     old_password = data.get("old") or ""
     new_password = data.get("new") or ""
@@ -795,11 +809,18 @@ def api_password():
         return jsonify(ok=False, error="原密码错误"), 400
     if check_member_password(row["password_hash"], new_password):
         return jsonify(ok=False, error="新密码不能与当前密码相同"), 400
-    db.execute("UPDATE members SET password_hash = ?, must_change_password=0, session_version = session_version + 1 WHERE id = ?",
-               (generate_password_hash(new_password), user["id"]))
-    version = db.execute("SELECT session_version FROM members WHERE id=?", (user["id"],)).fetchone()[0]
-    db.commit()
-    session["session_version"] = version
+    # Hash outside the write lock. A concurrent reset or revocation must win
+    # over an in-flight change that was authorized against an older account.
+    password_hash = generate_password_hash(new_password)
+    with db:
+        changed = db.execute(
+            "UPDATE members SET password_hash=?, must_change_password=0, session_version=session_version+1 "
+            "WHERE id=? AND session_version=? AND password_hash=? AND is_active=1 AND deleted_at IS NULL",
+            (password_hash, user["id"], user["session_version"], row["password_hash"]),
+        )
+        if changed.rowcount != 1:
+            return jsonify(ok=False, error="账号状态已变化，请重新登录后再修改密码"), 401
+    session["session_version"] = user["session_version"] + 1
     return jsonify(ok=True)
 
 

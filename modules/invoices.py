@@ -222,9 +222,12 @@ def start_invoice_worker():
         _worker_thread.start()
 
 
+class DuplicatePreviewChanged(RuntimeError):
+    """Deletion was rejected before touching any invoice."""
+
+
 def _invoice_worker():
-    handlers = {'scan_dups': _do_scan_dups, 'organize': _do_organize,
-                'refresh': _do_refresh, 'delete_dups': _do_delete_dups}
+    handlers = {'scan_dups': _do_scan_dups, 'organize': _do_organize, 'refresh': _do_refresh}
     while True:
         claimed = None
         try:
@@ -237,7 +240,14 @@ def _invoice_worker():
                     if claimed:
                         _begin_invoice_snapshot()
                         try:
-                            result = handlers[claimed['type']](claimed['id'])
+                            if claimed['type'] == 'delete_dups':
+                                result = _do_delete_dups(claimed['id'], claimed['scan_id'])
+                            else:
+                                result = handlers[claimed['type']](claimed['id'])
+                        except DuplicatePreviewChanged as exc:
+                            # A rejected preview is not a broken invoice catalog.
+                            _publish_invoice_snapshot()
+                            invoice_jobs.finish_job(claimed['id'], error=exc)
                         except Exception as exc:
                             _fail_invoice_snapshot()
                             logging.exception('Invoice job failed: %s', claimed['id'])
@@ -662,15 +672,18 @@ def parse_invoice_filename(filename):
     name = filename[:-4]
     # {序号-}{类别}-{金额}元-{供应商}[-{发票号}]-{日期}-发票
     m = re.match(r'^(\d+-)?(.+?)-([\d,.]+)元-(.+?)(?:-(\d{10,30}))?-(\d{4}\.\d{2}\.\d{2})-发票$', name)
+    # Filenames are hints. A malformed or out-of-range amount must not
+    # prevent PDF extraction, manual confirmation or a full catalog refresh.
+    match = m or re.search(r'([\d,.]+)元', name)
+    raw = match.group(3 if m else 1) if match else ''
+    amount = _valid_amount(raw.replace(',', '')) if re.fullmatch(
+        r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+', raw) else None
     if m:
         return {'seq': m.group(1).rstrip('-') if m.group(1) else '',
-                'category': m.group(2), 'amount': decimal_amount(m.group(3).replace(',', '')),
-                'vendor': m.group(4), 'date': m.group(6).replace('.', '-'), 'from_filename': True}
-    m2 = re.search(r'([\d,.]+)元', name)
-    if m2:
-        return {'seq': '', 'category': '', 'amount': decimal_amount(m2.group(1).replace(',', '')),
-                'vendor': name, 'date': '', 'from_filename': True}
-    return {'seq': '', 'category': '', 'amount': Decimal('0.00'), 'vendor': name, 'date': '', 'from_filename': False}
+                'category': m.group(2), 'amount': amount if amount is not None else Decimal('0.00'),
+                'vendor': m.group(4), 'date': m.group(6).replace('.', '-'), 'from_filename': amount is not None}
+    return {'seq': '', 'category': '', 'amount': amount if amount is not None else Decimal('0.00'),
+            'vendor': name, 'date': '', 'from_filename': amount is not None}
 
 
 # ---- 金额取值优先级：文件名 → 金额缓存 → 实时解析 PDF ----
@@ -910,78 +923,52 @@ def _do_move(results, meta, inv_id, old_path, new_path, month, status):
 
 # ===================== 查重 =====================
 
-def _build_invoice_number_index():
-    """建立发票号码索引"""
+def _build_invoice_number_index(paths=None, *, jid=None):
+    """Use the same active PDFs and forward-slash IDs as the invoice catalog."""
     index = {}
-    for entry in os.listdir(BASE_DIR):
-        entry_path = os.path.join(BASE_DIR, entry)
-        if not os.path.isdir(entry_path) or is_skipped(entry): continue
-        for root, dirs, files in os.walk(entry_path):
-            dirs[:] = [d for d in dirs if not is_skipped(d)]
-            for f in files:
-                if not f.lower().endswith('.pdf'): continue
-                fp = os.path.join(root, f)
-                inv_num = extract_invoice_number(fp)
-                if inv_num:
-                    if inv_num not in index:
-                        index[inv_num] = []
-                    index[inv_num].append(os.path.relpath(fp, BASE_DIR))
+    if paths is None:
+        paths = list(iter_invoice_pdfs(BASE_DIR))
+    for count, path in enumerate(paths, 1):
+        number = extract_invoice_number(path)
+        if number:
+            index.setdefault(number, []).append(os.path.relpath(path, BASE_DIR).replace('\\', '/'))
+        if jid and count % 5 == 0:
+            _update_job(jid, int(count / len(paths) * 90), f'已扫描 {count} 个文件...')
     return index
 
 
-def _existing_file_hashes():
-    """一次性哈希已入库发票，供批量查重复用（逐张重算会退化为 O(N²) 读盘）。"""
+def _existing_file_hashes(paths=None):
+    """Include legacy PDFs without metadata and preserve original filename case."""
     hashes = {}
-    for key, entry in load_meta().items():
-        path = os.path.join(BASE_DIR, entry.get('rel_path', key))
-        if os.path.isfile(path):
-            digest = _file_hash(path)
-            if digest:
-                hashes[os.path.normcase(os.path.abspath(path))] = digest
+    if paths is None:
+        paths = iter_invoice_pdfs(BASE_DIR)
+    for path in paths:
+        digest = _file_hash(path)
+        if digest:
+            hashes[path] = digest
     return hashes
 
 
 _DEDUPE_CACHE = {'signature': None, 'index': {}, 'hashes': {}}
 
 
-def _invoice_tree_signature():
-    """Include file identity, size and mtime so an in-place replacement invalidates the index."""
-    try:
-        stat = os.stat(META_FILE)
-        meta_part = (int(stat.st_mtime_ns), int(stat.st_size))
-    except OSError:
-        meta_part = (0, 0)
-    paths = []
-    for entry in os.listdir(BASE_DIR):
-        entry_path = os.path.join(BASE_DIR, entry)
-        if not os.path.isdir(entry_path) or is_skipped(entry):
-            continue
-        for root, dirs, files in os.walk(entry_path):
-            dirs[:] = [d for d in dirs if not is_skipped(d)]
-            for name in files:
-                if name.lower().endswith('.pdf'):
-                    path = os.path.join(root, name)
-                    paths.append((os.path.relpath(path, BASE_DIR), _file_stamp(path)))
-    return (meta_part, tuple(sorted(paths)))
-
-
 def invoice_dedupe_indexes():
     """单张上传复用查重索引：命中缓存时不再逐张解析全库 PDF、重算全部 MD5。"""
-    signature = _invoice_tree_signature()
+    paths = sorted(iter_invoice_pdfs(BASE_DIR))
+    signature = tuple((path, _file_stamp(path)) for path in paths)
     if _DEDUPE_CACHE['signature'] != signature:
-        _DEDUPE_CACHE['index'] = _build_invoice_number_index()
-        _DEDUPE_CACHE['hashes'] = _existing_file_hashes()
-        _DEDUPE_CACHE['signature'] = signature
+        _DEDUPE_CACHE.update(signature=signature, index=_build_invoice_number_index(paths),
+                             hashes=_existing_file_hashes(paths))
     return _DEDUPE_CACHE['index'], _DEDUPE_CACHE['hashes']
 
 
 # ---- 查重：按发票号索引 + 文件内容 MD5 双重校验 ----
-def check_duplicates(rel_path, index=None, hashes=None):
+def check_duplicates(rel_path, index=None, hashes=None, *, pdf_number=None):
     """检查单个文件是否与已有文件重复；可传入预建索引供批量复用。"""
     fp = os.path.join(BASE_DIR, rel_path)
     if not os.path.isfile(fp): return None
 
-    inv_num = extract_invoice_number(fp)
+    inv_num = extract_invoice_number(fp) if pdf_number is None else pdf_number
     candidates = []
 
     # 1. 按发票号码查重
@@ -999,14 +986,14 @@ def check_duplicates(rel_path, index=None, hashes=None):
             hashes = _existing_file_hashes()
         target = os.path.normcase(os.path.abspath(fp))
         for existing_path, digest in hashes.items():
-            if existing_path != target and digest == fp_hash:
+            if digest == fp_hash and os.path.normcase(existing_path) != target:
                 candidates.append({'type': '文件内容完全相同',
                                    'path': os.path.relpath(existing_path, BASE_DIR).replace('\\', '/')})
 
     return candidates if candidates else None
 
 
-def duplicate_guard(data, rel_path, index=None, hashes=None):
+def duplicate_guard(data, rel_path, index=None, hashes=None, *, pdf_number=None):
     """Server-side duplicate gate; only finance may accept a known duplicate.
 
     Returns an error response (or None when the caller may continue). The
@@ -1020,7 +1007,7 @@ def duplicate_guard(data, rel_path, index=None, hashes=None):
         cached_index, cached_hashes = invoice_dedupe_indexes()
         index = cached_index if index is None else index
         hashes = cached_hashes if hashes is None else hashes
-    duplicates = check_duplicates(rel_path, index=index, hashes=hashes) or []
+    duplicates = check_duplicates(rel_path, index=index, hashes=hashes, pdf_number=pdf_number) or []
     if not duplicates:
         return None
     if not allow:
@@ -1615,13 +1602,16 @@ def api_correct_amount():
         return jsonify(success=False, error='金额修正失败，请检查文件后重试'), 503
 
 
-def _forget_cached_amount(key):
+def _forget_cached_amounts(keys):
     try:
         cache = load_cache()
-        if cache.pop(key, None) is not None:
+        removed = cache.keys() & set(keys)
+        if removed:
+            for key in removed:
+                del cache[key]
             save_cache(cache)
     except (OSError, RuntimeError, ValueError) as exc:
-        logging.warning('已移入回收站，清理金额缓存失败: %s', exc)
+        logging.warning('发票已移出，清理金额缓存失败: %s', exc)
 
 
 def _trash_failure(exc):
@@ -1660,7 +1650,7 @@ def api_invoice_trash():
         finally:
             if not os.path.lexists(pdf):
                 invoice_trash.discard_manifest(info)
-        _forget_cached_amount(key)
+        _forget_cached_amounts([key])
         g.audit_details.update(trash_id=token, submitter_id=invoice['submitter_id'])
         return jsonify(success=True, trash_id=token)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -1905,6 +1895,8 @@ def api_check_duplicate():
     # 同时按发票号码查
     if invoice_number:
         known = {d['path'].replace('\\', '/') for d in duplicates}
+        if path:
+            known.add(os.path.relpath(path, BASE_DIR).replace('\\', '/'))
         for rp in index.get(invoice_number, []):
             rp = rp.replace('\\', '/')
             if rp not in known:
@@ -1923,7 +1915,13 @@ def api_job_start():
     if (not isinstance(data, dict) or not isinstance(data.get('type'), str)
             or data['type'] not in invoice_jobs.JOB_TYPES):
         return jsonify(error='未知任务类型'), 400
-    job, created = invoice_jobs.enqueue(data['type'], current_user())
+    scan_id = data.get('scan_id')
+    if data['type'] == 'delete_dups' and (not isinstance(scan_id, str) or not re.fullmatch(r'[0-9a-f]{32}', scan_id)):
+        return jsonify(error='请重新查重并核对待删除文件'), 400
+    try:
+        job, created = invoice_jobs.enqueue(data['type'], current_user(), scan_id=scan_id)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 409
     start_invoice_worker()
     _worker_wakeup.set()
     return jsonify(job_id=job['id'], status=job['status'], created=created), 202
@@ -1955,43 +1953,37 @@ def api_job_stream(job_id):
 
 # ---- 后台任务实现 ----
 
-def _do_scan_dups(jid):
-    """后台：全库查重"""
-    entries = [e for e in os.listdir(BASE_DIR)
-               if os.path.isdir(os.path.join(BASE_DIR, e)) and not is_skipped(e)]
-    total_pdfs = 0
-    for entry in entries:
-        for root, dirs, files in os.walk(os.path.join(BASE_DIR, entry)):
-            dirs[:] = [d for d in dirs if not is_skipped(d)]
-            total_pdfs += sum(1 for f in files if f.lower().endswith('.pdf'))
-
-    total_checked = 0
-    index = {}
-    for entry in entries:
-        entry_path = os.path.join(BASE_DIR, entry)
-        for root, dirs, files in os.walk(entry_path):
-            dirs[:] = [d for d in dirs if not is_skipped(d)]
-            for f in files:
-                if not f.lower().endswith('.pdf'): continue
-                fp = os.path.join(root, f)
-                inv_num = extract_invoice_number(fp)
-                if inv_num:
-                    if inv_num not in index: index[inv_num] = []
-                    index[inv_num].append(os.path.relpath(fp, BASE_DIR))
-                    total_checked += 1
-                    if total_checked % 5 == 0:
-                        _update_job(jid, min(int(total_checked / max(total_pdfs, 1) * 90), 90),
-                                    f'已扫描 {total_checked} 个文件...')
-
-    dup_groups = {k: v for k, v in index.items() if len(v) > 1}
-    all_dup_paths = []
-    for paths in dup_groups.values(): all_dup_paths.extend(paths)
+def _duplicate_preview(meta, jid=None):
+    """Reproducible even when directory iteration order changes between jobs."""
+    files = list(iter_invoice_pdfs(BASE_DIR))
+    index = _build_invoice_number_index(files, jid=jid)
+    groups = {number: paths for number, paths in sorted(index.items()) if len(paths) > 1}
+    allocated = _allocated_invoice_keys(meta.get(key, {}) for paths in groups.values() for key in paths)
+    revisions = {}
+    delete_paths = []
+    for paths in groups.values():
+        paths.sort(key=lambda key: (os.stat(os.path.join(BASE_DIR, key)).st_mtime_ns, key))
+        for position, key in enumerate(paths):
+            path = _active_pdf_path(key)
+            if not path:
+                raise RuntimeError('发票路径已变化，请重新查重')
+            entry = meta.get(key, {})
+            revisions[key] = (_invoice_revision(key, entry), invoice_trash.digest(path))
+            if position and entry.get('personal_invoice_key') not in allocated:
+                delete_paths.append(key)
+    preview = json.dumps([groups, delete_paths, revisions], sort_keys=True, ensure_ascii=False)
     return {
-        'duplicates': dup_groups,
-        'dup_count': sum(len(v) - 1 for v in dup_groups.values()),
-        'all_dup_paths': list(set(all_dup_paths)),
-        'total_checked': total_checked,
+        'duplicates': groups,
+        'dup_count': sum(len(paths) - 1 for paths in groups.values()),
+        'all_dup_paths': list(revisions),
+        'total_checked': len(files),
+        'delete_paths': delete_paths,
+        'preview_revision': hashlib.sha256(preview.encode()).hexdigest(),
     }
+
+
+def _do_scan_dups(jid):
+    return _duplicate_preview(load_meta(), jid)
 
 
 def _file_month(entry, filename, filepath):
@@ -2116,45 +2108,35 @@ def _allocated_invoice_keys(entries):
     return keys.intersection(allocated_personal_invoice_keys())
 
 
-def _do_delete_dups(jid):
-    """后台：删除重复发票（每对保留第一个，删除其余的）"""
-    _update_job(jid, 5, '扫描重复发票...')
-    index = _build_invoice_number_index()
-    dup_groups = {k: v for k, v in index.items() if len(v) > 1}
-
+def _do_delete_dups(jid, scan_id):
+    """Only delete confirmed files, under the same lock as the fresh scan."""
+    scan = invoice_jobs.get_job(scan_id) if scan_id else None
+    if not scan or scan['type'] != 'scan_dups' or scan['status'] != 'done':
+        raise DuplicatePreviewChanged('缺少已确认的查重记录，请重新查重')
+    _update_job(jid, 5, '核对重复发票...')
+    meta = load_meta()
+    preview = _duplicate_preview(meta)
+    if preview['preview_revision'] != (scan['result'] or {}).get('preview_revision'):
+        raise DuplicatePreviewChanged('查重结果已变化，未删除任何文件，请重新查重并确认')
+    targets = preview['delete_paths']
     deleted = []
     failed = []
-    meta = load_meta()
-    protected = _allocated_invoice_keys(meta.values())
-    total_groups = len(dup_groups)
-
-    _update_job(jid, 10, f'发现 {total_groups} 组重复，准备删除...')
-
-    for gi, (inv_num, paths) in enumerate(dup_groups.items()):
-        pct = 10 + int((gi / max(total_groups, 1)) * 85)
-        _update_job(jid, pct, f'处理重复组 {gi + 1}/{total_groups}...')
-
-        # 保留第一个，删除其余
-        for dup_path in paths[1:]:
-            dup_path = dup_path.replace('\\', '/')
-            if meta.get(dup_path, {}).get('personal_invoice_key') in protected:
-                continue
-            fp = os.path.join(BASE_DIR, dup_path)
-            try:
-                if os.path.isfile(fp):
-                    os.remove(fp)
-                # 删除元数据
-                meta.pop(dup_path, None)
-                deleted.append(dup_path)
-            except Exception as e:
-                failed.append({'path': dup_path, 'error': str(e)})
-
-    save_meta(meta)
-    _update_job(jid, 95, '清理元数据...')
+    for i, key in enumerate(targets):
+        _update_job(jid, 10 + int(i / len(targets) * 85), f'处理重复文件 {i + 1}/{len(targets)}...')
+        try:
+            os.remove(os.path.join(BASE_DIR, key))
+        except OSError as exc:
+            failed.append({'path': key, 'error': str(exc)})
+        else:
+            meta.pop(key, None)
+            deleted.append(key)
+    if deleted:
+        save_meta(meta)
+        _forget_cached_amounts(deleted)
     return {
         'deleted': len(deleted),
         'failed': len(failed),
-        'groups': total_groups,
+        'groups': len(preview['duplicates']),
         'deleted_paths': deleted[:50],
         'failed_details': failed,
     }
@@ -2204,7 +2186,9 @@ def api_upload():
         if fn_info.get('category') and not info.get('category'): info['category'] = fn_info['category']
 
     # 查重
-    duplicates = check_duplicates(os.path.relpath(tmp_path, BASE_DIR)) or []
+    index, hashes = invoice_dedupe_indexes()
+    duplicates = check_duplicates(os.path.relpath(tmp_path, BASE_DIR), index, hashes,
+                                  pdf_number=info.get('invoice_number', '')) or []
 
     return jsonify({
         'success': True,
@@ -2226,8 +2210,7 @@ def api_upload_batch():
 
     results = []
 
-    # 预建发票号码索引（一次扫描，全局复用）
-    inv_index = _build_invoice_number_index()
+    inv_index, hashes = invoice_dedupe_indexes()
 
     for file in files:
         if not file.filename.lower().endswith('.pdf'):
@@ -2252,11 +2235,8 @@ def api_upload_batch():
             if not info['date']: info['date'] = fn_info['date']
             if not info['vendor'] or info['vendor'] == safe_name: info['vendor'] = fn_info['vendor']
 
-        # 快速查重（只用已缓存的发票号码索引，不读PDF）
-        duplicates = []
-        inv_num = info.get('invoice_number', '')
-        if inv_num and inv_num in inv_index:
-            duplicates = [{'type': '发票号码相同', 'path': p} for p in inv_index[inv_num]]
+        duplicates = check_duplicates(os.path.relpath(tmp_path, BASE_DIR), inv_index, hashes,
+                                      pdf_number=info.get('invoice_number', '')) or []
 
         results.append({
             'success': True,
@@ -2427,8 +2407,10 @@ def api_upload_confirm_batch():
     is_fin = _is_finance()
     cur_name = current_user()['name']
     # 预建一次查重索引与哈希表：逐张重建会把整批退化成 O(N²) 的全库解析/哈希。
-    dedupe_index = _build_invoice_number_index()
-    dedupe_hashes = _existing_file_hashes()
+    # Extend only this batch's copies as uploads commit.
+    index, hashes = invoice_dedupe_indexes()
+    dedupe_index = {number: list(paths) for number, paths in index.items()}
+    dedupe_hashes = hashes.copy()
     for item in items:
         if not isinstance(item, dict):
             results.append({'file': '', 'status': 'error', 'reason': '条目格式错误'})
@@ -2481,8 +2463,9 @@ def api_upload_confirm_batch():
             results.append({'file': original_name, 'status': 'error', 'reason': str(exc)})
             continue
 
+        pdf_number = extract_invoice_number(tmp_path) or ''
         duplicate_error = duplicate_guard(item, os.path.relpath(tmp_path, BASE_DIR),
-                                          index=dedupe_index, hashes=dedupe_hashes)
+                                          index=dedupe_index, hashes=dedupe_hashes, pdf_number=pdf_number)
         if duplicate_error is not None:
             duplicate_response, duplicate_status = duplicate_error
             detail = duplicate_response.get_json() or {}
@@ -2527,9 +2510,9 @@ def api_upload_confirm_batch():
             # 更新本次请求内的查重索引，让同一批次里的重复文件也能被拦住。
             new_digest = _file_hash(new_path)
             if new_digest:
-                dedupe_hashes[os.path.normcase(os.path.abspath(new_path))] = new_digest
-            if invoice_number:
-                dedupe_index.setdefault(invoice_number, []).append(rel_path)
+                dedupe_hashes[new_path] = new_digest
+            if pdf_number:
+                dedupe_index.setdefault(pdf_number, []).append(rel_path)
             results.append({'file': original_name, 'status': 'ok', 'path': rel_path, 'submitter_id': submitter_id,
                             'selection_id': invoice_selection_id(meta[rel_path]),
                             **money_fields(to_cents(amount))})

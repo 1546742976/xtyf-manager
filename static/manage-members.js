@@ -119,8 +119,8 @@ function editMemberProfile(member) {
     `<div class="modal-head"><h2>编辑成员：${esc(member.name)}</h2><button class="btn ghost sm" type="button" data-close>关闭</button></div>
     <form id="member-profile-form" class="form-grid">
       <label>成员 ID（不可更改）<input value="${Number(member.id)}" readonly disabled></label>
-      <label>姓名（超级管理员维护）<input name="name" maxlength="64" value="${esc(member.name)}" maxlength="80" required></label>
-      <label>登录用户名<input name="username" maxlength="64" value="${esc(member.username)}" maxlength="64" required autocomplete="off"></label>
+      <label>姓名（超级管理员维护）<input name="name" maxlength="80" value="${esc(member.name)}" required></label>
+      <label>登录用户名<input name="username" maxlength="64" value="${esc(member.username)}" required autocomplete="off"></label>
       ${isSelf
         ? '<p class="ux-note span-2">不能调整自己的系统角色或停用自己的账号；修改本人密码请到「账户设置」。</p>'
         : `<label>系统角色<select name="role">${roleOptions}</select></label>
@@ -151,7 +151,8 @@ function editMemberProfile(member) {
         payload.role = role;
         payload.role_revision = member.role_revision;
       }
-      payload.is_active = values.get("is_active") === "1";
+      const active = values.get("is_active") === "1";
+      if (active !== Boolean(member.is_active)) payload.is_active = active;
       if (values.get("new_password")) payload.new_password = values.get("new_password");
     }
     const button = form.querySelector('[type="submit"]');
@@ -417,7 +418,7 @@ function bindMemberTable() {
     if (toggle) {
       const member = allMembers.find((item) => Number(item.id) === Number(toggle.dataset.toggle));
       if (!member || !confirm(`${member.is_active ? "停用" : "启用"}成员：${member.name}？`)) return;
-      const result = await api(`/api/member/${member.id}/toggle`, {});
+      const result = await api(`/api/member/${member.id}/toggle`, { is_active: !member.is_active });
       if (result?.ok) loadMembers();
       else alert(result?.error || "操作失败");
     }

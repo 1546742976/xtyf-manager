@@ -36,6 +36,7 @@ def migrate(db):
             progress INTEGER NOT NULL DEFAULT 0,
             message TEXT NOT NULL,
             result TEXT,
+            scan_id TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
             created_at REAL NOT NULL,
             started_at REAL,
@@ -45,6 +46,10 @@ def migrate(db):
         CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_jobs_active_type
             ON invoice_jobs(type) WHERE status IN ('queued','running');
     """)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if 'scan_id' not in {row[1] for row in db.execute("PRAGMA table_info(invoice_jobs)")}:
+            db.execute("ALTER TABLE invoice_jobs ADD COLUMN scan_id TEXT")
 
 
 def _serialize(row, include_result=True):
@@ -60,21 +65,30 @@ def _serialize(row, include_result=True):
     return job
 
 
-def enqueue(job_type, user):
+def enqueue(job_type, user, *, scan_id=None):
     if job_type not in JOB_TYPES:
         raise ValueError('未知任务类型')
     with _db() as db:
         db.execute('BEGIN IMMEDIATE')
+        if job_type == 'delete_dups':
+            scan = db.execute("SELECT result FROM invoice_jobs WHERE id=? AND type='scan_dups' AND status='done'",
+                              (scan_id,)).fetchone()
+            if not scan or not json.loads(scan['result'] or '{}').get('delete_paths'):
+                raise ValueError('请重新查重并核对待删除文件')
+        else:
+            scan_id = None
         existing = db.execute("SELECT * FROM invoice_jobs WHERE type=? AND status IN ('queued','running')",
                               (job_type,)).fetchone()
         if existing:
+            if existing['scan_id'] != scan_id:
+                raise ValueError('另一批重复发票正在处理中，请完成后重新查重')
             return _serialize(existing), False
         jid = uuid.uuid4().hex
         audit_id = audit_background_start(job_type, jid, db=db)
         db.execute(
-            "INSERT INTO invoice_jobs(id,type,actor_id,actor_name,session_version,audit_id,status,message,created_at) "
-            "VALUES(?,?,?,?,?,?,'queued','等待执行',?)",
-            (jid, job_type, user['id'], user['name'], user['session_version'], audit_id, time.time()),
+            "INSERT INTO invoice_jobs(id,type,actor_id,actor_name,session_version,audit_id,status,message,created_at,scan_id) "
+            "VALUES(?,?,?,?,?,?,'queued','等待执行',?,?)",
+            (jid, job_type, user['id'], user['name'], user['session_version'], audit_id, time.time(), scan_id),
         )
         return _serialize(db.execute('SELECT * FROM invoice_jobs WHERE id=?', (jid,)).fetchone()), True
 

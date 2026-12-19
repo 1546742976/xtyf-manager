@@ -181,6 +181,14 @@ class TestInvoiceUnits(unittest.TestCase):
         self.assertEqual(fallback["amount"], Decimal("0.00"))
         self.assertEqual(_normalize_month("2026.01"), "2026.1")
 
+    def test_bad_filename_amount_is_not_a_catalog_error(self):
+        for raw in ("1.2.3", "12,34", ".", "92233720368547758.08"):
+            for filename in (f"扫描件-{raw}元.pdf", f"机械-{raw}元-某店-2026.10.03-发票.pdf"):
+                with self.subTest(filename=filename):
+                    parsed = parse_invoice_filename(filename)
+                    self.assertFalse(parsed["from_filename"])
+                    self.assertEqual(parsed["amount"], Decimal("0.00"))
+
     def test_reject_traversal_and_drive_paths(self):
         for value in ("../secret.pdf", "/etc/passwd", "C:\\secret.pdf",
                       "invoices/../../data.db", "", "name\x00.pdf"):

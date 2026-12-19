@@ -393,7 +393,7 @@ for(var i=0;i<BUModal._data.length;i++){
 var r=BUModal._data[i];
 if(!r.success)continue;
 var sub=document.querySelector('.bu-sub-'+i);
-items.push({tmp_path:r.tmp_path,original_name:r.original_name,status:globalStatus,submitter_id:Number((sub&&sub.value)||globalSub),category:document.querySelector('.bu-cat-'+i).value,notes:'',amount:document.querySelector('.bu-amount-'+i).value||'0.00',vendor:document.querySelector('.bu-vendor-'+i).value,date:document.querySelector('.bu-date-'+i).value,month:document.querySelector('.bu-month-'+i).value||'未归类',invoice_number:document.querySelector('.bu-inum-'+i).value,allow_duplicate:INVOICE_ALL_VIEW&&dupN>0});
+items.push({tmp_path:r.tmp_path,original_name:r.original_name,status:globalStatus,submitter_id:Number((sub&&sub.value)||globalSub),category:document.querySelector('.bu-cat-'+i).value,notes:'',amount:document.querySelector('.bu-amount-'+i).value||'0.00',vendor:document.querySelector('.bu-vendor-'+i).value,date:document.querySelector('.bu-date-'+i).value,month:document.querySelector('.bu-month-'+i).value||'未归类',invoice_number:document.querySelector('.bu-inum-'+i).value,allow_duplicate:INVOICE_ALL_VIEW&&Boolean(r.has_duplicate)});
 }
 if(!items.every(function(it){return it.submitter_id>0})){showToast('请选择每张发票的提交人或统一提交人','error');return}
 Progress.show('正在入库 '+items.length+' 张发票...');
@@ -403,8 +403,21 @@ var d2=await r2.json();
 Progress.hide();
 if(d2.success){
 showInvoiceUploadActions(d2.results||[]);
-var failed=new Set((d2.results||[]).filter(function(item){return item.status==='error'}).map(function(item){return item.tmp_path}));
-if(failed.size){var remaining=BUModal._data.filter(function(item){return failed.has(item.tmp_path)}).map(function(item){var edited=items.find(x=>x.tmp_path===item.tmp_path);return {...item,submitter_id:edited.submitter_id,info:{...item.info,...edited}}});await BUModal.open(remaining);showToast(d2.message+'；失败条目及已填内容已保留，请修改后重试','error')}else{BUModal._saving=false;BUModal.close();showToast(d2.message,'success')}
+var failed=new Map((d2.results||[]).filter(item=>item.status==='error').map(item=>[item.tmp_path,item]));
+if(failed.size){
+  var remaining=BUModal._data.filter(item=>failed.has(item.tmp_path)).map(item=>{
+    var edited=items.find(x=>x.tmp_path===item.tmp_path);
+    var failure=failed.get(item.tmp_path);
+    var retry={...item,submitter_id:edited.submitter_id,info:{...item.info,...edited}};
+    if(failure.code==='DUPLICATE'){
+      retry.has_duplicate=true;
+      retry.duplicates=failure.duplicates||[];
+    }
+    return retry;
+  });
+  await BUModal.open(remaining);
+  showToast(d2.message+'；失败条目及已填内容已保留，请修改后重试','error')
+}else{BUModal._saving=false;BUModal.close();showToast(d2.message,'success')}
 App.stats=null;loadStats();loadInvoices(1)}
 else{showToast(d2.error||'入库失败','error')}
 }catch(e){Progress.hide();showToast('入库失败: '+e.message,'error')}
@@ -501,9 +514,9 @@ var InvoiceJobs={
     openInvoiceDialog('invoiceJobModal');
   }
 };
-async function startJob(type,onResult){
+async function startJob(type,onResult,scanId){
   try{
-    var response=await BusinessUI.fetch('/invoices/api/job/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type})});
+    var response=await BusinessUI.fetch('/invoices/api/job/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,scan_id:scanId})});
     var data=await response.json();if(!response.ok||!data.job_id)throw new Error(data.error||'启动失败');
     InvoiceJobs.watch(data.job_id,onResult);
     showToast(data.created?'任务已提交，可在后台任务中查看':'已有同类任务，已连接到当前任务','info');
@@ -529,22 +542,25 @@ if(allPaths.length>0)msg+='，'+allPaths.length+' 个文件已高亮';
 showToast(msg,'error');
 loadInvoices(App.currentPage,true);
 // 显示删除确认弹窗
-DelDupModal.show(dups, allPaths);
+if(!Array.isArray(res.delete_paths)){showToast('旧查重记录缺少删除清单，请重新查重','error');return}
+DelDupModal.show(dups, res.delete_paths, data.id);
 }
 }
 
 var DelDupModal={
 _data:null,
-show:function(dups, allPaths){
-DelDupModal._data={dups:dups,allPaths:allPaths};
-document.getElementById('delDupCount').textContent=Object.keys(dups).length+' 组';
+show:function(dups, deletePaths, scanId){
+var targets=new Set(deletePaths);
+DelDupModal._data=targets.size?{scanId:scanId,count:targets.size}:null;
+document.getElementById('delDupCount').textContent=Object.keys(dups).length+' 组重复发票，待删除 '+targets.size+' 个文件';
+document.getElementById('delDupConfirm').hidden=!targets.size;
 var list=[];
 Object.entries(dups).forEach(function(e){
 var num=e[0];
 var paths=e[1];
 list.push('<div style="margin-bottom:6px;padding:4px 8px;background:#fff8e1;border-radius:4px"><b>发票号:</b> '+escHtml(num)+' ('+paths.length+'个文件)</div>');
-paths.forEach(function(p,pi){
-if(pi===0)list.push('<div style="margin-left:16px;color:#0d904f">  \u2714 保留: '+escHtml(p)+'</div>');
+paths.forEach(function(p){
+if(!targets.has(p))list.push('<div style="margin-left:16px;color:#0d904f">  \u2714 保留: '+escHtml(p)+'</div>');
 else list.push('<div style="margin-left:16px;color:#d93025">  \u2716 删除: '+escHtml(p)+'</div>');
 });
 });
@@ -556,14 +572,15 @@ closeInvoiceDialog('delDupModal');
 DelDupModal._data=null;
 },
 confirm:async function(){
-if(!confirm('确定要删除重复文件吗？此操作不可恢复！'))return;
-var started=await startJob('delete_dups', function(){
-showToast('重复文件已删除','success');
+var preview=DelDupModal._data;
+if(!preview||!confirm('确定删除清单中的 '+preview.count+' 个重复文件吗？此操作不可恢复！'))return;
+var started=await startJob('delete_dups', function(data){
+showToast('已删除 '+data.result.deleted+' 个重复文件','success');
 App._dupCache=null;
 App.stats=null;
 loadStats();
 loadInvoices(1,false);
-});
+},preview.scanId);
 if(started)DelDupModal.close();
 }
 };

@@ -277,16 +277,18 @@ def member_profile(member_id: int):
 @login_required
 def delete_member(member_id: int):
     """Admin-only reversible removal; never break foreign keys or historical logs."""
-    actor = current_user()
-    if actor["role"] != "admin":
-        return jsonify(ok=False, error="仅超级管理员可删除成员"), 403
     if member_id <= 0 or member_id > MAX_SQLITE_INTEGER:
         return jsonify(ok=False, error="ID 格式不正确"), 400
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or set(data) != {"confirm_username"}:
-        return jsonify(ok=False, error="必须确认被删除成员的用户名"), 400
     db = get_db()
     db.execute("BEGIN IMMEDIATE")
+    actor = current_user()
+    if not actor or actor["role"] != "admin" or actor["must_change_password"]:
+        db.rollback()
+        return jsonify(ok=False, error="仅超级管理员可删除成员"), 403
+    if not isinstance(data, dict) or set(data) != {"confirm_username"}:
+        db.rollback()
+        return jsonify(ok=False, error="必须确认被删除成员的用户名"), 400
     row = db.execute("SELECT username,deleted_at FROM members WHERE id=?", (member_id,)).fetchone()
     if row is None:
         db.rollback()
@@ -312,13 +314,14 @@ def delete_member(member_id: int):
 @bp.route("/api/member/<int:member_id>/restore", methods=["POST"])
 @login_required
 def restore_member(member_id: int):
-    actor = current_user()
-    if actor["role"] != "admin":
-        return jsonify(ok=False, error="仅超级管理员可恢复成员"), 403
     if member_id <= 0 or member_id > MAX_SQLITE_INTEGER:
         return jsonify(ok=False, error="ID 格式不正确"), 400
     db = get_db()
     db.execute("BEGIN IMMEDIATE")
+    actor = current_user()
+    if not actor or actor["role"] != "admin" or actor["must_change_password"]:
+        db.rollback()
+        return jsonify(ok=False, error="仅超级管理员可恢复成员"), 403
     row = db.execute("SELECT deleted_at FROM members WHERE id=?", (member_id,)).fetchone()
     if row is None:
         db.rollback()

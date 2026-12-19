@@ -1,5 +1,6 @@
 """登录限流、会话失效回归。"""
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 from test_tasks import app_module
 
@@ -53,6 +54,35 @@ class TestAuthSecurity(unittest.TestCase):
         self.assertTrue(changed.get_json()['ok'])
         self.assertEqual(first.get('/api/data').status_code, 200)
         self.assertEqual(second.get('/api/data').status_code, 401)
+
+    def test_in_flight_password_change_cannot_overwrite_admin_reset(self):
+        member = app_module.app.test_client()
+        self.assertTrue(self._login(member).get_json()['ok'])
+        original_hash = app_module.generate_password_hash
+
+        def reset_during_hash(password):
+            if password == 'member-change-password':
+                response = self.admin.post(f'/api/member/{self.uid}/reset', json={'password': 'admin-reset-password'})
+                self.assertTrue(response.get_json()['ok'])
+            return original_hash(password)
+
+        with patch.object(app_module, 'generate_password_hash', side_effect=reset_during_hash):
+            changed = member.post('/api/password', json={'old': self.password, 'new': 'member-change-password'})
+        self.assertEqual(changed.status_code, 401)
+        self.assertEqual(member.get('/api/data').status_code, 401)
+        member.auto_onboard = False
+        self.assertTrue(self._login(member, 'admin-reset-password').get_json()['must_change_password'])
+
+    def test_explicit_enable_and_disable_are_safe_to_retry(self):
+        member = app_module.app.test_client()
+        self.assertTrue(self._login(member).get_json()['ok'])
+        url = f'/api/member/{self.uid}/toggle'
+        self.assertEqual(self.admin.post(url, json={'is_active': 1}).status_code, 400)
+        self.assertTrue(self.admin.post(url, json={'is_active': True}).get_json()['ok'])
+        self.assertEqual(member.get('/api/data').status_code, 200)
+        for _ in range(2):
+            self.assertTrue(self.admin.post(url, json={'is_active': False}).get_json()['ok'])
+        self.assertEqual(self._login(member).status_code, 400)
 
     def test_disabling_member_revokes_session(self):
         client = app_module.app.test_client()

@@ -262,13 +262,13 @@
 <dialog class="modal" id="delDupModal" aria-modal="true" aria-labelledby="delDupModalTitle"><div class="modal-content">
 <div class="modal-header"><h2 id="delDupModalTitle">删除重复发票</h2><button class="modal-close" type="button" aria-label="关闭" onclick="DelDupModal.close()">&times;</button></div>
 <div class="dup-warning">
-<div class="dup-title" style="font-size:14px">发现 <span id="delDupCount">0</span> 个重复项</div>
-<div style="color:#888;margin-top:6px;font-size:12px">每组保留较早的文件和已用于个人报销的文件，其余副本将被删除<br>此操作<b>不可恢复</b>，建议先确认后再执行</div>
+<div class="dup-title" style="font-size:14px">发现 <span id="delDupCount"></span></div>
+<div style="color:#888;margin-top:6px;font-size:12px">每组保留修改时间最早的文件和已用于个人报销的文件。清单变化后需重新查重。<br>删除<b>不可恢复</b>，请逐项核对。</div>
 </div>
 <div style="max-height:200px;overflow-y:auto;margin-bottom:14px;font-size:11px;color:#666" id="delDupList"></div>
 <div class="detail-actions">
 <button class="btn-cancel" onclick="DelDupModal.close()">保留重复文件</button>
-<button class="btn-danger" onclick="DelDupModal.confirm()" style="background:#d93025;color:#fff;border:none;padding:8px 18px;border-radius:5px;cursor:pointer">确认删除重复文件</button>
+<button id="delDupConfirm" class="btn-danger" onclick="DelDupModal.confirm()" style="background:#d93025;color:#fff;border:none;padding:8px 18px;border-radius:5px;cursor:pointer">确认删除重复文件</button>
 </div>
 </div></dialog>
 
