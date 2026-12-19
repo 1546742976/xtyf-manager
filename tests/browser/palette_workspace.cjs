@@ -210,7 +210,7 @@ async function assertSidebarUnreadBadge(page, url) {
   metrics.width>=metrics.height && metrics.padding>=6,`${url} unread badge shape: ${JSON.stringify(metrics)}`);
 }
 (async()=>{
- const server=spawn(process.env.REVIEW_PYTHON||'python',['-B',path.join(__dirname,'theme_server.py')],{cwd:root,env:process.env,stdio:['ignore','pipe','pipe']});let browser,log='';const results=[];
+ const server=spawn(process.env.REVIEW_PYTHON||'python',['-B',path.join(__dirname,'theme_server.py')],{cwd:root,env:{...process.env,INVOICE_CORRECTOR_MEMBER_ID:'1'},stdio:['ignore','pipe','pipe']});let browser,log='';const results=[];
  try{
   const base=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(log)),30000);server.stderr.on('data',d=>log+=d);server.stdout.on('data',d=>{const m=String(d).match(/THEME_DEMO_URL=(\S+)/);if(m){clearTimeout(timer);resolve(m[1]);}});server.once('exit',code=>{clearTimeout(timer);reject(Error('server '+code+' '+log));});});
   browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1280,height:900},reducedMotion:'reduce',serviceWorkers:'block'});const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
