@@ -1,6 +1,5 @@
 """发票字段排序：日期/金额采用数值，跨页排序，缺失置底且权限入口不变。"""
 import unittest
-import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -15,11 +14,11 @@ class TestInvoiceSorting(unittest.TestCase):
             'username': 'admin', 'password': 'ci-test-password-only'
         })
         self.assertTrue(login.get_json()['ok'])
-        snapshot = Path(invoices.SNAPSHOT_FILE)
-        previous = snapshot.read_bytes()
-        self.addCleanup(snapshot.write_bytes, previous)
-        snapshot.write_text(json.dumps({'records': self.rows(), 'generation': 'sorting-fixture',
-                                        'updated_at': '2026-10-22T00:00:00+08:00'}, default=str), encoding='utf-8')
+        # A completed publication pairs its rows with the same generation in
+        # the state file. Mixed generations are deliberately treated as stale.
+        for path in (Path(invoices.SNAPSHOT_FILE), Path(invoices.SNAPSHOT_STATE_FILE)):
+            self.addCleanup(path.write_bytes, path.read_bytes())
+        self.assertTrue(invoices._publish_invoice_snapshot(self.rows()))
 
     @staticmethod
     def rows():

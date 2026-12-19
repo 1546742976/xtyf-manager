@@ -18,7 +18,8 @@ const root=path.resolve(__dirname,'../..');
     let password='browser-test-initial';
     for(const engine of ['chromium','webkit']){
       browser=await playwright[engine].launch({headless:true});
-      const context=await browser.newContext(),page=await context.newPage(),errors=[];
+      // These routes must intercept the synthetic jobs before the PWA handles fetch.
+      const context=await browser.newContext({serviceWorkers:'block'}),page=await context.newPage(),errors=[];
       page.on('pageerror',error=>errors.push(error.message));
       await page.goto(base+'/login');
       const post=(url,body)=>page.evaluate(async({url,body})=>{
