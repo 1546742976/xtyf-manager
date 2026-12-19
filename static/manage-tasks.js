@@ -51,7 +51,20 @@ function renderTaskTable() {
     tasks
       .map((task) => {
         const additional = (task.participant_ids || []).map((id) => memberById(id)?.name || `#${id}`).join("、") || "—";
-        return `<tr><td>${Number(task.id)}</td><td class="cell-title">${esc(task.title)}</td><td>${esc(memberById(task.owner_id)?.name || "未指定")}</td><td>${esc(specialtyTaskStage(task) || "未归类")}</td><td>${esc(additional)}</td><td>${esc(taskProjectName(task) || "—")}</td><td class="nowrap">${esc(task.start_date || "未设置")}</td><td class="nowrap">${esc(task.due_date || "未设置")}</td><td>${priorityCell(task.priority)}</td><td>${esc(task.status)}</td><td>${badge(daysLeftText(task), daysLeftClass(task))}</td><td class="nowrap"><button class="btn ghost sm" type="button" data-edit-task="${Number(task.id)}">编辑</button><button class="btn ghost sm danger-text" type="button" data-delete-task="${Number(task.id)}">删除</button></td></tr>`;
+        return `<tr>
+          <td data-label="ID">${Number(task.id)}</td>
+          <td data-label="任务" class="cell-title">${esc(task.title)}</td>
+          <td data-label="负责人">${esc(memberById(task.owner_id)?.name || "未指定")}</td>
+          <td data-label="专业阶段">${esc(specialtyTaskStage(task) || "未归类")}</td>
+          <td data-label="参与成员">${esc(additional)}</td>
+          <td data-label="造车组别">${esc(taskProjectName(task) || "—")}</td>
+          <td data-label="开始日期" class="nowrap">${esc(task.start_date || "未设置")}</td>
+          <td data-label="截止日期" class="nowrap">${esc(task.due_date || "未设置")}</td>
+          <td data-label="优先级">${priorityCell(task.priority)}</td>
+          <td data-label="状态">${esc(task.status)}</td>
+          <td data-label="剩余天数">${badge(daysLeftText(task), daysLeftClass(task))}</td>
+          <td class="nowrap"><button class="btn ghost sm" type="button" data-edit-task="${Number(task.id)}">编辑</button><button class="btn ghost sm danger-text" type="button" data-delete-task="${Number(task.id)}">删除</button></td>
+        </tr>`;
       })
       .join("") || '<tr><td colspan="12" class="empty">没有符合条件的任务</td></tr>';
 }

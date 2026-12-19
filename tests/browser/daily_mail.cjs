@@ -133,7 +133,8 @@ async function imageUpload(page,id,stage){
     await returnPage.goto(base+`/daily-projects/${id}`);await returnPage.waitForURL(/\/login\?/);await returnPage.locator('[name=username]').fill('admin');await returnPage.locator('[name=password]').fill('daily-browser-password');await returnPage.locator('#login-form [type=submit]').click();await returnPage.waitForURL(base+`/tasks?type=daily&project=${id}`);await returnPage.context().close();checks.push('separate dashboard and login returns to linked goal');
     if(process.env.REVIEW_WEBKIT_PATH){
       phoneBrowser=await webkit.launch({headless:true,executablePath:process.env.REVIEW_WEBKIT_PATH});
-      const context=await phoneBrowser.newContext({...devices['iPhone 13']});await context.addCookies(await page.context().cookies());const phone=await context.newPage();phone.on('pageerror',e=>errors.push(e.message));
+      // The preflight conflict below is injected via page.route, before a worker can intercept it.
+      const context=await phoneBrowser.newContext({...devices['iPhone 13'],serviceWorkers:'block'});await context.addCookies(await page.context().cookies());const phone=await context.newPage();phone.on('pageerror',e=>errors.push(e.message));
       await phone.goto(base+`/daily-projects/${id}`);await groupForm(phone,mechanical).waitFor();assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
       await imageUpload(phone,id,mechanical);
       await groupForm(phone,mechanical).locator('[name=note]').fill('WebKit 手机更新');await groupForm(phone,mechanical).locator('button').click();await groupForm(phone,mechanical).locator('.form-message').filter({hasText:'进度已保存'}).waitFor();await phone.screenshot({path:path.join(output,'daily-webkit-iphone.png'),fullPage:true});checks.push('iPhone WebKit simulated group update');

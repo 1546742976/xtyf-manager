@@ -1,6 +1,18 @@
 {% extends "base.html" %}
 {% block title %}冒险家协会{% endblock %}
 {% block content %}
+{% if clarity %}
+<div class="ux-page-head">
+  <div>
+    <h1>冒险家协会</h1>
+  </div>
+  <div class="ux-page-actions guild-actions-head">
+    <button class="btn" id="guild-refresh" type="button"><svg class="ws-icon" aria-hidden="true"><use href="#ws-refresh"/></svg>刷新</button>
+    <a class="btn" href="{{ url_for('association.page') }}">打开酒馆视角 ↗</a>
+    <button class="btn primary" id="guild-open-publish" type="button"><svg class="ws-icon" aria-hidden="true"><use href="#ws-plus"/></svg>发布委托</button>
+  </div>
+</div>
+{% else %}
 <div class="ux-page-head">
   <div>
     <p class="ux-eyebrow">TEAM / GUILD</p>
@@ -13,6 +25,7 @@
     <button class="btn" id="guild-refresh" type="button">刷新</button>
   </div>
 </div>
+{% endif %}
 
 <p id="guild-feedback" class="form-message guild-feedback" role="status" aria-live="polite" hidden></p>
 
@@ -63,7 +76,7 @@
 
 <section class="panel guild-pane" data-pane="quests" role="tabpanel">
   <div class="guild-toolbar">
-    <input type="search" id="quest-filter-q" placeholder="搜索委托名称、详情或发布人">
+    <input type="search" id="quest-filter-q" aria-label="搜索委托名称、详情或发布人" placeholder="搜索委托名称、详情或发布人">
     <label class="toolbar-field"><span>状态</span>
       <select id="quest-filter-status">
         <option value="">全部状态</option>
@@ -88,7 +101,7 @@
 
 <section class="panel guild-pane" data-pane="deliveries" role="tabpanel" hidden>
   <div class="guild-toolbar">
-    <input type="search" id="delivery-filter-q" placeholder="搜索委托名、交付成员、学号或备注">
+    <input type="search" id="delivery-filter-q" aria-label="搜索委托名、交付成员、学号或备注" placeholder="搜索委托名、交付成员、学号或备注">
     <label class="toolbar-field"><span>审核状态</span>
       <select id="delivery-filter-status">
         <option value="">全部</option>
@@ -116,7 +129,7 @@
         <option value="mail">邮件配置</option>
       </select>
     </label>
-    <input type="search" id="log-filter-q" placeholder="搜索操作人、对象或摘要">
+    <input type="search" id="log-filter-q" aria-label="搜索操作人、对象或摘要" placeholder="搜索操作人、对象或摘要">
   </div>
   <div class="table-wrap">
     <table class="guild-table">
@@ -143,7 +156,7 @@
     <button class="btn primary" id="guild-open-create-user" type="button">+ 创建外部账号</button>
   </div>
   <div class="guild-toolbar">
-    <input type="search" id="user-filter-q" placeholder="搜索用户名、昵称、姓名、学号或邮箱">
+    <input type="search" id="user-filter-q" aria-label="搜索用户名、昵称、姓名、学号或邮箱" placeholder="搜索用户名、昵称、姓名、学号或邮箱">
     <label class="toolbar-field"><span>状态</span>
       <select id="user-filter-status">
         <option value="">全部</option>

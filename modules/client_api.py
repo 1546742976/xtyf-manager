@@ -15,7 +15,8 @@ from modules.workspace_settings import DARK_THEMES, LIGHT_THEMES, THEME_MODES, p
 PROTOCOL_VERSION = 1
 PUBLIC_USER_FIELDS = (
     "id", "name", "username", "role", "group_name", "must_change_password",
-    "ui_theme", "theme_mode", "light_theme", "dark_theme", "avatar_url",
+    "ui_theme", "theme_mode", "light_theme", "dark_theme", "avatar_url", "workspace_layout",
+    "light_custom", "dark_custom", "light_accent", "dark_accent",
 )
 
 
@@ -28,7 +29,8 @@ def create_client_blueprint(authenticate, statuses, priorities):
         user = current_user()
         public_user = {key: user[key] for key in PUBLIC_USER_FIELDS} if user else None
         if public_user:
-            public_user["must_change_password"] = bool(public_user["must_change_password"])
+            for flag in ("must_change_password", "light_custom", "dark_custom"):
+                public_user[flag] = bool(public_user[flag])
         ready = bool(user and not user["must_change_password"])
         manager = bool(ready and user["role"] in ("admin", "manager"))
         admin = bool(ready and user["role"] == "admin")

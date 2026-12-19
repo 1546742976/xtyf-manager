@@ -1,5 +1,6 @@
 <!-- 资金管理页（Bootstrap）：统计卡 + 记录/添加/图表 三页签；全部脚本在页面底部 -->
 <!DOCTYPE html>
+{% set clarity = me and me.workspace_layout == 'clarity' %}
 <html lang="zh-CN" {% include "_theme_attributes.html" %}>
 <head>
 <link rel="icon" href="{{ url_for('static', filename='pwa/icon-192.png') }}">
@@ -11,10 +12,12 @@
 <link rel="stylesheet" href="{{ url_for('web_vendor', rel='bootstrap-icons/bootstrap-icons.min.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='funds.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='ui.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='clarity/workspace.css' if clarity else 'workspace.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='apple.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='clarity/controls.css' if clarity else 'classic.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='themes.css') }}">
 <meta name="theme-color" content="{{ '#0b0b0c' if me.ui_theme == 'dark' else '#f5f5f7' }}">
+  {% if clarity %}<link rel="stylesheet" href="{{ url_for('static', filename='clarity/finance.css') }}">{% endif %}
 </head>
 <body class="ux-funds ws-app">
 
@@ -24,16 +27,37 @@
 <main id="main-content" class="workspace-content">
 {% set can_manage_records = me.role in ('admin', 'manager') %}
 
+{% if clarity %}
+<div class="page-head">
+  <div>
+    <h1>资金台账</h1>
+    {% if can_manage_records %}
+    <p id="funds-ledger-state" role="status" aria-live="polite">正在核对 TXT 台账同步状态…</p>
+    {% endif %}
+  </div>
+  {% if can_manage_records %}
+  <div class="actions">
+    {% if can_review %}
+    <button type="button" id="funds-ledger-repair" onclick="repairFundsLedger(this)"><svg class="ws-icon" aria-hidden="true"><use href="#ws-refresh"/></svg>重新同步台账</button>
+    {% endif %}
+    <button type="button" onclick="doExport()"><svg class="ws-icon" aria-hidden="true"><use href="#ws-export"/></svg>导出资金 CSV</button>
+  </div>
+  {% endif %}
+</div>
+{% else %}
 <div class="page-head"><div><p class="ux-eyebrow">FINANCE / LEDGER</p><h1>资金台账</h1><p class="ux-head-sub">统一管理经费收支、审批状态与资金流向。</p></div>{% if can_manage_records %}<div class="actions"><button type="button" onclick="doExport()">导出资金 CSV</button></div>{% endif %}</div>
+{% endif %}
 
 <div class="container-fluid px-3 py-3">
+  {% if not clarity %}
   {% if can_manage_records %}<div class="actions"><p id="funds-ledger-state" role="status" aria-live="polite">正在核对 TXT 台账同步状态…</p>{% if can_review %}<button type="button" id="funds-ledger-repair" onclick="repairFundsLedger(this)">重新同步台账</button>{% endif %}</div>{% endif %}
-  <div class="row row-cols-2 row-cols-lg-5 mb-3">
-    <div class="col mb-2"><div class="card stat-card income"><div class="value" id="sIn">--</div><div class="label">总进账</div></div></div>
-    <div class="col mb-2"><div class="card stat-card expense"><div class="value" id="sOut">--</div><div class="label">已审核通过总支出</div></div></div>
-    <div class="col mb-2"><div class="card stat-card expense"><div class="value" id="sPendingOut">--</div><div class="label">未审核通过总支出</div></div></div>
-    <div class="col mb-2"><div class="card stat-card balance"><div class="value" id="sBal">--</div><div class="label">结余</div></div></div>
-    <div class="col mb-2"><div class="card stat-card count"><div class="value" id="sCnt">--</div><div class="label">总记录</div></div></div>
+  {% endif %}
+  <div class="{{ 'ledger-summary' if clarity else 'row row-cols-2 row-cols-lg-5 mb-3' }}">
+    <div class="{{ 'ledger-metric' if clarity else 'col mb-2' }}"><div class="card stat-card income"><div class="value" id="sIn">--</div><div class="label">总进账</div></div></div>
+    <div class="{{ 'ledger-metric' if clarity else 'col mb-2' }}"><div class="card stat-card expense"><div class="value" id="sOut">--</div><div class="label">已审核通过总支出</div></div></div>
+    <div class="{{ 'ledger-metric' if clarity else 'col mb-2' }}"><div class="card stat-card expense"><div class="value" id="sPendingOut">--</div><div class="label">未审核通过总支出</div></div></div>
+    <div class="{{ 'ledger-metric' if clarity else 'col mb-2' }}"><div class="card stat-card balance"><div class="value" id="sBal">--</div><div class="label">结余</div></div></div>
+    <div class="{{ 'ledger-metric' if clarity else 'col mb-2' }}"><div class="card stat-card count"><div class="value" id="sCnt">--</div><div class="label">总记录</div></div></div>
   </div>
 
   <!-- 三个页签：记录管理 / 添加记录 / 统计图表 -->

@@ -48,8 +48,13 @@ class FrontendTests(unittest.TestCase):
                     context={'packaged_client':True,'me':user,'role_names':{'admin':'超级管理员','manager':'项管','member':'成员'},'statuses':['未开始','进行中','已完成'],'priorities':['高','中','低'],'can_review_funds':role=='admin' and not forced,'can_review':role=='admin' and not forced,'is_finance':role=='admin' and not forced,'can_manage_invoices':role=='admin' and not forced,'page':'tasks','task_type':'daily' if dark else 'vehicle','project_id':'12' if dark else ''}
                     if role == 'admin':
                         context['can_correct_invoices'] = dark and not forced
-                    for name in self.templates:
-                        fixtures.append({'name':name,'context':context,'expected':env.get_template(name).render(**context)})
+                    # Missing layout simulates a server predating the layout preference.
+                    for layout in (None, 'classic', 'clarity'):
+                        fields = dict(user, workspace_layout=layout) if layout else user
+                        view = dict(context, me=fields)
+                        for name in self.templates:
+                            expected = env.get_template(name).render(**view)
+                            fixtures.append({'name':name, 'context':view, 'expected':expected})
         context={'packaged_client':True,'me':None,'page':'login','role_names':{}}
         fixtures.append({'name':'login.html','context':context,'expected':env.get_template('login.html').render(**context)})
         script=(self.dist/'templates.js').read_text(encoding='utf-8')+'\nconst fs=require("node:fs");const tests=JSON.parse(fs.readFileSync(0,"utf8"));process.stdout.write(JSON.stringify(tests.map(t=>XTYFTemplates.render(t.name,t.context))));'

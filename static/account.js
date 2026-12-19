@@ -42,11 +42,20 @@ document.addEventListener("DOMContentLoaded", () => {
   let profile = null;
   if (profileForm) profileForm.querySelector('[type="submit"]').disabled = true;
 
-  function showProfile() {
+  function showProfile(submitted) {
     if (!profile) return;
-    profileForm.elements.username.value = profile.username;
-    accountChoices(document.getElementById("account-group-choices"), "group_ids", groups, profile.group_ids);
-    accountChoices(document.getElementById("account-project-choices"), "project_ids", projects, profile.project_ids);
+    const sortedIds = ids => [...new Set(ids)].sort((a, b) => a - b).join(",");
+    const unchanged = name => !submitted || sortedIds(accountSelected(profileForm, name)) === sortedIds(submitted[name]);
+    const username = profileForm.elements.username;
+    // A late load may update the reset value, but must leave typed text alone.
+    username.defaultValue = profile.username;
+    if (username.value === submitted?.username) username.value = profile.username;
+    if (unchanged("group_ids")) {
+      accountChoices(document.getElementById("account-group-choices"), "group_ids", groups, profile.group_ids);
+    }
+    if (unchanged("project_ids")) {
+      accountChoices(document.getElementById("account-project-choices"), "project_ids", projects, profile.project_ids);
+    }
     document.getElementById("account-id").textContent = profile.id;
     document.getElementById("account-name").textContent = profile.name;
     document.getElementById("account-login-name").textContent = profile.username;
@@ -89,14 +98,15 @@ document.addEventListener("DOMContentLoaded", () => {
     profileResult.textContent = "正在保存…";
     profileResult.classList.remove("error");
     try {
-      const result = await accountApi("/api/account/profile", {
+      const submitted = {
         username: profileForm.elements.username.value,
         group_ids: accountSelected(profileForm, "group_ids"),
         project_ids: accountSelected(profileForm, "project_ids"),
-      });
+      };
+      const result = await accountApi("/api/account/profile", submitted);
       if (!result) return;
       profile = result.profile;
-      showProfile();
+      showProfile(submitted);
       profileResult.textContent = "个人资料已更新，现有任务和成员 ID 不变";
     } catch (error) {
       profileResult.classList.add("error");

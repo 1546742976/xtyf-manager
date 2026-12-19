@@ -1,7 +1,7 @@
 /* Shared task entry: ordinary navigation links retain browser history/deep links. */
-.task-type-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 24px; padding-bottom:16px; border-bottom:1px solid var(--border); }
-.task-type-tabs .btn { min-height:44px; padding-inline:24px; }
-.task-type-tabs .active { color:var(--on-primary); background:var(--primary); border-color:var(--primary); }
+:where([data-workspace-layout="classic"]) .task-type-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 24px; padding-bottom:16px; border-bottom:1px solid var(--border); }
+:where([data-workspace-layout="classic"]) .task-type-tabs .btn { min-height:44px; padding-inline:24px; }
+:where([data-workspace-layout="classic"]) .task-type-tabs .active { color:var(--on-primary); background:var(--primary); border-color:var(--primary); }
 #task-create-panel.task-create-dialog { width:min(880px,calc(100vw - 48px)); max-width:none; max-height:calc(100vh - 48px); max-height:calc(100dvh - 48px); margin:auto; padding:0; border:1px solid var(--border); border-radius:20px; background:var(--card); color:var(--text); box-shadow:0 24px 90px #0005; overflow:hidden; }
 #task-create-panel.task-create-dialog[open] { display:flex; flex-direction:column; }
 .task-create-dialog::backdrop { background:rgba(10,14,24,.6); backdrop-filter:blur(5px); }

@@ -57,7 +57,14 @@ function invoiceSnapshotStatus(response) {
   const state=response.headers?.get('X-Invoice-Snapshot-State');
   const time=response.headers?.get('X-Invoice-Snapshot-Updated-At');
   box.hidden=!state;
-  box.textContent=(state==='updating'?'发票正在处理，显示上次完成的数据。':state==='failed'?'发票数据更新失败，当前显示上次完成的数据，请稍后刷新。':'发票数据已更新。')+(time?' 更新时间：'+time:'');
+  if (document.documentElement?.dataset?.workspaceLayout === 'clarity') {
+    const stamp = time?.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?\+08:00$/, '$1 $2');
+    const note = state==='updating' ? '正在处理，显示上次完成的数据' :
+      state==='failed' ? '更新失败，显示上次完成的数据，请稍后刷新' : '发票数据已更新';
+    box.textContent = stamp ? note + ' · ' + stamp : note;
+  } else {
+    box.textContent=(state==='updating'?'发票正在处理，显示上次完成的数据。':state==='failed'?'发票数据更新失败，当前显示上次完成的数据，请稍后刷新。':'发票数据已更新。')+(time?' 更新时间：'+time:'');
+  }
 }
 function validateInvoiceAmounts(focus=false) {
   let first=null;

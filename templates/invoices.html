@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+{% set clarity = me and me.workspace_layout == 'clarity' %}
 <html lang="zh-CN" {% include "_theme_attributes.html" %}>
 <head>
 <link rel="icon" href="{{ url_for('static', filename='pwa/icon-192.png') }}">
@@ -8,10 +9,12 @@
 <title>巡天御风管理系统 · 发票管理</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='invoices.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='ui.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='clarity/workspace.css' if clarity else 'workspace.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='apple.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='clarity/controls.css' if clarity else 'classic.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='themes.css') }}">
 <meta name="theme-color" content="{{ '#0b0b0c' if me.ui_theme == 'dark' else '#f5f5f7' }}">
+  {% if clarity %}<link rel="stylesheet" href="{{ url_for('static', filename='clarity/finance.css') }}">{% endif %}
 </head>
 <body class="ux-invoices ws-app{% if not is_finance %} member{% endif %}">
 <script>window.IS_FINANCE={{ is_finance|tojson }};window.ME_NAME={{ me.name|tojson }};window.ME_ID={{ me.id|tojson }};</script>
@@ -22,6 +25,13 @@
 <main id="main-content" class="workspace-content">
 
 <div class="page-head">
+{% if clarity %}
+<div><h1>{{ '发票中心' if is_finance else '我的发票' }}</h1></div>
+<div class="actions" role="group" aria-label="统计与导出">
+  <button type="button" onclick="StatsModal.show()"><svg class="ws-icon" aria-hidden="true"><use href="#ws-planning"/></svg>统计</button>
+  <button type="button" class="finance-only" onclick="exportCSV()"><svg class="ws-icon" aria-hidden="true"><use href="#ws-export"/></svg>导出发票 CSV</button>
+  <button type="button" class="finance-only" onclick="exportZip()"><svg class="ws-icon" aria-hidden="true"><use href="#ws-export"/></svg>导出压缩包</button>
+{% else %}
 <div><p class="ux-eyebrow">FINANCE / INVOICES</p><h1>{{ '发票中心' if is_finance else '我的发票' }}</h1><p class="ux-head-sub">上传、查重、整理与追踪每张发票的报销进度。</p></div>
 <div class="actions">
 {% if is_finance %}
@@ -37,14 +47,30 @@
 {% endif %}
 <button class="finance-only btn-warn" onclick="organizeFiles()" id="organizeBtn">整理文件</button>
 <button class="finance-only btn-accent" onclick="refreshPDF()" id="refreshBtn">刷新PDF金额</button>
+{% endif %}
 </div>
 </div>
 
 <div class="container">
 
+{% if clarity %}
+<div class="invoice-scope">
+  {% if is_finance %}
+  <div class="invoice-views" role="group" aria-label="发票范围">
+    <button type="button" id="showMyInvoices" onclick="changeInvoiceView(true)">我的发票</button>
+    <button type="button" id="showAllInvoices" onclick="changeInvoiceView(false)">全部发票</button>
+  </div>
+  {% endif %}
+  <p id="invoice-snapshot-status" role="status" aria-live="polite" hidden></p>
+</div>
+{% else %}
 <p id="invoice-snapshot-status" role="status" aria-live="polite" hidden></p>
+{% endif %}
 <div class="stats-grid" id="statsGrid"></div>
 
+{% if clarity %}
+<div class="invoice-intake">
+{% endif %}
 <section class="invoice-jobs invoice-billing">
   <details>
     <summary>
@@ -79,11 +105,24 @@
 <span class="dz-help">支持批量上传，提取金额、日期及发票号 · 入库前可检查重复文件</span></div>
 </div>
 <input type="file" id="fileInput" accept=".pdf" multiple style="display:none" onchange="handleFiles(this.files)">
+{% if clarity %}
+</div>
+{% endif %}
 
 {% if is_finance %}
 <section class="invoice-jobs invoice-history finance-only" aria-labelledby="invoiceJobsTitle">
 <div class="invoice-jobs-head">
   <h2 id="invoiceJobsTitle">后台任务</h2>
+{% if clarity %}
+<div class="invoice-maintenance" role="group" aria-label="发票维护">
+  <button type="button" class="finance-only" onclick="scanDuplicates()">查重</button>
+  {% if can_correct_invoices %}
+  <button type="button" class="finance-only" id="invoiceTrashOpen" aria-haspopup="dialog">回收站</button>
+  {% endif %}
+  <button type="button" class="finance-only" onclick="organizeFiles()" id="organizeBtn">整理文件</button>
+  <button type="button" class="finance-only" onclick="refreshPDF()" id="refreshBtn">刷新PDF金额</button>
+</div>
+{% endif %}
   <button type="button" id="invoiceJobsToggle" aria-expanded="false" aria-controls="invoiceJobsList" hidden>展开更多</button>
   <button type="button" onclick="InvoiceJobs.load()">刷新任务</button>
 </div>
@@ -126,8 +165,10 @@
 </div>
 <div class="sep"></div>
 <input type="search" class="search" aria-label="搜索发票" id="searchInput" placeholder="搜索 供应商/金额/备注/提交人/发票号..." oninput="debounceSearch()">
+{% if not clarity %}
 <button class="text-btn finance-only" onclick="scanDuplicates()">查重</button>
 <button class="text-btn finance-only" onclick="organizeFiles()">整理文件</button>
+{% endif %}
 </div>
 
 <div class="table-wrap">

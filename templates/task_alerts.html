@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% block title %}团队异常{% endblock %}
 {% block content %}
+{% if clarity %}
+<div class="ux-page-head"><div><h1>团队异常</h1><p>阻塞、逾期、未分配或超过 48 小时未更新的任务，时间为北京时间</p></div><a class="btn" href="/">返回工作台</a></div>
+{% else %}
 <div class="ux-page-head"><div><p class="ux-eyebrow">WORKSPACE / ATTENTION</p><h1>团队异常</h1><p>集中处理阻塞、逾期、负责人缺失和超过 48 小时未更新的事项。时间按北京时间计算。</p></div><a class="btn" href="/">返回工作台</a></div>
+{% endif %}
 <form id="alert-filters" class="panel alert-filters">
   <label>事项类型<select name="type"><option value="">全部事项</option><option value="task">造车任务</option><option value="daily">日常项目</option></select></label>
   <label>异常类型<select name="category"><option value="">全部异常</option><option value="blocked">阻塞</option><option value="overdue">已逾期</option><option value="unassigned">缺少负责人</option><option value="stale">超过48小时未更新</option></select></label>

@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% block title %}工作台{% endblock %}
 {% block content %}
+{% if clarity %}
+{% include "_clarity_overview.html" %}
+{% else %}
 <div class="ux-page-head">
   <div><p class="ux-eyebrow">WORKSPACE / OVERVIEW</p><h1>工作台</h1><p>查看团队任务进展、待办和常用操作。</p></div>
   <div class="ux-page-actions"><span id="sync-status" class="sync-status" role="status" aria-live="polite">正在同步…</span><button type="button" class="btn" id="refresh-now">刷新数据</button>{% if me.role == 'admin' %}<button type="button" class="btn countdown-config" id="countdown-config" aria-haspopup="dialog">设置目标日期</button>{% endif %}</div>
 </div>
+{% endif %}
 <section id="workspace-countdown" class="countdown-banner" aria-labelledby="countdown-title" hidden>
   <div class="countdown-copy"><p class="countdown-eyebrow" id="countdown-eyebrow">目标倒计时</p><h2 id="countdown-title"></h2><p class="countdown-date" id="countdown-date"></p></div>
   <div class="countdown-number" id="countdown-number"><strong id="countdown-value"></strong><span id="countdown-unit">天</span></div>
@@ -24,32 +28,62 @@
   </form>
 </dialog>
 {% endif %}
+{% if not clarity %}
 <div class="ws-dashboard-stats" id="dashboard-stats" aria-label="实时任务概览">
   <a class="ws-dashboard-stat" href="{{ url_for('tasks', type='vehicle', focus='mine') }}"><span class="ws-label">我的待办</span><strong class="ws-value">—</strong></a>
   <a class="ws-dashboard-stat" href="{{ url_for('tasks', type='vehicle', focus='ongoing') }}"><span class="ws-label">进行中任务</span><strong class="ws-value">—</strong></a>
   <a class="ws-dashboard-stat" href="{{ url_for('tasks', type='vehicle', focus='due7') }}"><span class="ws-label">7 天内到期</span><strong class="ws-value">—</strong></a>
   <a class="ws-dashboard-stat" href="{{ url_for('tasks', type='vehicle', focus='overdue') }}"><span class="ws-label">逾期任务</span><strong class="ws-value">—</strong></a>
 </div>
+{% endif %}
 <div class="ws-dashboard-grid">
+  {% if clarity %}
+  <section class="ws-dashboard-card ws-recent" aria-label="近期任务">
+    <div class="ws-section-lead">
+      <h2>近期任务</h2>
+      <span class="theme-decor theme-decor-curious" aria-hidden="true"></span>
+      <details class="ws-explanation">
+        <summary>排序与标记</summary>
+        <p>先列出我负责或参与的任务，再按紧急程度排序。</p>
+        {% include "_task_state_legend.html" %}
+      </details>
+    </div>
+  {% else %}
   <section class="ws-dashboard-card" aria-label="近期任务">
     <div class="ws-section-lead"><div><h2>近期任务</h2><p class="ws-subtitle">优先显示我负责或参与的任务，再按综合紧急度排序</p></div><span class="theme-decor theme-decor-curious" aria-hidden="true"></span><a href="{{ url_for('tasks') }}">查看全部任务 →</a></div>
     {% include "_task_state_legend.html" %}
+  {% endif %}
     <div class="ws-task-list" id="dashboard-task-list"><p class="empty">加载中…</p></div>
   </section>
   <div class="ws-dashboard-aside">
+    {% if clarity %}
+    <section class="ws-dashboard-card ws-shortcuts">
+      <h2>快捷操作</h2>
+    {% else %}
     <section class="ws-dashboard-card">
       <h2>快捷操作</h2><p class="ws-subtitle">常用功能集中在这里</p>
+    {% endif %}
       <div class="ws-quick-grid">
+        {% if not clarity %}
         <a href="{{ url_for('tasks') }}" class="ws-quick-link"><svg aria-hidden="true"><use href="#ws-tasks"/></svg>任务中心</a>
+        {% endif %}
         {% if me.role in ('admin', 'manager') %}
+        {% if not clarity %}
         <a href="{{ url_for('tasks') }}#create" class="ws-quick-link"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>创建任务</a>
+        {% endif %}
         <a href="{{ url_for('members') }}" class="ws-quick-link"><svg aria-hidden="true"><use href="#ws-users"/></svg>成员管理</a>
-        <a href="/task-alerts" class="ws-quick-link"><svg aria-hidden="true"><use href="#ws-tasks"/></svg>团队异常</a>
+        <a href="/task-alerts" class="ws-quick-link"><svg aria-hidden="true"><use href="{{ '#ws-alert' if clarity else '#ws-tasks' }}"/></svg>团队异常</a>
         {% endif %}
         <a href="/funds/" class="ws-quick-link"><svg aria-hidden="true"><use href="#ws-money"/></svg>资金台账</a>
         <a href="/invoices/" class="ws-quick-link"><svg aria-hidden="true"><use href="#ws-invoice"/></svg>提交发票</a>
         <a href="{{ url_for('account') }}" class="ws-quick-link"><svg aria-hidden="true"><use href="#ws-settings"/></svg>账户设置</a>
       </div>
+      {% if clarity %}
+      <details class="ws-page-help">
+        <summary>工作提示</summary>
+        <p>可按负责人或状态浏览任务。负责人和管理人员可以编辑任务。发票和资金操作按各自权限开放。</p>
+      </details>
+      {% endif %}
     </section>
     <section class="ws-dashboard-card" id="quick-links" aria-labelledby="quick-links-title" hidden>
       <div class="ws-section-lead">
@@ -60,12 +94,18 @@
       <p class="ws-page-help" id="quick-links-message" role="status" hidden></p>
       <button type="button" class="btn sm" id="quick-links-retry" hidden>重新加载</button>
     </section>
+    {% if not clarity %}
     <section class="ws-dashboard-card">
       <h2>工作提示</h2>
       <p class="ws-page-help">任务中心可以按负责人或状态浏览；任务编辑仅对负责人及管理角色开放。发票及资金操作仍按现有权限限制显示。</p>
     </section>
+    {% endif %}
     <section class="ws-dashboard-card ws-dashboard-daily" aria-labelledby="daily-dashboard-title">
+      {% if clarity %}
+      <div class="ws-section-lead"><h2 id="daily-dashboard-title">日常项目</h2><a href="/tasks?type=daily" aria-label="查看全部日常项目">查看全部</a><button class="btn" type="button" id="daily-dashboard-refresh" title="刷新日常项目" aria-label="刷新日常项目"><svg class="ws-icon" aria-hidden="true"><use href="#ws-refresh"/></svg></button></div>
+      {% else %}
       <div class="ws-section-lead"><h2 id="daily-dashboard-title">日常项目</h2><a href="/tasks?type=daily">查看全部日常项目</a><button class="btn" type="button" id="daily-dashboard-refresh">刷新</button></div>
+      {% endif %}
       <div id="daily-dashboard">加载中…</div>
     </section>
   </div>

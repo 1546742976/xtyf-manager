@@ -798,11 +798,16 @@
     if(selection.size>=100)throw Error('每批最多选择 100 种'+selectionNoun()+'，请先取消已有选择');
     selection.set(item.id,{...item});
   }
-  async function setOrganizing(active){
+  async function setOrganizing(active,{revealToggle=false}={}){
     organizing=active;
     if(!await load())return;
     const toggle=$('asset-bulk-toggle');
-    if(active)$('asset-category-organizer').scrollIntoView({block:'nearest',behavior:'smooth'});
+    if(active){
+      $('asset-category-organizer').scrollIntoView({block:'nearest',behavior:'smooth'});
+    }else if(revealToggle){
+      // Escape can interrupt smooth scrolling while the button is behind the sticky header.
+      toggle.scrollIntoView({block:'center',behavior:'instant'});
+    }
     (active?document.querySelector('[data-category-item]')||toggle:toggle).focus({preventScroll:true});
   }
   async function categoryAction(action,id){
@@ -1055,6 +1060,7 @@
   });
   document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing||pending||!(e.target instanceof Element)||document.querySelector('dialog[open]'))return;
+    if(e.target.closest('#workspace-sidebar'))return;
     if(e.key==='Escape'){
       const menu=document.activeElement?.closest('.asset-row-more[open]');
       if(menu){menu.open=false;menu.querySelector('summary').focus();e.preventDefault();return;}
@@ -1062,7 +1068,7 @@
     if(!organizing||$('asset-category-organizer').hidden||
         e.target.closest('input:not([type="checkbox"]),textarea,select,[contenteditable]'))return;
     if(e.key==='Escape'){
-      e.preventDefault();void setOrganizing(false);return;
+      e.preventDefault();void setOrganizing(false,{revealToggle:true});return;
     }
     if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='a'){
       e.preventDefault();

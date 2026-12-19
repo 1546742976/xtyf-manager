@@ -10,6 +10,7 @@ function rankDashboardTasks(tasks, memberId, maxCount = 8) {
     .slice(0, maxCount);
 }
 function dashboardTaskRow(task) {
+  const clarity = document.documentElement?.dataset?.workspaceLayout === "clarity";
   const responsibility = Number(task.owner_id) === Number(state.me.id) ? "我总负责"
     : taskParticipants(task).includes(Number(state.me.id)) ? "我参与" : "团队任务";
   const percent = Math.max(0, Math.min(100, Number(task.progress) || 0));
@@ -24,20 +25,25 @@ function dashboardTaskRow(task) {
           `<span class="ws-task-activity-image"><img src="/api/task/${Number(task.id)}/attachments/${Number(id)}" alt="进度截图" loading="lazy"></span>`,
         ).join("")}
       </span>`
-    : '<span class="ws-task-activity-empty">暂无进度动态</span>';
+    : clarity ? "" : '<span class="ws-task-activity-empty">暂无进度动态</span>';
   return `<button type="button" class="ws-task-row ${taskHighlightClasses(task)}"
       data-dashboard-task="${Number(task.id)}" aria-label="查看任务 ${esc(task.title)} 的详情">
     <span class="ws-task-row-main">
       <span class="ws-task-row-top">
-        <span class="prio prio-${task.priority === "高" ? "high" : task.priority === "低" ? "low" : "mid"}"><i class="dot"></i></span>
+        ${clarity
+          ? `<span class="ws-priority" title="${esc(task.priority || "中")}优先级" data-priority="${esc(task.priority || "中")}"></span>`
+          : `<span class="prio prio-${task.priority === "高" ? "high" : task.priority === "低" ? "low" : "mid"}"><i class="dot"></i></span>`}
         <span class="ws-task-row-title"><strong>${esc(task.title)}</strong></span>
-        ${badge(task.status, STATUS_CLASS[task.status] || "gray")}
-        ${badge(daysLeftText(task), daysLeftClass(task))}
+        ${clarity
+          ? `<span class="ws-task-state">${esc(task.status)}</span><span class="ws-due">${esc(daysLeftText(task))}</span>`
+          : badge(task.status, STATUS_CLASS[task.status] || "gray") + badge(daysLeftText(task), daysLeftClass(task))}
         ${!isFinishedTask(task) && task.dependency_warnings?.length ? badge("依赖提醒", "task-dependency") : ""}
       </span>
       <span class="ws-task-row-sub">${esc(responsibility)} · ${esc(taskProjectName(task) || "未归属造车组别")} · ${esc(people)}</span>
-      <span class="ws-task-progress-head"><span>任务进度</span><strong>${percent}%</strong></span>
+      ${clarity ? '<span class="ws-task-progress">' : ""}
+      <span class="ws-task-progress-head">${clarity ? "" : "<span>任务进度</span>"}<strong>${percent}%</strong></span>
       <span class="progress" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="progress-inner blue" style="display:block;width:${percent}%"></span></span>
+      ${clarity ? "</span>" : ""}
       ${activity}
     </span>
   </button>`;
@@ -56,10 +62,20 @@ function renderWorkspaceDashboard() {
     ["逾期任务", overdue.length, overdue.length ? "需要优先处理" : "当前无逾期", "overdue"],
   ];
   const stats = document.getElementById("dashboard-stats");
-  if (stats)
+  if (stats && document.documentElement?.dataset?.workspaceLayout === "clarity") {
+    // Polling keeps the selected overview link in the tab order.
+    for (const [, value, , focus] of metrics) {
+      const link = document.getElementById(`dashboard-${focus}`);
+      const label = link.querySelector(".ws-label").textContent;
+      link.querySelector(".ws-value").textContent = value;
+      link.setAttribute("aria-label", `查看${label}，${value} 项`);
+      if (focus === "overdue") link.classList.toggle("has-overdue", value > 0);
+    }
+  } else if (stats) {
     stats.innerHTML = metrics.map(([label, value, note, focus]) =>
       `<a class="ws-dashboard-stat" href="/tasks?type=vehicle&focus=${focus}" aria-label="查看${esc(label)}任务">
         <span class="ws-label">${esc(label)}</span><strong class="ws-value">${value}</strong><span class="ws-footnote">${esc(note)}</span></a>`).join("");
+  }
   const ranked = rankDashboardTasks(active, state.me.id);
   const target = document.getElementById("dashboard-task-list");
   if (target) target.innerHTML = ranked.map(dashboardTaskRow).join("") || '<p class="empty">当前没有待处理任务</p>';

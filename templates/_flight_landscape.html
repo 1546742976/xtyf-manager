@@ -1,0 +1,72 @@
+{# Decorative only. The breeze spans the surface while the plane keeps its aspect ratio. #}
+<div class="flight-scene" aria-hidden="true">
+  <svg class="flight-current" viewBox="0 0 1160 220" preserveAspectRatio="none" focusable="false">
+    <defs>
+      <linearGradient id="air-band" x2="1" y1="1" y2=".22">
+        <stop stop-color="var(--sky)" stop-opacity="0"/>
+        <stop offset=".41" stop-color="var(--sky)" stop-opacity=".32"/>
+        <stop offset=".75" stop-color="var(--mist)" stop-opacity=".85"/>
+        <stop offset="1" stop-color="var(--indigo)" stop-opacity=".66"/>
+      </linearGradient>
+      <linearGradient id="air-lip" x2=".82" y2=".53">
+        <stop stop-color="var(--mist)" stop-opacity="0"/>
+        <stop offset=".65" stop-color="var(--mist)" stop-opacity=".5"/>
+        <stop offset="1" stop-color="var(--sky)" stop-opacity=".04"/>
+      </linearGradient>
+      <linearGradient id="air-glint" x2="1" y2="0">
+        <stop stop-color="white" stop-opacity="0"/>
+        <stop offset=".47" stop-color="white" stop-opacity=".67"/>
+        <stop offset=".8" stop-color="white" stop-opacity=".96"/>
+        <stop offset="1" stop-color="white" stop-opacity=".1"/>
+      </linearGradient>
+    </defs>
+    <path d="M-20 24C282 -50 475 327 791 139S1105 6 1200 -66V171C1000 25 960 225 726 233S350 48 -20 128Z" fill="url(#air-lip)"/>
+    <path d="M-10 102C309 51 477 344 840 114C965 35 1099 -67 1185 -42V32C983 47 928 196 702 205S272 67 -10 146Z" fill="url(#air-band)"/>
+    <path d="M369 211C724 337 929 -2 1185 8V31C969 46 782 319 369 211Z" fill="url(#air-glint)"/>
+    <path d="M0 147C236 73 421 317 796 159C985 79 1060 36 1190 30V245H0Z" fill="url(#air-band)" opacity=".64"/>
+    <path d="M-5 153C262 61 509 338 870 140C990 74 1094 36 1183 32" fill="none" stroke="url(#air-glint)" stroke-width="2"/>
+    <path d="M314 217C685 282 907 206 1178 86V256H314Z" fill="url(#air-glint)" opacity=".8"/>
+  </svg>
+  <svg class="flight-plane" viewBox="0 0 320 184" focusable="false">
+    <defs>
+      <linearGradient id="plane-back" x1=".16" x2=".81" y1=".23" y2=".76">
+        <stop stop-color="#d4f6ff"/>
+        <stop offset=".26" stop-color="#7aceff"/>
+        <stop offset=".65" stop-color="#2982ff"/>
+        <stop offset="1" stop-color="#114bcb"/>
+      </linearGradient>
+      <linearGradient id="plane-crease" x1="0" x2=".87" y1="0" y2=".36">
+        <stop stop-color="#082b89"/>
+        <stop offset=".4" stop-color="#0c4ad5"/>
+        <stop offset="1" stop-color="#65a2ff"/>
+      </linearGradient>
+      <linearGradient id="plane-front" x1=".03" y1=".29" x2=".64" y2="1">
+        <stop stop-color="#c1f7ff"/>
+        <stop offset=".18" stop-color="#7cceff"/>
+        <stop offset=".48" stop-color="#268cff"/>
+        <stop offset=".86" stop-color="#095bea"/>
+        <stop offset="1" stop-color="#0644ce"/>
+      </linearGradient>
+      <linearGradient id="plane-edge" x2=".93" y1=".6" y2=".37">
+        <stop stop-color="#a7e5ff"/>
+        <stop offset=".35" stop-color="white"/>
+        <stop offset=".9" stop-color="#e8fcff"/>
+        <stop offset="1" stop-color="white" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="plane-flare" x1=".66" x2=".85" y2=".86">
+        <stop stop-color="white" stop-opacity=".68"/>
+        <stop offset=".6" stop-color="white" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    <g stroke-linejoin="round">
+      <path fill="#113caa" d="M105 96L120 166Q121 170 126 166L195 119L296 18Z"/>
+      <path fill="url(#plane-crease)" d="M98 98L121 166L128 106L298 18Z"/>
+      <path fill="url(#plane-back)" stroke="url(#plane-edge)" stroke-width="2" d="M24 62L296 14Q302 13 298 17L101 102L24 70Q15 65 24 62Z"/>
+      <path fill="#0952c7" d="M128 108L216 158Q224 163 229 154L299 18L299 16L222 151Z"/>
+      <path fill="url(#plane-front)" stroke="url(#plane-edge)" stroke-width="1.7" d="M127 107L296 15Q302 12 298 19L227 152Q224 158 217 154Z"/>
+      <path fill="url(#plane-flare)" d="M135 106L296 16L260 79Q213 87 135 106Z"/>
+      <path fill="url(#plane-edge)" d="M100 101L295 16L129 107L121 163L116 105Z"/>
+      <path d="M26 65L266 22M134 107L283 25" stroke="white" stroke-linecap="round" stroke-opacity=".69" stroke-width="1.5"/>
+    </g>
+  </svg>
+</div>

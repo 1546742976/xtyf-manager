@@ -32,6 +32,7 @@ def migrate(db):
             db.execute("ALTER TABLE members ADD COLUMN dark_theme TEXT NOT NULL DEFAULT 'space' "
                        "CHECK(dark_theme IN ('space','rm-dark','graphite','xueli'))")
         for name, definition in (
+            ("workspace_layout", "TEXT NOT NULL DEFAULT 'classic' CHECK(workspace_layout IN ('classic','clarity'))"),
             ("light_custom", "INTEGER NOT NULL DEFAULT 0 CHECK(light_custom IN (0,1))"),
             ("dark_custom", "INTEGER NOT NULL DEFAULT 0 CHECK(dark_custom IN (0,1))"),
             ("light_accent", "TEXT NOT NULL DEFAULT '#3266c7'"),
@@ -39,6 +40,8 @@ def migrate(db):
         ):
             if name not in columns:
                 db.execute(f"ALTER TABLE members ADD COLUMN {name} {definition}")
+        db.execute("UPDATE members SET workspace_layout='classic' "
+                   "WHERE workspace_layout IS NULL OR workspace_layout NOT IN ('classic','clarity')")
         db.execute("""CREATE TABLE IF NOT EXISTS workspace_countdown (
             id INTEGER PRIMARY KEY CHECK(id=1),
             title TEXT NOT NULL DEFAULT '', target_date TEXT NOT NULL DEFAULT '',

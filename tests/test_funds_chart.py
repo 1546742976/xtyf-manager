@@ -64,6 +64,14 @@ class TestFundsChartTheme(unittest.TestCase):
         self.assertEqual(chart_palette(None, {'ui_theme': 'dark'})[0], 'space')
         self.assertEqual(chart_palette(None, {'ui_theme': 'dark', 'theme_mode': 'light', 'light_theme': 'mist'})[0], 'mist')
 
+    def test_silver_chart_uses_the_accounts_layout_and_preserves_named_palettes(self):
+        clarity = {'workspace_layout': 'clarity'}
+        self.assertEqual(chart_palette('silver', {})[1]['primary'], '#9b5733')
+        self.assertEqual(chart_palette(None, clarity)[1]['primary'], '#0066cf')
+        self.assertEqual(chart_palette('silver', clarity)[0], 'silver')
+        for name in set(CHART_PALETTES) - {'silver'}:
+            self.assertEqual(chart_palette(name, clarity), chart_palette(name, {}))
+
     def test_plot_labels_and_pie_percentages_meet_text_contrast(self):
         def luminance(hex_color):
             rgb = [x / 255 for x in ImageColor.getrgb(hex_color)]

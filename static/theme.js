@@ -1,6 +1,9 @@
 "use strict";
 const WORKSPACE_PALETTES = {
-  silver:{mode:'light',name:'Mistral 暖橙',bg:'#f6f4f1'}, 'rm-light':{mode:'light',name:'RM 机甲红蓝',bg:'#f6f7fb'},
+  silver:document.documentElement.dataset.workspaceLayout === 'clarity'
+    ? {mode:'light',name:'晴空蓝',bg:'#f6f8fc'}
+    : {mode:'light',name:'Mistral 暖橙',bg:'#f6f4f1'},
+  'rm-light':{mode:'light',name:'RM 机甲红蓝',bg:'#f6f7fb'},
   mist:{mode:'light',name:'云雾绿',bg:'#f2f7f4'}, paw:{mode:'light',name:'奶霜猫爪粉',bg:'#fff3f2'},
   space:{mode:'dark',name:'GitHub 暗黑',bg:'#000000'}, 'rm-dark':{mode:'dark',name:'黑白极简',bg:'#090909'},
   graphite:{mode:'dark',name:'石墨灰金',bg:'#191a1d'}, xueli:{mode:'dark',name:'雪梨星语',bg:'#231b20'},
@@ -46,7 +49,8 @@ document.addEventListener('DOMContentLoaded',()=>{
     light_accent:root.dataset.lightAccent||'#3266c7',dark_accent:root.dataset.darkAccent||'#80aaff'};
   const modes=[...document.querySelectorAll('[data-theme-mode-choice]')], palettes=[...document.querySelectorAll('[data-palette-choice]')], toggles=[...document.querySelectorAll('[data-theme-toggle]')];
   const colors=[...document.querySelectorAll('[data-custom-accent]')];
-  const controls=[...modes,...palettes,...colors,...toggles],results=[...document.querySelectorAll('[data-theme-result]')],retries=[...document.querySelectorAll('[data-theme-retry]')];
+  const layouts=[...document.querySelectorAll('[data-layout-choice]')];
+  const controls=[...modes,...palettes,...colors,...toggles,...layouts],results=[...document.querySelectorAll('[data-theme-result]')],retries=[...document.querySelectorAll('[data-theme-retry]')];
   const notice=document.querySelector('[data-theme-notice]'),noticeText=document.querySelector('[data-theme-notice-text]');
   let noticeTimer,noticeTrigger;
   const hideNotice=()=>{clearTimeout(noticeTimer);if(notice)notice.hidden=true;};
@@ -76,7 +80,7 @@ document.addEventListener('DOMContentLoaded',()=>{
       preferences=await saveThemePreference(next);apply();pending=null;
       results.forEach(el=>{el.textContent='外观已保存，其他设备下次打开或刷新时同步。';});
     } catch(error) {
-      preferences=previous;apply();
+      hideNotice();preferences=previous;apply();
       results.forEach(el=>{el.classList.add('error');el.textContent=`${error.message.replace(/[。，\s]+$/, '')}，已恢复原主题。`;});retries.forEach(el=>{el.hidden=false;});
     } finally {
       saving=false;controls.forEach((el,i)=>{el.disabled=disabled[i];});
@@ -85,6 +89,55 @@ document.addEventListener('DOMContentLoaded',()=>{
         returnFocus.focus({preventScroll:true});
       }
     }
+  }
+  if (layouts.length) {
+    const result = document.querySelector('[data-layout-result]');
+    let selected = root.dataset.workspaceLayout;
+    // Layout changes replace server-rendered navigation. Never reload over account
+    // edits (including edits made while the preference request is in flight).
+    let edited = false;
+    const noteEdit = event => {
+      if (!event.target.closest('.appearance-panel')) edited = true;
+    };
+    document.addEventListener('input', noteEdit);
+    document.addEventListener('change', noteEdit);
+    async function switchLayout(button) {
+      const layout = button.dataset.layoutChoice;
+      if (saving || layout === selected) return;
+      saving = true;
+      const disabled = controls.map(el => el.disabled);
+      controls.forEach(el => { el.disabled = true; });
+      result.classList.remove('error');
+      result.textContent = '正在保存布局…';
+      try {
+        const response = await BusinessUI.fetch('/api/account/preferences', {
+          method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({workspace_layout:layout})
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok || data.workspace_layout !== layout) {
+          throw new Error(data.error || '布局保存失败');
+        }
+        selected = layout;
+        layouts.forEach(el => el.setAttribute('aria-pressed', String(el.dataset.layoutChoice === selected)));
+        if (selected === root.dataset.workspaceLayout) {
+          result.textContent = '当前布局已保存。';
+        } else if (edited || pending || document.querySelector('dialog[open], #avatar-resume:not([hidden])')) {
+          result.textContent = '布局已保存。为保留本页输入，请在完成编辑后刷新，或在下次打开页面时查看。';
+        } else {
+          result.textContent = '布局已保存，正在切换…';
+          location.reload();
+        }
+      } catch (error) {
+        result.classList.add('error');
+        result.textContent = error.message + '，请重新选择布局以重试。';
+      } finally {
+        saving = false;
+        controls.forEach((el,i) => { el.disabled = disabled[i]; });
+        if (document.activeElement === document.body) button.focus({preventScroll:true});
+      }
+    }
+    layouts.forEach(button => button.addEventListener('click', () => switchLayout(button)));
   }
   modes.forEach(el=>el.addEventListener('change',()=>save({...preferences,mode:el.value})));
   palettes.forEach(el=>el.addEventListener('click',()=>{

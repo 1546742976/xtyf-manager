@@ -105,9 +105,15 @@ async function main(){
     await first.press('ArrowDown');assert.equal(await second.evaluate(el=>el===document.activeElement),true);
     await second.press('Control+a');
     await ui.locator('#asset-category-selection').filter({hasText:'已选 20 / 100'}).waitFor();
+    await second.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
     await second.press('Escape');await ready(ui);
     await ui.locator('#asset-category-organizer').waitFor({state:'hidden'});
-    await ui.locator('#asset-bulk-toggle').click();await ready(ui);
+    const toggle=ui.locator('#asset-bulk-toggle');
+    assert.ok(await toggle.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el===document.activeElement&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }),'Escape returns focus to a visible bulk button clear of the sticky navigation');
+    await toggle.click();await ready(ui);
     await ui.locator('#asset-category-selection').filter({hasText:'已选 20 / 100'}).waitFor();
     await ui.locator('[data-action=category-clear]').click();
   }

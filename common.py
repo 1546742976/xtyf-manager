@@ -58,13 +58,14 @@ def current_user():
         return None
     row = get_db().execute(
         "SELECT id, name, username, role, group_name, session_version, must_change_password, ui_theme, "
-        "theme_mode, light_theme, dark_theme, light_custom, dark_custom, light_accent, dark_accent, avatar_key "
+        "workspace_layout, theme_mode, light_theme, dark_theme, light_custom, dark_custom, light_accent, dark_accent, avatar_key "
         "FROM members WHERE id = ? AND is_active = 1 AND deleted_at IS NULL",
         (uid,),
     ).fetchone()
     if row is None or session.get("session_version") != row["session_version"]:
         return None
     user = dict(row)
+    user["workspace_layout"] = "clarity" if user.get("workspace_layout") == "clarity" else "classic"
     user["avatar_url"] = avatar_url(user.pop("avatar_key"))
     return user
 
