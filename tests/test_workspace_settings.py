@@ -276,6 +276,21 @@ class TestWorkspaceSettings(unittest.TestCase):
 
 
 class TestWorkspaceMigrationAndCalendar(unittest.TestCase):
+    def test_invalid_layout_falls_back_on_read_and_migration(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE members(id INTEGER PRIMARY KEY, ui_theme TEXT DEFAULT 'light', workspace_layout TEXT)")
+        db.executemany("INSERT INTO members(workspace_layout) VALUES(?)", [(None,), ('unknown',), ('clarity',)])
+        db.commit()
+        with patch('common.session', {'uid': 1, 'session_version': 1}), patch('common.get_db') as get_db:
+            for layout in (None, 'unknown'):
+                get_db.return_value.execute.return_value.fetchone.return_value = {
+                    'session_version': 1, 'avatar_key': None, 'workspace_layout': layout}
+                self.assertEqual(settings.current_user()['workspace_layout'], 'classic')
+        settings.migrate(db)
+        self.assertEqual(db.execute("SELECT workspace_layout FROM members ORDER BY id").fetchall(),
+                         [('classic',), ('classic',), ('clarity',)])
+
     def test_migration_preserves_legacy_dark_and_new_choices_on_repeat(self):
         db = sqlite3.connect(':memory:')
         db.execute("CREATE TABLE members(id INTEGER PRIMARY KEY,ui_theme TEXT NOT NULL DEFAULT 'light' "

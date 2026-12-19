@@ -65,6 +65,7 @@ def current_user():
     if row is None or session.get("session_version") != row["session_version"]:
         return None
     user = dict(row)
+    user["workspace_layout"] = "clarity" if user.get("workspace_layout") == "clarity" else "classic"
     user["avatar_url"] = avatar_url(user.pop("avatar_key"))
     return user
 

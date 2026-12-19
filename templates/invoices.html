@@ -116,6 +116,9 @@
 {% if clarity %}
 <div class="invoice-maintenance" role="group" aria-label="发票维护">
   <button type="button" class="finance-only" onclick="scanDuplicates()">查重</button>
+  {% if can_correct_invoices %}
+  <button type="button" class="finance-only" id="invoiceTrashOpen" aria-haspopup="dialog">回收站</button>
+  {% endif %}
   <button type="button" class="finance-only" onclick="organizeFiles()" id="organizeBtn">整理文件</button>
   <button type="button" class="finance-only" onclick="refreshPDF()" id="refreshBtn">刷新PDF金额</button>
 </div>

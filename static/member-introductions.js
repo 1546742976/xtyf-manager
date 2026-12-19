@@ -19,11 +19,19 @@
     const row=document.createElement('div');row.className='intro-link-row';
     row.innerHTML=`<label>${group.label}地址<input data-link-url type="text" inputmode="url" autocomplete="url" maxlength="500" placeholder="${group.placeholder}" value="${esc(entry.url?.replace('https://github.com/','www.github.com/')||'')}"></label><label>简单介绍（选填）<input data-link-description type="text" maxlength="200" value="${esc(entry.description||'')}"></label><button class="btn" type="button" aria-label="移除此${group.label}">移除</button>`;
     if(entry.name)row.dataset.name=entry.name;
-    row.querySelector('button').onclick=()=>{row.remove();$(group.add).disabled=false;$(group.add).focus();};host.append(row);$(group.add).disabled=host.children.length>=3;return row;
+    row.querySelector('button').onclick=()=>{
+      row.remove();$(group.add).disabled=false;$(group.add).focus();
+      form.dispatchEvent(new Event('change', {bubbles: true}));
+    };
+    host.append(row);$(group.add).disabled=host.children.length>=3;return row;
   }
   function fillLinks(kind,entries){$(linkGroups[kind].host).replaceChildren();$(linkGroups[kind].add).disabled=false;for(const entry of entries)addLink(kind,entry);}
   function readLinks(kind){return [...$(linkGroups[kind].host).children].map(row=>({url:row.querySelector('[data-link-url]').value.trim(),description:row.querySelector('[data-link-description]').value.trim(),...(row.dataset.name?{name:row.dataset.name}:{})})).filter(entry=>entry.url||entry.description);}
-  for(const kind of Object.keys(linkGroups))$(linkGroups[kind].add).onclick=()=>addLink(kind)?.querySelector('input').focus();
+  for(const kind of Object.keys(linkGroups))$(linkGroups[kind].add).onclick=()=>{
+    const row=addLink(kind);if(!row)return;
+    row.querySelector('input').focus();
+    form.dispatchEvent(new Event('change', {bubbles: true}));
+  };
   function profileContent(p){
     const links=(title,entries)=>entries?.length?`<h3>${title}</h3><ul class="intro-links">${entries.map(r=>`<li><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.name||r.url.replace('https://github.com/','www.github.com/'))}</a>${r.description?`<p>${esc(r.description)}</p>`:''}</li>`).join('')}</ul>`:'';
     return `<p class="intro-bio">${esc(p.bio||'尚未填写个人简介。')}</p>${links('GitHub 个人主页',p.github_profiles)}${links('GitHub 仓库',p.github_repositories)}`;

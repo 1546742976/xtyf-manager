@@ -44,9 +44,11 @@ document.addEventListener('DOMContentLoaded', () => {
   overlay?.addEventListener('click', () => setOpen(false));
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
+    if (!expanded && !document.body.classList.contains('ws-menu-open')) return;
+    event.preventDefault();
     if (expanded) closeGroup(true);
     else setOpen(false);
-  });
+  }, {capture: true});
   compact.addEventListener('change', () => {
     const withinNav = document.activeElement?.closest('#workspace-sidebar');
     closeGroup();

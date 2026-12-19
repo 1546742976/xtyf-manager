@@ -40,6 +40,8 @@ def migrate(db):
         ):
             if name not in columns:
                 db.execute(f"ALTER TABLE members ADD COLUMN {name} {definition}")
+        db.execute("UPDATE members SET workspace_layout='classic' "
+                   "WHERE workspace_layout IS NULL OR workspace_layout NOT IN ('classic','clarity')")
         db.execute("""CREATE TABLE IF NOT EXISTS workspace_countdown (
             id INTEGER PRIMARY KEY CHECK(id=1),
             title TEXT NOT NULL DEFAULT '', target_date TEXT NOT NULL DEFAULT '',

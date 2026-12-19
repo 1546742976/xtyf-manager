@@ -294,20 +294,23 @@ window.InvoiceCorrections = (() => {
     for (const prefix of ['det','batch']) {
       el(prefix + 'OwnerSearch').addEventListener('input', () => filterOwners(prefix));
     }
-    if (!el('invoiceTrashOpen')) return;
-    el('detCorrectAmount').onclick = () => open('correct-amount');
-    el('detTrash').onclick = () => open('trash');
-    el('correctedAmount').oninput = amountHint;
-    el('trashReason').oninput = () => message('correctionError','');
-    el('invoiceCorrectionForm').onsubmit = submit;
-    document.querySelectorAll('[data-close-correction]').forEach(button => button.onclick = closeCorrection);
-    el('invoiceTrashOpen').onclick = () => {
-      openInvoiceDialog('invoiceTrashModal');
-      loadTrash(1);
-    };
-    el('invoiceTrashClose').onclick = closeTrash;
-    el('invoiceTrashPrev').onclick = () => loadTrash(page - 1);
-    el('invoiceTrashNext').onclick = () => loadTrash(page + 1);
+    if (el('invoiceCorrectionForm')) {
+      el('detCorrectAmount').onclick = () => open('correct-amount');
+      el('detTrash').onclick = () => open('trash');
+      el('correctedAmount').oninput = amountHint;
+      el('trashReason').oninput = () => message('correctionError','');
+      el('invoiceCorrectionForm').onsubmit = submit;
+      document.querySelectorAll('[data-close-correction]').forEach(button => button.onclick = closeCorrection);
+    }
+    if (el('invoiceTrashOpen')) {
+      el('invoiceTrashOpen').onclick = () => {
+        openInvoiceDialog('invoiceTrashModal');
+        loadTrash(1);
+      };
+      el('invoiceTrashClose').onclick = closeTrash;
+      el('invoiceTrashPrev').onclick = () => loadTrash(page - 1);
+      el('invoiceTrashNext').onclick = () => loadTrash(page + 1);
+    }
   }
   return {init, detail, filterOwners, resetBatch, changed, closeCorrection, closeTrash};
 })();

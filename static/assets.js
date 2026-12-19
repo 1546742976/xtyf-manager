@@ -1060,6 +1060,7 @@
   });
   document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing||pending||!(e.target instanceof Element)||document.querySelector('dialog[open]'))return;
+    if(e.target.closest('#workspace-sidebar'))return;
     if(e.key==='Escape'){
       const menu=document.activeElement?.closest('.asset-row-more[open]');
       if(menu){menu.open=false;menu.querySelector('summary').focus();e.preventDefault();return;}

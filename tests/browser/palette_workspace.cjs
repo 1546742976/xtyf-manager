@@ -92,12 +92,26 @@ async function assertClarityNavigation(page, base) {
   await menu.click();
   await drawer.locator('a[href="/invoices/"]').click();
   await page.waitForURL(base+'/invoices/');
+  const trash = page.locator('#invoiceTrashOpen');
+  await trash.waitFor({state:'visible'});
+  await trash.click();
+  await page.locator('#invoiceTrashModal[open]').waitFor();
+  await page.locator('#invoiceTrashClose').click();
   for (const handler of ['scanDuplicates','organizeFiles','refreshPDF']) {
     const selector = 'button[onclick="'+handler+'()"]';
     assert.equal(await page.locator(selector).count(),1);
     await page.locator('.invoice-jobs-head '+selector).waitFor();
   }
   await page.setViewportSize({width:1280,height:900});
+  await page.goto(base+'/assets');
+  await page.locator('#asset-bulk-toggle').click();
+  const organizer = page.locator('#asset-category-organizer');
+  await organizer.waitFor();
+  await team.click();
+  assert.equal(await team.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Escape');
+  assert.equal(await team.getAttribute('aria-expanded'), 'false');
+  assert.ok(await organizer.isVisible());
 }
 
 async function checkQuickLinks(page, base, text) {
