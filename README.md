@@ -6,6 +6,8 @@
 
 推荐使用 **[HTTPS 网页](https://manager.skywalker-rm.online/)**。可在 Chrome / Edge 安装为 PWA，或在 iOS Safari 添加到主屏幕。支持本机草稿、断网扫码和离线收藏。旧 Windows / Linux / Android 客户端继续保留。见[网页与 PWA 使用说明](docs/usage/网页与PWA.md)和[迁移、部署与回滚](docs/technical/PWA迁移与运维.md)。
 
+支持通过 [MCP 连接 AI 助手](docs/usage/管理系统MCP.md)查询任务、成员和项目。开启写入后，可创建任务、修改状态、登记进度和发表评论。
+
 ## 快速开始
 
 需要 Python 3.13（CI 验证版本；其他 Python 版本以实际兼容性为准）。

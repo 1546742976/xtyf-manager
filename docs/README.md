@@ -7,6 +7,7 @@
 | 读者 | 从这里开始 | 继续阅读 |
 | --- | --- | --- |
 | 普通队员 | [成员使用手册](usage/成员使用手册.md) | [账户和资料字段](technical/成员资料及账号修改.md) |
+| AI 助手用户 | [管理系统 MCP 接入与任务操作](usage/管理系统MCP.md) | [网页与 PWA](usage/网页与PWA.md) |
 | 管理员 / 项管 | [管理员操作手册](usage/管理员操作手册.md) | [配置与权限](technical/配置与权限参考.md) |
 | 开发人员 | [开发与优化指南](technical/开发与优化指南.md) | [系统架构](technical/系统架构与技术说明.md)、[源码导读](technical/source-guide.md) |
 | 运维人员 | [服务器运维手册](technical/服务器运维手册.md) | [发布检查与数据恢复](technical/发布检查与数据恢复.md)、[异地接管](technical/异地电脑接管与并行控制指南.md) |
