@@ -2,10 +2,13 @@
 
 import os
 import sys
+import tempfile
 import threading
 import unittest
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -14,17 +17,29 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from werkzeug.serving import make_server
 
-from integrations.manager_mcp.server import Manager, origin
+from integrations.manager_mcp.server import Manager, origin, headless_session
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from test_tasks import app_module  # noqa: E402
+from test_tasks import app_module, set_permissions  # noqa: E402
+from modules import invoices  # noqa: E402
 
 ADMIN = {"username": "admin", "password": "ci-test-password-only"}
 READS = {"task_catalog", "list_tasks", "get_task"}
 READS.update({"list_daily_projects", "get_daily_project", "daily_group_history"})
 ASSET_READS = {"asset_catalog", "list_assets", "get_asset", "list_asset_units", "list_asset_loans", "list_asset_events"}
 READS.update(ASSET_READS)
+READS.update(
+    {
+        "manager_identity",
+        "get_fund_summary",
+        "list_fund_records",
+        "get_fund_record",
+        "list_reimbursements",
+        "get_reimbursement_history",
+        "list_invoices",
+    }
+)
 WRITES = {"create_task", "comment_task", "update_task_progress", "set_task_status"}
 WRITES.update({"create_daily_project", "comment_daily_project", "update_daily_progress", "set_daily_status"})
 
@@ -35,7 +50,8 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
         cls.admin = app_module.app.test_client()
         if not cls.admin.post("/login", json=ADMIN).get_json()["ok"]:
             raise RuntimeError("临时管理员登录失败")
-        http = make_server("127.0.0.1", 0, app_module.app)
+        # Chromium may hold speculative idle connections during parallel logins.
+        http = make_server("127.0.0.1", 0, app_module.app, threaded=True)
         cls.url = f"http://127.0.0.1:{http.server_port}"
         thread = threading.Thread(target=http.serve_forever, daemon=True)
         thread.start()
@@ -308,7 +324,7 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({method for method, _ in seen}, {"GET"})
         self.assertEqual(len(seen), 7)
 
-    async def test_asset_access_respects_reserve_role(self):
+    async def test_reserve_role(self):
         account = {"username": "reserve_" + uuid4().hex[:10], "password": "Mcp-test-only-987"}
         created = self.admin.post("/api/member", json=dict(account, name="梯队测试", role="reserve"))
         self.assertTrue(created.get_json()["ok"])
@@ -317,12 +333,180 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             for tool in ("asset_catalog", "list_assets", "list_asset_units", "list_asset_loans", "list_asset_events"):
                 await self.call(client, tool, "403")
             await self.call(client, "get_asset", "403", item_id=1)
+            for tool in ("get_fund_summary", "list_fund_records", "list_reimbursements", "list_invoices"):
+                await self.call(client, tool, "403")
+            for tool in ("get_fund_record", "get_reimbursement_history"):
+                await self.call(client, tool, "403", record_id=1)
 
-    async def test_asset_guard(self):
+    def finance_user(self, role="member"):
+        account = {"username": "finance_" + uuid4().hex[:10], "password": "Mcp-test-only-987"}
+        result = self.admin.post("/api/member", json=dict(account, name="同名财务测试", role=role)).get_json()
+        self.assertTrue(result["ok"], result)
+        client = app_module.app.test_client()
+        self.assertTrue(client.post("/login", json=account).get_json()["ok"])
+        return account, result["id"], client
+
+    def seed_invoice(self, owner, amount):
+        token = uuid4().hex
+        upload = self.admin.post(
+            "/invoices/api/upload",
+            data={
+                "file": (BytesIO(b"%PDF-1.4\n% " + token.encode() + b"\n%%EOF"), "test.pdf"),
+            },
+        ).get_json()
+        response = self.admin.post(
+            "/invoices/api/upload/confirm",
+            json={
+                "tmp_path": upload["tmp_path"],
+                "month": "2026.11",
+                "date": "2026-11-23",
+                "amount": amount,
+                "submitter_id": owner,
+                "status": "未报销",
+                "invoice_number": token[:16],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        return response.get_json()["rel_path"], token[:16]
+
+    async def test_finance(self):
+        first, uid, owner = self.finance_user()
+        other, other_id, second = self.finance_user()
+        reviewer, reviewer_id, finance = self.finance_user("manager")
+        self.assertEqual(set_permissions(self.admin, reviewer_id, ["invoices.manage", "funds.review"]).status_code, 200)
+        self.enterContext(patch.dict(os.environ, {"FUNDS_PERSONAL_REVIEWER_ID": str(reviewer_id)}))
+        selected, number = self.seed_invoice(uid, "18.09")
+        _, hidden_number = self.seed_invoice(other_id, "9.99")
+        marker = "材料&" + uuid4().hex[:8]
+
+        def submit(client, amount, links):
+            response = client.post(
+                "/funds/api/records",
+                json={
+                    "request_id": uuid4().hex,
+                    "record_type": "出",
+                    "self_funded": True,
+                    "amount": amount,
+                    "source_dest": marker,
+                    "record_date": "2026-11-23",
+                    "invoice_ids": links,
+                },
+            )
+            self.assertEqual(response.status_code, 200, response.get_json())
+            return response.get_json()["id"]
+
+        paid = submit(owner, "18.09", [selected])
+        pending = submit(owner, "2.05", [])
+        submit(second, "9.99", [])
+        path = f"/funds/api/records/{paid}"
+        self.assertEqual(finance.post(path + "/review", json={"version": 1}).status_code, 200)
+        choices = finance.get(path + "/personal-invoices").get_json()
+        self.assertEqual(
+            finance.post(
+                path + "/personal-reimbursement",
+                json={
+                    "version": choices["version"],
+                    "generation": choices["generation"],
+                    "invoice_ids": [selected],
+                },
+            ).status_code,
+            200,
+        )
+        files = [
+            Path(p)
+            for p in (invoices.META_FILE, invoices.CACHE_FILE, invoices.SNAPSHOT_FILE, invoices.SNAPSHOT_STATE_FILE)
+        ]
+        before = {f: f.read_bytes() for f in files}
+        seen = []
+
+        def observe(sender, **kwargs):
+            if request.path.startswith(("/funds/", "/invoices/")):
+                seen.append((request.method, request.path))
+
+        with request_started.connected_to(observe, app_module.app):
+            async with self.session(first, writable=True) as client, self.session(other, writable=False) as peer:
+
+                async def run(name, **args):
+                    return await self.call(client, name, **args)
+
+                self.assertEqual((await run("manager_identity"))["user"]["id"], uid)
+                self.assertEqual((await self.call(peer, "manager_identity"))["user"]["id"], other_id)
+                self.assertIn("balance", await run("get_fund_summary"))
+                ledger = await run("list_fund_records", keyword=marker, record_type="出", per_page=1)
+                self.assertEqual((ledger["total"], len(ledger["records"])), (3, 1))
+                filtered = await run("list_fund_records", keyword=marker, amount_min="18.08", date_to="2026-11-23")
+                self.assertEqual(filtered["records"][0]["amount"], "18.09")
+                await run("list_fund_records", date_from="bad", error="400")
+                detail = await run("get_fund_record", record_id=paid)
+                self.assertEqual(detail["record"]["personal_status"], "已个人报销")
+                self.assertTrue(detail["record"]["personal_paid_at"])
+                await run("get_fund_record", record_id=99999999, error="404")
+                mine = await run("list_reimbursements", status="待补票")
+                self.assertEqual([r["id"] for r in mine["records"]], [pending])
+                self.assertEqual(mine["records"][0]["invoice_difference"], "2.05")
+                await run("get_reimbursement_history", record_id=paid, error="403")
+                own = await run("list_invoices", keyword=number, status="已个人报销")
+                self.assertEqual(own["snapshot_state"], "current")
+                invoice = own["invoices"][0]
+                self.assertEqual(invoice["amount"], "18.09")
+                self.assertEqual(invoice["archive_status"], "未报销")
+                self.assertEqual(invoice["personal_progress"], "已个人报销")
+                self.assertNotIn(selected, str(own))
+                self.assertNotIn("personal_invoice_key", str(own))
+                self.assertEqual((await run("list_invoices", mine=False, submitter_id=other_id))["total"], 0)
+                self.assertEqual((await self.call(peer, "list_invoices", mine=False, keyword=number))["total"], 0)
+                self.assertEqual((await self.call(peer, "list_invoices", keyword=hidden_number))["total"], 1)
+                self.assertEqual((await run("manager_identity"))["user"]["id"], uid)
+            async with self.session(reviewer, writable=True) as client:
+                self.assertTrue((await self.call(client, "manager_identity"))["view_payment_history"])
+                history = await self.call(client, "get_reimbursement_history", record_id=paid)
+                self.assertEqual(history["events"][0]["operation"], "confirm")
+                self.assertNotIn(selected, str(history))
+                view = await self.call(client, "list_invoices", mine=False, keyword=number, status="未报销")
+                self.assertEqual(view["total"], 1)
+                self.assertEqual(set_permissions(self.admin, reviewer_id, []).status_code, 200)
+                self.assertFalse((await self.call(client, "manager_identity"))["view_all_invoices"])
+                self.assertEqual((await self.call(client, "list_invoices", mine=False, keyword=number))["total"], 0)
+                await self.call(client, "get_reimbursement_history", "403", record_id=paid)
+        self.assertEqual({method for method, _ in seen}, {"GET"})
+        self.assertEqual({f: f.read_bytes() for f in files}, before)
+
+    async def test_browser_identity(self):
+        account, uid, _ = self.finance_user()
+        url = origin(self.url)
+        logins = []
+
+        def observe(sender, **kwargs):
+            if request.method == "POST":
+                logins.append(request.path)
+
+        with tempfile.TemporaryDirectory() as private, request_started.connected_to(observe, app_module.app):
+            async with headless_session(url, private, uid) as browser:
+                api = Manager(browser, **account, writable=False, member_id=uid)
+                self.assertEqual((await api.identity())["user"]["id"], uid)
+            async with headless_session(url, private, uid) as browser:
+                reused = Manager(browser, None, None, False, uid)
+                self.assertEqual((await reused.identity())["user"]["id"], uid)
+                different = Manager(browser, None, None, True, uid + 1)
+                with self.assertRaisesRegex(RuntimeError, "登录身份"):
+                    await different.call("/api/task", json={"title": "拒绝跨账号"})
+        self.assertEqual(logins, ["/login"])
+
+    async def test_write_guard(self):
         api = Manager(None, "test", "test", True)
         for path in ("operations", "units/operate", "catalog/items"):
             with self.assertRaisesRegex(RuntimeError, "仅支持查询"):
                 await api.call("/api/assets/" + path, json={"action": "borrow"})
+        for path in (
+            "/funds/api/records",
+            "/funds/api/records/1/review",
+            "/invoices/api/invoice/update",
+            "/invoices/api/upload",
+            "/invoices/api/refresh",
+            "/api/task/1/../../funds",
+        ):
+            with self.assertRaisesRegex(RuntimeError, "仅支持查询"):
+                await api.call(path, json={})
 
     async def test_read_only(self):
         async with self.session(writable=False) as client:
@@ -354,11 +538,14 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
         def respond(request):
             calls.append(request.url.path)
             if request.method == "GET":
-                return httpx.Response(200, json={"ok": True, "csrf_token": "test", "authenticated": True})
+                return httpx.Response(
+                    200, json={"ok": True, "csrf_token": "test", "authenticated": True, "user": {"id": 1}}
+                )
             raise httpx.ReadTimeout("response lost")
 
         async with httpx.AsyncClient(base_url=self.url, transport=httpx.MockTransport(respond)) as client:
             api = Manager(client, "example", "example", True)
+            api.member_id = 1
             with self.assertRaisesRegex(RuntimeError, "避免重复提交"):
                 await api.call("/api/task", json={"title": "测试"})
             self.assertEqual(calls, ["/api/client/bootstrap", "/api/task"])

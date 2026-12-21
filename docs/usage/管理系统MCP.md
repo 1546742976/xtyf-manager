@@ -1,4 +1,4 @@
-# 用 MCP 管理任务和查询资产
+# 用 MCP 管理任务、查询资产和财务
 
 支持造车任务和日常项目。两类编号相互独立，例如造车任务 42 和日常项目 42 可以同时存在。操作时请说明类型。
 
@@ -6,13 +6,14 @@
 
 ## 接入
 
-先在网页确认能登录，首次登录要完成改密。只连接你信任的 AI 客户端，查询结果会包含团队成员姓名和任务内容。
+首次登录请在网页完成改密。MCP 直接启动无头 Chromium 打开内部登录页，无需安装或打开管理系统客户端。只连接团队允许使用的 AI 客户端，查询结果可能包含成员姓名、财务金额和发票号码。
 
-在仓库根目录用 Python 3.13 安装一次。本机已有这个虚拟环境时跳过。
+在仓库根目录用 Python 3.13 安装。升级旧版也要执行后两行，安装浏览器依赖。
 
 ```powershell
 python -m venv integrations/manager_mcp/.venv
 integrations/manager_mcp/.venv/Scripts/python.exe -m pip install -r integrations/manager_mcp/requirements.txt
+integrations/manager_mcp/.venv/Scripts/python.exe -m playwright install --only-shell chromium
 ```
 
 在 MCP 客户端中添加 stdio 服务。以下为通用 JSON 示例，按实际仓库位置修改两个绝对路径。Linux 和 macOS 使用虚拟环境下的 `bin/python`。
@@ -21,11 +22,11 @@ integrations/manager_mcp/.venv/Scripts/python.exe -m pip install -r integrations
 {
   "mcpServers": {
     "xtyf-manager": {
-      "command": "F:/大学/巡天御风/xtyf-manager/integrations/manager_mcp/.venv/Scripts/python.exe",
-      "args": ["-X", "utf8", "F:/大学/巡天御风/xtyf-manager/integrations/manager_mcp/server.py"],
+      "command": "D:/xtyf-manager/integrations/manager_mcp/.venv/Scripts/python.exe",
+      "args": ["-X", "utf8", "D:/xtyf-manager/integrations/manager_mcp/server.py"],
       "env": {
         "XTYF_URL": "http://127.0.0.1:8520",
-        "XTYF_ALLOW_WRITE": "1"
+        "XTYF_ALLOW_WRITE": "0"
       }
     }
   }
@@ -34,9 +35,20 @@ integrations/manager_mcp/.venv/Scripts/python.exe -m pip install -r integrations
 
 - 通过客户端的私密变量设置向子进程传入 `XTYF_USERNAME` 和 `XTYF_PASSWORD`。不要把密码粘贴到对话或仓库。账号按实际工作需要分配权限。
 - 示例连接本机已启动的管理系统。连接战队服务器时，填管理员确认的 HTTPS 根地址，不带路径。服务不跟随重定向。
-- 删除 `XTYF_ALLOW_WRITE` 或设为 `0` 后重启连接，只会列出 12 个查询工具。设为 `1` 后共 20 个工具，建议在客户端开启写入前确认。这个开关只影响造车任务和日常项目。资产始终只读。
+- 删除 `XTYF_ALLOW_WRITE` 或设为 `0` 后重启连接，只会列出 19 个查询工具。设为 `1` 后共 27 个工具，建议在客户端开启写入前确认。这个开关只影响造车任务和日常项目。资产、资金和发票始终只读。
 - 已接入旧版的用户请重启 MCP 连接。日常项目评论、按成员 ID 和详情筛选需要管理系统服务端同步更新，无需改数据库结构。
-- 连接后试问“我参与的进行中任务有哪些？列出编号和截止日期”。能返回结果说明登录和查询成功。
+- 连接后请先调用 `manager_identity`，核对姓名、角色和成员 ID，再问“我参与的进行中任务有哪些？”
+
+## 每人独立登录
+
+每人使用自己的系统账号和私密变量，不能共用同一个已登录的 MCP 进程。每次请求都会重新确认登录身份，具体读写权限由服务端实时检查。成员 ID 不匹配时停止操作。工具出现在列表中不代表有权使用。
+
+默认使用临时浏览器，退出后不保留登录状态。需要在下次启动时复用网站登录状态，可在上面示例的 `env` 中同时加入以下两项。
+
+- `XTYF_MEMBER_ID` 填 `manager_identity` 返回的本人数字 ID，按字符串填写。
+- `XTYF_PROFILE_ROOT` 填只有本人可访问的私有目录绝对路径，放在仓库外。浏览器按站点和成员 ID 分目录保存登录状态，不能复制给他人或提交到 Git。
+
+首次仍用本人的账号密码登录。下次连接先验证专用浏览器中该网站的登录状态，仍有效时可省略密码。登录失效后需重新提供本人凭据。不会扫描日常浏览器或导入其他账号的 Cookie。换人时关闭原进程并更换整套个人配置。共用电脑建议保持默认临时模式。
 
 ## 造车任务和共用目录
 
@@ -100,10 +112,32 @@ integrations/manager_mcp/.venv/Scripts/python.exe -m pip install -r integrations
 
 未还单件筛选和流水分类需要更新服务端的查询接口。旧服务端不支持时，工具会提示更新，避免把全部库存当成未还资产。无需新增数据库表。
 
+## 资金、报销与发票查询
+
+以下工具只读。开启任务写入后仍不能记账、审核、确认付款、增删发票或调整金额。金额统一以人民币元显示，保留两位小数。日期使用 `YYYY-MM-DD`。
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_fund_summary` | 全账本收入、支出、审核情况和结余。结余按收入减已审核支出计算 |
+| `list_fund_records` | 按收支类型、日期、金额范围、分类、关键词和审核状态筛选流水 |
+| `get_fund_record` | 按流水 ID 查询备注、审核人、审核时间、缺票金额和付款时间 |
+| `list_reimbursements` | 默认按当前成员 ID 查本人自费申请，可筛待补票、待审核、待付款、已个人报销和历史未个人报销记录 |
+| `get_reimbursement_history` | 指定且具备核对权限的审核人可查个人付款、补录、纠错和撤销记录 |
+| `list_invoices` | 按发票号码、商家等关键词、分类、日期、金额和提交人 ID 查询发票信息，不返回 PDF、存储路径或内部关联密钥 |
+
+查看“我还有哪些报销没到账”时，先查 `list_reimbursements`。待补票时看 `invoice_difference`。待付款表示已审核，还没有确认个人付款。不能根据发票归档状态判断款项是否已付给申请人。
+
+- 资金流水沿用网页查账权限。普通成员可以查团队账本。报销查询默认只看本人，`mine=false` 查看账号有权查阅的全部自费支出。
+- 发票默认 `mine=true`，仅查本人，返回归档状态 `archive_status`、个人报销状态 `personal_status` 和已有的申请进度 `personal_progress`。筛选个人状态可选“未个人报销”或“已个人报销”。
+- 传 `mine=false` 按账号的发票中心权限查询，可筛“未报销”“正在报销”“已报销”。没有发票管理权限的用户仍只能查本人发票。若 `snapshot_state` 不是 `current`，请稍后重查，避免把旧快照当作最新结果。
+- 梯队账号不能查询资产、资金或发票。权限撤销在下次请求生效。不要把个人浏览器目录、密码或包含真实财务信息的对话发给其他人。
+
+
 ## 开发验证
 
 在独立测试环境中同时安装根目录 `requirements-dev.txt` 和 [MCP 依赖](../../integrations/manager_mcp/requirements.txt)，从仓库根目录执行以下命令。测试使用临时数据库、回环端口和真实 MCP 子进程。
 
 ```text
+python -m playwright install --only-shell chromium
 python -m unittest integrations.manager_mcp.test_server -v
 ```
