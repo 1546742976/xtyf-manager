@@ -48,6 +48,29 @@ class DailyProjectsTest(unittest.TestCase):
         body.update(changes)
         return self.admin.post(f'/api/daily-projects/{pid}',json=body)
 
+    def test_comments_are_append_only_and_check_current_membership(self):
+        owner, other, manager = self.clients
+        pid = self.create(groups={'mechanical': [self.ids[0]]})
+        url = f'/api/daily-projects/{pid}/comments'
+        before = self.get(pid)
+        body = {'version': before['version'], 'comment': '准备联调'}
+        for invalid in ('', '  ', 12, 'a' * 2001):
+            self.assertEqual(owner.post(url, json=dict(body, comment=invalid)).status_code, 400)
+        self.assertEqual(owner.post(url, json=dict(body, status='已完成')).status_code, 400)
+        self.assertEqual(other.post(url, json=body).status_code, 403)
+        for client in (owner, manager):
+            self.assertEqual(client.post(url, json=body).status_code, 200)
+        after = self.get(pid)
+        changes = after.pop('changes')
+        self.assertEqual(changes[2:], before.pop('changes'))
+        self.assertEqual(before, after)
+        self.assertEqual([c['action'] for c in changes[:2]], ['comment', 'comment'])
+        self.assertEqual(self.save(pid, groups={'mechanical': [self.ids[1]]}).status_code, 200)
+        self.assertEqual(other.post(url, json=body).status_code, 409)
+        body['version'] = self.get(pid)['version']
+        self.assertEqual(owner.post(url, json=body).status_code, 403)
+        self.assertEqual(other.post(url, json=body).status_code, 200)
+
     def test_image_decoding_does_not_hold_database_write_lock(self):
         pid = self.create()
         project = self.get(pid)

@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import sqlite3
 import json
-from modules.input_validation import parse_int_text
+from modules.input_validation import clean_text, parse_int_text
 from modules.task_assignment_mail import enqueue_assignments, executors
 import re
 
@@ -156,18 +156,30 @@ def listing():
     except ValueError:
         return failure('页码不合法')
     clauses, args = ['p.deleted_at IS NULL'], []
+    include_detail = request.args.get('include_detail') == '1'
     if request.args.get('q'):
-        clauses.append('instr(lower(p.title), lower(?))>0')
-        args.append(request.args['q'].strip())
+        term = request.args['q'].strip()
+        if include_detail:
+            clauses.append('(instr(lower(p.title), lower(?))>0 OR instr(lower(p.detail), lower(?))>0)')
+            args.extend([term, term])
+        else:
+            clauses.append('instr(lower(p.title), lower(?))>0')
+            args.append(term)
     if request.args.get('status'):
         clauses.append('p.status=?'); args.append(request.args['status'])
-    if request.args.get('mine') == '1':
+    owner_id = None
+    if request.args.get('mine') == '1' or 'member_id' in request.args:
+        try:
+            owner_id = user['id'] if request.args.get('mine') == '1' else integer(int(request.args['member_id']), '负责人')
+        except ValueError:
+            return failure('负责人 ID 不合法')
         clauses.append('EXISTS(SELECT 1 FROM daily_owners o JOIN daily_groups g USING(project_id,stage) '
-                       'WHERE o.project_id=p.id AND g.enabled=1 AND o.member_id=?)'); args.append(user['id'])
+                       'WHERE o.project_id=p.id AND g.enabled=1 AND o.member_id=?)'); args.append(owner_id)
     where = ' AND '.join(clauses)
     total = db.execute('SELECT count(*) FROM daily_projects p WHERE ' + where, args).fetchone()[0]
     rows = db.execute('SELECT p.* FROM daily_projects p WHERE ' + where + ' ORDER BY p.id DESC LIMIT 20 OFFSET ?', [*args, (page_number-1)*20])
-    return jsonify(ok=True, items=describe_many(db, rows), total=total, page=page_number, per_page=20)
+    return jsonify(ok=True, items=describe_many(db, rows), total=total, page=page_number, per_page=20,
+                   member_id=owner_id, include_detail=include_detail)
 
 
 @bp.get('/api/daily-projects/<int:pid>')
@@ -423,6 +435,38 @@ def record_change(db, pid, action, note, before, after):
                (pid, user['id'], user['name'], action, note, json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False), stamp()))
 
 
+def owned_stages(db, pid, member_id):
+    return {r[0] for r in db.execute(
+        'SELECT o.stage FROM daily_owners o JOIN daily_groups g USING(project_id,stage) '
+        'WHERE o.project_id=? AND o.member_id=? AND g.enabled=1', (pid, member_id))}
+
+
+@bp.post('/api/daily-projects/<int:pid>/comments')
+@login_required
+def comment(pid):
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {'version', 'comment'}:
+        return failure('请仅提交项目版本和评论')
+    try:
+        integer(pid, '项目 ID')
+        version = integer(body['version'], '项目版本')
+        note = clean_text(body['comment'], '评论', 2000)
+    except ValueError as exc:
+        return failure(str(exc))
+    db, user = get_db(), current_user()
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        project = active_project(db, pid)
+        if not project:
+            return failure('项目不存在', 404)
+        if not (manager(user) or project['created_by'] == user['id'] or owned_stages(db, pid, user['id'])):
+            return failure('只有管理人员、创建者或启用组负责人可以评论', 403)
+        if project['version'] != version or project['status'] in TERMINAL:
+            return failure('项目已结束或版本已变化，请刷新后重试', 409)
+        record_change(db, pid, 'comment', note, {}, {})
+    return jsonify(ok=True, id=pid, version=version)
+
+
 def save_personal(pid, body):
     """Limited creator edits and explicit executor lifecycle operations."""
     db, user = get_db(), current_user()
@@ -434,7 +478,7 @@ def save_personal(pid, body):
         old = active_project(db, pid)
         if old is None:
             db.rollback(); return failure('项目不存在', 404)
-        own = {r[0] for r in db.execute('SELECT o.stage FROM daily_owners o JOIN daily_groups g USING(project_id,stage) WHERE o.project_id=? AND o.member_id=? AND g.enabled=1', (pid, user['id']))}
+        own = owned_stages(db, pid, user['id'])
         action = body.get('action')
         if action not in (None, 'cancel', 'reopen'):
             raise ValueError('操作不合法')
@@ -454,7 +498,6 @@ def save_personal(pid, body):
         if action is None:
             if old['status'] in TERMINAL:
                 db.rollback(); return failure('请先重新打开项目', 409)
-            from modules.input_validation import clean_text
             from modules.task_validation import validate_dates
             title = clean_text(body.get('title', old['title']), '目标名称', 200, allow_newlines=False)
             detail = clean_text(body.get('detail', old['detail']), '目标说明', 10000, required=False)
@@ -525,9 +568,7 @@ def blocker(pid):
         project = active_project(db, pid)
         if project is None:
             db.rollback(); return failure('项目不存在', 404)
-        owner = db.execute('SELECT 1 FROM daily_owners o JOIN daily_groups g USING(project_id,stage) '
-                           'WHERE o.project_id=? AND o.member_id=? AND g.enabled=1', (pid, user['id'])).fetchone()
-        if not manager(user) and not owner:
+        if not manager(user) and not owned_stages(db, pid, user['id']):
             db.rollback(); return failure('只能维护自己负责的启用组所属项目的阻塞', 403)
         if project['status'] in TERMINAL or project['version'] != version:
             db.rollback(); return failure('项目已结束或版本已变化，请刷新后重试', 409)
