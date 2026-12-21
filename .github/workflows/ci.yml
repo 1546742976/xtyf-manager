@@ -16,7 +16,8 @@ concurrency:
 jobs:
   manager-mcp:
     name: Manager MCP permissions and headless login
-    runs-on: ubuntu-latest
+    # Playwright 1.57 provides the Chromium headless shell for Noble.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
