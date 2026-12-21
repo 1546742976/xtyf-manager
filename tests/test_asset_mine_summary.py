@@ -30,6 +30,38 @@ class MineSummaryTest(unittest.TestCase):
         self.operate('return', self.get_units(item)[:1], campus_id=self.other)
         self.assertEqual(self.summary(self.admin)['unit_loans'], 0)
 
+    def test_on_loan_and_history_follow_actual_keeper_not_operator(self):
+        item, ids = self.receive(2)
+        self.operate('borrow', self.get_units(item), member_id=self.member_id)
+        self.operate('handoff', self.get_units(item)[1:], self.member, member_id=self.admin_id)
+        url = f'/api/assets/units?on_loan=1&mine=1&item_id={item}'
+        self.assertEqual(self.admin.get(url).get_json()['total'], 0)
+        self.assertEqual(self.member.get(url).get_json()['total'], 2)
+        self.operate('return', self.get_units(item)[:1], campus_id=self.other)
+        self.assertEqual(self.member.get(url).get_json()['total'], 1)
+        history = f'/api/assets/events?activity=return&mine=1&unit_id={ids[0]}'
+        self.assertEqual(self.admin.get(history).get_json()['total'], 0)
+        self.assertEqual(self.member.get(history).get_json()['total'], 1)
+        self.assertEqual(self.member.get(history + f'&campus_id={self.campus}').get_json()['total'], 1)
+        self.assertEqual(self.member.get(history + f'&campus_id={self.other}').get_json()['total'], 1)
+
+    def test_quantity_records_and_partial_returns_are_filtered_before_paging(self):
+        def op(action, **args):
+            return self.post(self.member, '/api/assets/operations', dict(
+                item_id=self.item, campus_id=self.campus, action=action, reason='合成借还', **args))
+
+        op('receive', quantity=30)
+        loan = op('borrow', quantity=25)['loan_id']
+        for _ in range(21):
+            op('return', loan_id=loan, quantity=1)
+        url = f'/api/assets/events?activity=return&item_id={self.item}&page=2'
+        data = self.member.get(url).get_json()
+        self.assertEqual((data['total'], len(data['events'])), (21, 1))
+        self.assertEqual(data['events'][0]['details']['loan_id'], loan)
+        self.assertEqual(self.member.get('/api/assets/loans?mine=1').get_json()['loans'][0]['outstanding'], 4)
+        self.assertEqual(self.member.get('/api/assets/events?activity=receive').status_code, 400)
+
+
     def test_quantity_and_mixed_loans_are_counted_separately(self):
         for action in ('receive', 'borrow'):
             self.post(self.member, '/api/assets/operations', dict(action=action, item_id=self.item,

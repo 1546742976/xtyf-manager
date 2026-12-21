@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from flask import request, request_started
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from werkzeug.serving import make_server
@@ -22,6 +23,8 @@ from test_tasks import app_module  # noqa: E402
 ADMIN = {"username": "admin", "password": "ci-test-password-only"}
 READS = {"task_catalog", "list_tasks", "get_task"}
 READS.update({"list_daily_projects", "get_daily_project", "daily_group_history"})
+ASSET_READS = {"asset_catalog", "list_assets", "get_asset", "list_asset_units", "list_asset_loans", "list_asset_events"}
+READS.update(ASSET_READS)
 WRITES = {"create_task", "comment_task", "update_task_progress", "set_task_status"}
 WRITES.update({"create_daily_project", "comment_daily_project", "update_daily_progress", "set_daily_status"})
 
@@ -222,6 +225,104 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(updated["status"], "进行中")
             self.assertEqual(updated["progress"], 50)
+
+    async def test_asset_reads_never_write(self):
+        # Only the fixture client seeds records, before starting MCP.
+        def seed(path, **body):
+            response = self.admin.post("/api/assets/" + path, json={"request_id": uuid4().hex, **body})
+            self.assertEqual(response.status_code, 200, response.get_json())
+            return response.get_json()
+
+        campus = seed("catalog/campuses", name="联调校区" + uuid4().hex[:8])["id"]
+        name = "MCP & 电机#" + uuid4().hex[:8]
+        item = seed("catalog/items", name=name, unit="台", kind="returnable")["id"]
+        screw = seed("catalog/items", name="测试螺丝", unit="颗", kind="consumable")["id"]
+        supply = seed("catalog/items", name="测试胶带", unit="卷", kind="consumable", consumable_mode="status")["id"]
+        ids = seed("units/receive", item_id=item, campus_id=campus, quantity=2, reason="测试入库")["unit_ids"]
+        seed("units/operate", action="borrow", units=[{"id": i, "version": 1} for i in ids], reason="测试借用")
+        seed(
+            "units/operate",
+            action="return",
+            units=[{"id": ids[0], "version": 2}],
+            campus_id=campus,
+            health="fault",
+            reason="故障归还",
+        )
+
+        def quantity(action, count, **params):
+            return seed(
+                "operations",
+                action=action,
+                item_id=screw,
+                campus_id=campus,
+                quantity=count,
+                reason="临时测试",
+                **params,
+            )
+
+        quantity("receive", 12)
+        original = quantity("consume", 4)
+        quantity("correct", 4, event_id=original["event_id"])
+        quantity("consume", 2)
+        seen = set()
+
+        def observe(sender, **kwargs):
+            if request.path.startswith("/api/assets/"):
+                seen.add((request.method, request.path))
+
+        with request_started.connected_to(observe, app_module.app):
+            async with self.session(writable=True) as client:
+
+                async def run(tool, **args):
+                    return await self.call(client, tool, **args)
+
+                catalog = await run("asset_catalog")
+                self.assertFalse(catalog["writable"])
+                self.assertIn(campus, [c["id"] for c in catalog["campuses"]])
+                page = await run("list_assets", keyword=name, campus_id=campus, view="equipment")
+                self.assertEqual(page["total"], 1)
+                self.assertEqual(page["items"][0]["lendable"], 0)
+                self.assertEqual(page["items"][0]["borrowed"], 1)
+                detail = await run("get_asset", item_id=screw)
+                stock = next(c for c in detail["campuses"] if c["id"] == campus)
+                self.assertEqual((stock["available"], stock["consumed"]), (10, 2))
+                supply_info = await run("get_asset", item_id=supply)
+                self.assertEqual(supply_info["campuses"][0]["supply_status"], "low")
+                self.assertNotIn("available", supply_info["campuses"][0])
+                units = await run("list_asset_units", item_id=item)
+                self.assertEqual(units["total"], 2)
+                loans = await run("list_asset_loans", item_id=item)
+                self.assertEqual([u["id"] for u in loans["units"]["items"]], [ids[1]])
+                self.assertTrue(loans["units"]["items"][0]["opened_at"])
+                self.assertEqual(loans["quantity_loans"]["total"], 0)
+                borrowed = await run("list_asset_events", activity="borrow", item_id=item, mine=True)
+                self.assertEqual(borrowed["total"], 2)
+                returned = await run("list_asset_events", activity="return", unit_id=ids[0], mine=True)
+                self.assertEqual(returned["total"], 1)
+                self.assertEqual(returned["events"][0]["member_id"], catalog["member_id"])
+                consumed = await run("list_asset_events", activity="consume", item_id=screw)
+                self.assertEqual([e["corrected"] for e in consumed["events"]], [False, True])
+                self.assertEqual(consumed["events"][0]["item_unit"], "颗")
+                self.assertNotIn("details", str(consumed))
+                self.assertTrue((await client.call_tool("borrow_asset", {"item_id": item})).isError)
+        self.assertEqual({method for method, _ in seen}, {"GET"})
+        self.assertEqual(len(seen), 7)
+
+    async def test_asset_access_respects_reserve_role(self):
+        account = {"username": "reserve_" + uuid4().hex[:10], "password": "Mcp-test-only-987"}
+        created = self.admin.post("/api/member", json=dict(account, name="梯队测试", role="reserve"))
+        self.assertTrue(created.get_json()["ok"])
+        self.assertTrue(app_module.app.test_client().post("/login", json=account).get_json()["ok"])
+        async with self.session(account, writable=False) as client:
+            for tool in ("asset_catalog", "list_assets", "list_asset_units", "list_asset_loans", "list_asset_events"):
+                await self.call(client, tool, "403")
+            await self.call(client, "get_asset", "403", item_id=1)
+
+    async def test_asset_guard(self):
+        api = Manager(None, "test", "test", True)
+        for path in ("operations", "units/operate", "catalog/items"):
+            with self.assertRaisesRegex(RuntimeError, "仅支持查询"):
+                await api.call("/api/assets/" + path, json={"action": "borrow"})
 
     async def test_read_only(self):
         async with self.session(writable=False) as client:

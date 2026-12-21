@@ -142,11 +142,17 @@ def units():
     db = get_db()
     where = []
     args = []
+    on_loan = request.args.get("on_loan") == "1"
+    if on_loan:
+        where.append("u.lifecycle='active' AND u.keeper_id IS NOT NULL")
+        if request.args.get("mine") == "1":
+            where.append("u.keeper_id=?")
+            args.append(current_user()["id"])
     for key in ("item_id", "campus_id", "keeper_id", "object_id"):
         if request.args.get(key):
             where.append("u." + key + "=?")
             args.append(request.args[key])
-    if request.args.get("mine") == "1":
+    if not on_loan and request.args.get("mine") == "1":
         where.append(
             "(u.keeper_id=? OR EXISTS(SELECT 1 FROM asset_handoffs h WHERE h.unit_id=u.id AND h.status='pending' AND h.receiver_id=?))"
         )
@@ -161,6 +167,7 @@ def units():
         dict(r)
         for r in db.execute(
             "SELECT u.*,m.name keeper_name,c.name campus_name,i.name item_name,o.name object_name,"
+            "(SELECT l.opened_at FROM asset_unit_loans l WHERE l.unit_id=u.id AND l.closed_at IS NULL) opened_at,"
             "(SELECT h.receiver_id FROM asset_handoffs h WHERE h.unit_id=u.id AND h.status='pending' LIMIT 1) receiver_id "
             "FROM asset_units u JOIN asset_items i ON i.id=u.item_id JOIN asset_campuses c ON c.id=u.campus_id "
             "LEFT JOIN members m ON m.id=u.keeper_id LEFT JOIN asset_objects o ON o.id=u.object_id"
@@ -177,7 +184,9 @@ def units():
         "can_manage": manager(),
         "member_id": current_user()["id"],
     }
-    if request.args.get("mine") == "1":
+    if on_loan:
+        result["on_loan"] = True
+    elif request.args.get("mine") == "1":
         uid = current_user()["id"]
         # This overview deliberately ignores page and campus filters.
         result["summary"] = dict(db.execute(

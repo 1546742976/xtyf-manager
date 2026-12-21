@@ -797,6 +797,9 @@ def detail(item_id):
         campus.update({"available": 0, "borrowed": 0, "consumed": 0, "stock_version": 0})
         stock = balances.get((item_id, campus["id"]), {})
         campus.update({k: stock.get(k, 0) for k in ("available", "borrowed", "consumed")})
+        if item["tracking"] == "unit":
+            campus["lendable"] = stock.get("lendable", 0)
+            campus["unavailable"] = stock.get("unavailable", 0)
         campus["stock_version"] = stock.get("version", 0)
         if item["tracking"] == "status":
             campus["supply_status"] = stock.get("supply_status", "low")
@@ -949,6 +952,26 @@ def loans():
 def events():
     db = get_db()
     where, args = [], []
+    activity = request.args.get("activity")
+    if activity:
+        actions = {
+            "borrow": ("borrow", "unit_borrow"),
+            "return": ("return", "unit_return"),
+            "consume": ("consume",),
+            "all": ("borrow", "unit_borrow", "return", "unit_return", "consume"),
+        }.get(activity)
+        if not actions:
+            return jsonify(ok=False, error="不支持的资产流水类型"), 400
+        where.append("e.action IN (" + ",".join("?" for _ in actions) + ")")
+        args.extend(actions)
+        if request.args.get("mine") == "1":
+            # A unit return clears the keeper. The operator can be a different person.
+            where.append("CASE WHEN e.action='unit_return' THEN json_extract(e.details,'$.before.keeper_id') "
+                         "ELSE e.member_id END = ?")
+            args.append(current_user()["id"])
+        if request.args.get("unit_id"):
+            where.append("json_extract(e.details,'$.unit_id')=CAST(? AS INTEGER)")
+            args.append(request.args["unit_id"])
     for key in ("item_id", "campus_id"):
         if request.args.get(key):
             # A transfer belongs to both campuses.
@@ -965,7 +988,7 @@ def events():
     count = db.execute("SELECT COUNT(*) FROM asset_events e" + clause, args).fetchone()[0]
     page_number, per_page = paginated(count)
     values = [dict(r) for r in db.execute(
-        "SELECT e.*,c.name campus_name,i.name item_name,"
+        "SELECT e.*,c.name campus_name,i.name item_name,i.unit item_unit,"
         "(SELECT id FROM asset_events x WHERE x.corrects_id=e.id) correction_id FROM asset_events e "
         "LEFT JOIN asset_campuses c ON c.id=e.campus_id LEFT JOIN asset_items i ON i.id=e.item_id" +
         clause + " ORDER BY e.id DESC LIMIT ? OFFSET ?", (*args, per_page, (page_number-1)*per_page))]
@@ -973,4 +996,5 @@ def events():
         value["details"] = json.loads(value["details"])
     from modules.asset_scan import attach_receipts
     attach_receipts(db, values)
-    return jsonify(ok=True, events=values, total=count, page=page_number, per_page=per_page)
+    return jsonify(ok=True, events=values, total=count, page=page_number, per_page=per_page,
+                   **({"activity": activity} if activity else {}))
